@@ -12,7 +12,7 @@ use umh_storage::{EnrollRootRequest, UpdateRootRequest};
 
 use crate::{
     middleware::{
-        auth::{AuthenticatedSession, RequireAdmin},
+        auth::{AuthenticatedSession, OptionalSession, RequireAdmin},
         error::ApiErrorResponse,
     },
     state::AppState,
@@ -21,7 +21,7 @@ use crate::{
 /// Handler to list all enrolled storage roots: `GET /api/v1/storage/roots` (`FR-STR-001`, `FR-STR-002`).
 pub async fn list_roots(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    _session: OptionalSession,
 ) -> Result<Response, ApiErrorResponse> {
     let roots = state.storage_manager.list_roots();
     Ok((StatusCode::OK, Json(roots)).into_response())
@@ -101,7 +101,7 @@ pub async fn unmount_root(
 /// Handler to probe storage root accessibility and capacity: `POST /api/v1/storage/roots/:id/probe` (`FR-STR-002`, `FR-STR-007`).
 pub async fn probe_root(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    _session: OptionalSession,
     Path(root_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let probe_result = state
@@ -115,7 +115,7 @@ pub async fn probe_root(
 /// Handler to retrieve system-wide storage telemetry: `GET /api/v1/storage/telemetry` (`FR-STR-002`, `FR-ADM-002`).
 pub async fn get_telemetry(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    _session: OptionalSession,
 ) -> Result<Response, ApiErrorResponse> {
     let summary = state.storage_manager.get_telemetry();
     Ok((StatusCode::OK, Json(summary)).into_response())

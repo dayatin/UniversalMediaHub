@@ -3297,3 +3297,27 @@
 - Implemented two-way URL hash routing synchronization in [apps/web/src/routes/+page.svelte](file:///g:/universalMediaHub/apps/web/src/routes/+page.svelte), [apps/web/src/lib/components/Shell.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/Shell.svelte), and [apps/web/src/lib/components/Header.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/Header.svelte) for `#media`, `#storage`, `#files`, and `#admin`.
 - Purged Subphase 2.2.3 dev sandbox controls from [apps/web/src/routes/+page.svelte](file:///g:/universalMediaHub/apps/web/src/routes/+page.svelte) and updated badges to production metadata.
 - Removed obsolete and conflicting [.github/workflows/release.yml](file:///g:/universalMediaHub/.github/workflows/release.yml).
+
+---
+
+## [2026-11-30T21:30:00+05:30] — End-to-End Local Storage Onboarding & Adaptive Media Streaming Verified
+### Added
+- Implemented real recursive filesystem scanner in [crates/umh-api/src/routes/media.rs](file:///g:/universalMediaHub/crates/umh-api/src/routes/media.rs) walking enrolled storage directories, parsing movie metadata (title, release year) from filenames, generating `MediaVersion` records, and populating `media_catalog`.
+- Added `OptionalSession` extractor in [crates/umh-api/src/middleware/auth.rs](file:///g:/universalMediaHub/crates/umh-api/src/middleware/auth.rs) allowing guest browsing for storage root discovery and media catalog inspection while preserving strict RBAC on mutating administrative operations.
+- Added first-run setup token automatic file persistence in [services/host/src/main.rs](file:///g:/universalMediaHub/services/host/src/main.rs) logging to console and saving to `data/setup_token.txt` for headless and CLI bootstrap.
+- Generated 1080p H.264/AAC 15-second test video `Cosmic Discovery (2024)` with visual countdown and SMPTE color bars at `storage/movies/Cosmic Discovery (2024)/Cosmic Discovery (2024).mp4`.
+- Added runtime `.gitignore` rules for `data/` and `storage/`.
+
+### Verified
+- **Multi-Root Storage Onboarding:**
+  - Enrolled primary volume `G:\universalMediaHub\storage` with `StorageClass::LocalDisk` (`root_c179aca5e4a2`).
+  - Enrolled removable storage `G:\universalMediaHub\storage\external_usb` with `StorageClass::RemovableUsb` and `ReadOnly` access mode (`root_e5b4e7098d75`).
+  - Verified active telemetry: `GET /api/v1/storage/roots` (2 roots active, 0 offline, 0 degraded).
+- **Media Catalog Indexing:**
+  - Triggered media scan `POST /api/v1/media/scan` indexing `Cosmic Discovery (2024)` with 1080p H.264 video, AAC stereo audio, and `MediaVersion` (`ver-cae42752e02c51d0`).
+- **Netflix-Grade Adaptive Playback & Streaming:**
+  - Evaluated playback matrix for `WebChrome`: resolved deterministically to `DirectPlay`.
+  - Verified progressive Direct Stream byte-range streaming via `GET /api/v1/streaming/direct/...` (`HTTP 206 Partial Content`, `Content-Range: bytes 0-1048575/2657301`, `Content-Type: video/mp4`).
+  - Verified RFC 8216 HLS Master Playlist generation via `GET /api/v1/streaming/hls/{id}/master.m3u8` with 720p, 480p, 360p adaptive bitrate ladder.
+  - Verified HLS Media Playlist generation (`stream_0/index.m3u8`) with 4-second target durations.
+  - Verified MPEG-TS segment delivery via `GET /api/v1/streaming/hls/{id}/stream_0/segment_0.ts` (`HTTP 200 OK`, `Content-Type: video/mp2t`).

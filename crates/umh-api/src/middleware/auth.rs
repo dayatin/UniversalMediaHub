@@ -106,6 +106,39 @@ impl FromRequestParts<AppState> for AuthenticatedSession {
     }
 }
 
+/// Optional session extractor: extracts `AuthenticatedSession` if a valid Bearer token is provided, or `None`.
+#[derive(Debug, Clone)]
+pub struct OptionalSession(pub Option<AuthenticatedSession>);
+
+impl FromRequestParts<AppState> for OptionalSession {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let auth_header = match parts.headers.get(header::AUTHORIZATION) {
+            Some(h) => h,
+            None => return Ok(OptionalSession(None)),
+        };
+
+        let header_str = match auth_header.to_str() {
+            Ok(s) => s,
+            Err(_) => return Ok(OptionalSession(None)),
+        };
+
+        let token = match header_str.strip_prefix("Bearer ") {
+            Some(t) => t.trim(),
+            None => return Ok(OptionalSession(None)),
+        };
+
+        match state.session_token_manager.verify_access_token(token) {
+            Ok(claims) => Ok(OptionalSession(Some(AuthenticatedSession { claims }))),
+            Err(_) => Ok(OptionalSession(None)),
+        }
+    }
+}
+
 /// Extractor that requires SuperAdmin role privileges (`FR-IAM-008`).
 #[derive(Debug, Clone)]
 pub struct RequireSuperAdmin(pub AuthenticatedSession);

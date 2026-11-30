@@ -38,7 +38,7 @@ use umh_streaming::{
 
 use crate::{
     middleware::{
-        auth::{AuthenticatedSession, RequireAdmin},
+        auth::{OptionalSession, RequireAdmin},
         error::ApiErrorResponse,
     },
     state::AppState,
@@ -210,7 +210,7 @@ fn find_catalog_version(
 /// Establishes a new media streaming session (`FR-STM-001`, `FR-STM-005`).
 pub async fn start_session(
     State(state): State<AppState>,
-    session: AuthenticatedSession,
+    session: OptionalSession,
     Json(req): Json<StartSessionRequest>,
 ) -> Result<Json<StartSessionResponse>, ApiErrorResponse> {
     let (version, duration) = {
@@ -233,17 +233,19 @@ pub async fn start_session(
     };
 
     let profile_id = session
-        .claims
-        .profile_id
+        .0
+        .as_ref()
+        .and_then(|s| s.claims.profile_id.clone())
         .unwrap_or_else(|| "default_profile".to_string());
 
-    let params = CreateSessionParams::new(
-        req.media_id.clone(),
-        profile_id,
-        session.claims.device_id,
-        duration,
-    )
-    .with_options(req.options);
+    let device_id = session
+        .0
+        .as_ref()
+        .map(|s| s.device_id().to_string())
+        .unwrap_or_else(|| "web_browser_device".to_string());
+
+    let params = CreateSessionParams::new(req.media_id.clone(), profile_id, device_id, duration)
+        .with_options(req.options);
 
     let sess = state
         .streaming_sessions

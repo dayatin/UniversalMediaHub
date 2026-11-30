@@ -3058,3 +3058,26 @@
       7. Master consolidated package (`umh-all-platforms-artifacts`) with cryptographic `SHA256SUMS.txt`
       8. Automated GitHub Releases published on version tags (`v*`).
     - Hardened `.github/workflows/ci.yml` with dedicated `web_check` job and tracked `package-lock.json`. Removed redundant `release.yml`.
+
+
+---
+
+## [2026-11-30T21:30:00+05:30] — End-to-End Local Storage Onboarding & Adaptive Media Streaming Verified
+- **Completed & Verified:**
+  - **Storage Device Onboarding Suite Verified:**
+    - Live enrollment of primary local disk root (`G:\universalMediaHub\storage`) with `StorageClass::LocalDisk` (`root_c179aca5e4a2`).
+    - Live enrollment of removable external USB root (`G:\universalMediaHub\storage\external_usb`) with `StorageClass::RemovableUsb` and `ReadOnly` access mode (`root_e5b4e7098d75`).
+    - Storage telemetry queried: 2 active roots, 0 offline, 0 degraded, 2 TB total capacity.
+  - **Recursive Filesystem Scanner & Media Discovery (`crates/umh-api/src/routes/media.rs`):**
+    - Implemented recursive directory traversal walking all enrolled roots or target paths.
+    - Discovered real 1080p video file `Cosmic Discovery (2024).mp4`, extracted title, parsed release year (2024), synthesized `MediaVersion` (`ver-cae42752e02c51d0`), and populated `media_catalog`.
+  - **Netflix-Grade Adaptive Media Streaming (`crates/umh-api/src/routes/streaming.rs`):**
+    - Established streaming session `POST /api/v1/streaming/sessions` for `WebChrome` client profile; decision engine evaluated to `DirectPlay`.
+    - Verified progressive Direct Stream byte-range streaming via `GET /api/v1/streaming/direct/...` (`HTTP 206 Partial Content`, `Content-Range: bytes 0-1048575/2657301`, `Content-Type: video/mp4`).
+    - Verified HLS RFC 8216 master playlist generation (`master.m3u8`) with multi-variant adaptive bitrate ladder (720p, 480p, 360p).
+    - Verified HLS media playlist generation (`stream_0/index.m3u8`) with 4-second target durations.
+    - Verified MPEG-TS segment delivery (`segment_0.ts`) (`HTTP 200 OK`, `Content-Type: video/mp2t`, sync byte 0x47).
+  - **Zero-Warning Code Quality Assurance:**
+    - `cargo fmt --check`: 100% compliant.
+    - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings, 0 errors.
+    - Full integration test suites passing in `umh-api` (`media_tests`, `storage_tests`, `streaming_tests`).

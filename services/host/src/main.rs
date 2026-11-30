@@ -108,6 +108,17 @@ async fn main() {
     };
 
     let state = AppState::new(config, keypair, None);
+
+    // Write setup bootstrap token for first-run zero-cloud administration (FR-IAM-001)
+    if let Some(token) = state.bootstrap_manager.get_token() {
+        let _ = std::fs::create_dir_all("data");
+        let _ = std::fs::write("data/setup_token.txt", &token);
+        info!("============================================================");
+        info!(" First-Run Setup Bootstrap Token: {}", token);
+        info!(" Written to: data/setup_token.txt");
+        info!("============================================================");
+    }
+
     let server = ApiServer::new(state);
 
     info!("Starting UMH API Server on {}", cli.bind_addr);
