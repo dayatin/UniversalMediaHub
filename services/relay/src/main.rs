@@ -19,8 +19,9 @@ use tracing::{error, info};
 use umh_core::logging::{init_tracing, LoggingConfig};
 use umh_networking::relay::{RelayConfig, RelayServer};
 
-fn parse_env_var<T: FromStr>(key: &str, default: T) -> T {
+fn parse_env_var<T: FromStr>(key: &str, alt_key: &str, default: T) -> T {
     std::env::var(key)
+        .or_else(|_| std::env::var(alt_key))
         .ok()
         .and_then(|val| val.parse::<T>().ok())
         .unwrap_or(default)
@@ -40,11 +41,16 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sy
     info!("Universal Media Hub (UMH) Zero-Knowledge Blind Relay Daemon v0.1.0 initializing...");
 
     // 2. Load configuration from environment variables with safe production defaults
-    let bind_addr: IpAddr = parse_env_var("RELAY_BIND_ADDR", "0.0.0.0".parse().unwrap());
-    let control_port: u16 = parse_env_var("RELAY_CONTROL_PORT", 9090);
-    let data_port: u16 = parse_env_var("RELAY_DATA_PORT", 9091);
-    let max_streams: usize = parse_env_var("RELAY_MAX_STREAMS", 100);
-    let buffer_size_kb: usize = parse_env_var("RELAY_BUFFER_SIZE_KB", 256);
+    let bind_addr: IpAddr = parse_env_var(
+        "RELAY_BIND_ADDR",
+        "UMH_RELAY_BIND_ADDR",
+        "0.0.0.0".parse().unwrap(),
+    );
+    let control_port: u16 = parse_env_var("RELAY_CONTROL_PORT", "UMH_RELAY_CONTROL_PORT", 9090);
+    let data_port: u16 = parse_env_var("RELAY_DATA_PORT", "UMH_RELAY_DATA_PORT", 9091);
+    let max_streams: usize = parse_env_var("RELAY_MAX_STREAMS", "UMH_RELAY_MAX_STREAMS", 100);
+    let buffer_size_kb: usize =
+        parse_env_var("RELAY_BUFFER_SIZE_KB", "UMH_RELAY_BUFFER_SIZE_KB", 256);
 
     let config = RelayConfig {
         bind_addr,

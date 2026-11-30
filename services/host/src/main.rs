@@ -21,6 +21,7 @@ impl CliOptions {
         let args: Vec<String> = env::args().collect();
         let mut bind_addr = env::var("UMH_BIND_ADDR")
             .or_else(|_| env::var("BIND_ADDR"))
+            .or_else(|_| env::var("UMH_HTTP_PORT").map(|p| format!("0.0.0.0:{p}")))
             .unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
         let mut node_role = env::var("UMH_ROLE")

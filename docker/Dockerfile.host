@@ -18,9 +18,11 @@ WORKDIR /build
 # Pre-cache dependencies by copying manifest files first
 COPY Cargo.toml Cargo.lock deny.toml ./
 
-# Copy all workspace crates and service manifests
+# Copy all workspace crates, service manifests, API docs schema, and embedded web SPA assets
 COPY crates/ crates/
 COPY services/ services/
+COPY docs/ docs/
+COPY apps/web/build/ apps/web/build/
 
 # Build host service binary in release mode
 RUN cargo build --release --bin umh-host
@@ -53,6 +55,7 @@ COPY --from=builder --chown=umh:umh /build/target/release/umh-host /usr/local/bi
 ENV UMH_DATA_DIR=/data \
     UMH_STORAGE_DIR=/storage \
     UMH_CACHE_DIR=/cache \
+    UMH_BIND_ADDR=0.0.0.0:8080 \
     UMH_HTTP_PORT=8080 \
     UMH_HTTPS_PORT=8443 \
     RUST_LOG=info \

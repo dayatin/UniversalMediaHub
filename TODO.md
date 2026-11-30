@@ -3011,3 +3011,22 @@
     - `[Drill 4: Adaptive Bitrate Ladder Dynamic Adaptation Load]`: Validated dynamic source-capped ladder generation (`FR-STM-002`, `ADR-006`) across 4K, 1080p, and 720p sources under varying WAN bandwidth constraints (500 kbps to 15,000 kbps). Verified RFC 8216 playlist compliance and 4.0-second keyframe alignment.
     - `[Drill 5: Process Supervisor Guard & RAII Cleanup Fuzzing]`: Stress-tested FFmpeg argument sanitization against null bytes, path traversal sequences, and command injections. Verified RAII `TranscodeProcessGuard` termination and scratch cleanup under simulated abortion.
   - Executed master pre-commit verification script `scripts/check.ps1` passing 100% cleanly in 66.58s across formatting (`cargo fmt`), clippy (`-D warnings`), 465+ workspace tests (`cargo test`), and supply chain audit (`cargo deny`).
+
+
+---
+
+## [2026-11-30T11:58:00+05:30] — Containerized Multi-Service Production Deployment Verified (Podman Compose)
+- **Completed & Verified:**
+  - Built production multi-stage container images via Podman:
+    - `universalmediahub/host:latest` (563 MB): Hardened Debian Bookworm Slim with FFmpeg transcode pipeline, unprivileged non-root user `umh:umh` (UID/GID 10001), compile-time embedded SvelteKit 2 SPA assets, OpenAPI 3.1 documentation, and Axum HTTP/HTTPS daemon.
+    - `universalmediahub/relay:latest` (95.4 MB): Minimal zero-knowledge blind relay daemon with dual ring buffers, unprivileged non-root user `umh-relay:umh-relay` (UID/GID 10002), and Layer 4 TCP forwarding.
+  - Deployed multi-container production stack via `podman compose -f docker-compose.yml up -d`:
+    - `umh-host`: Running and healthy on ports 8080 (HTTP) and 8443 (HTTPS) with bounded scratch cache.
+    - `umh-relay`: Running and healthy on ports 9090 (Control Plane) and 9091 (Data Plane) with native TCP socket probes.
+  - Live probe verification:
+    - `http://127.0.0.1:8080/health` (HTTP 200, status: healthy, node_id: fccff768...)
+    - `http://127.0.0.1:8080/api/v1/system/info` (HTTP 200, OS: Linux x86_64, capabilities confirmed)
+    - `http://127.0.0.1:8080/` (HTTP 200, SvelteKit dark-mode SPA served with full security headers)
+    - `http://127.0.0.1:8080/api/openapi.json` (HTTP 200, 24.6 KB full OpenAPI 3.1 specification)
+    - `http://127.0.0.1:8080/docs` (HTTP 200, Scalar interactive API documentation explorer)
+    - `127.0.0.1:9090` & `127.0.0.1:9091` (TCP sockets open, healthy, and accepting connections)

@@ -3265,3 +3265,17 @@
   - Validated ABR dynamic adaptation and RFC 8216 master/media playlist synthesis across diverse network profiles.
   - Validated process supervisor argument sanitization and RAII scratch cleanup under aborted pipelines.
 - Verified all 46 tests passing in `umh-streaming` and 465+ workspace tests passing 100% cleanly in `scripts/check.ps1`.
+
+
+---
+
+## [2026-11-30T11:58:00+05:30] — Containerized Multi-Service Production Deployment Verified
+### Added
+- Built, configured, and verified multi-stage production container images via Podman:
+  - `universalmediahub/host:latest` (563 MB): Multi-stage container with Debian Bookworm Slim, FFmpeg transcode pipeline, unprivileged non-root user `umh:umh` (UID/GID 10001), OpenAPI 3.1 schema layer, and embedded SvelteKit 2 Web SPA.
+  - `universalmediahub/relay:latest` (95.4 MB): Multi-stage minimal zero-knowledge blind relay container with unprivileged user `umh-relay:umh-relay` (UID/GID 10002) and Layer 4 TCP listeners.
+- Enhanced environment variable configuration for container network binding:
+  - Added `UMH_BIND_ADDR` support in [services/host/src/main.rs](file:///g:/universalMediaHub/services/host/src/main.rs) and default `0.0.0.0:8080` in container profiles.
+  - Added dual-key fallback environment variable support (`RELAY_*` and `UMH_RELAY_*`) in [services/relay/src/main.rs](file:///g:/universalMediaHub/services/relay/src/main.rs).
+  - Updated TCP socket healthcheck probe in [docker-compose.yml](file:///g:/universalMediaHub/docker-compose.yml), [docker/docker-compose.yml](file:///g:/universalMediaHub/docker/docker-compose.yml), and [docker/Dockerfile.relay](file:///g:/universalMediaHub/docker/Dockerfile.relay).
+- Verified live running stack with `podman compose -f docker-compose.yml up -d`: both `umh-host` and `umh-relay` verified 100% healthy with live HTTP probes (`/health`, `/api/v1/system/info`, `/`, `/api/openapi.json`, `/docs`) and TCP probes (`9090`, `9091`).
