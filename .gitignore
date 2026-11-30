@@ -33,7 +33,6 @@ node_modules/
 .svelte-kit/
 build/
 .npm
-package-lock.json
 
 # Flutter / Dart
 .dart_tool/

@@ -6,6 +6,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import StorageStatusBadge from './StorageStatusBadge.svelte';
 	import StorageTelemetryGauges from './StorageTelemetryGauges.svelte';
+	import StorageOnboardingGuide from './StorageOnboardingGuide.svelte';
 	import EnrollRootModal from './EnrollRootModal.svelte';
 	import EditRootModal from './EditRootModal.svelte';
 	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
@@ -14,6 +15,7 @@
 	let statusFilter = $state<string>('ALL');
 	let isEnrollModalOpen = $state(false);
 	let isEditModalOpen = $state(false);
+	let showGuide = $state(false);
 	let selectedRootForEdit = $state<StorageRootView | null>(null);
 	let unmountingRootId = $state<string | null>(null);
 
@@ -79,6 +81,16 @@
 		<div class="flex items-center gap-3 w-full sm:w-auto">
 			<Button
 				variant="ghost"
+				onclick={() => (showGuide = !showGuide)}
+			>
+				<svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+				</svg>
+				{showGuide ? 'Hide Onboarding Guide' : 'Device Onboarding Guide'}
+			</Button>
+
+			<Button
+				variant="ghost"
 				onclick={() => storage.refresh()}
 				loading={storage.isLoading}
 			>
@@ -88,16 +100,21 @@
 				Refresh
 			</Button>
 
-			{#if auth.isAdmin}
-				<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
-					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-					</svg>
-					Enroll Storage Root
-				</Button>
-			{/if}
+			<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
+				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+				</svg>
+				Enroll Storage Root
+			</Button>
 		</div>
 	</div>
+
+	<!-- Storage Onboarding Guide (prominently shown when no roots exist, or toggled on) -->
+	{#if storage.roots.length === 0 || showGuide}
+		<StorageOnboardingGuide
+			onOpenEnroll={() => (isEnrollModalOpen = true)}
+		/>
+	{/if}
 
 	<!-- Storage Telemetry Overview Gauges -->
 	<StorageTelemetryGauges />
@@ -163,10 +180,21 @@
 					{/if}
 				</p>
 			</div>
-			{#if auth.isAdmin && !searchQuery && statusFilter === 'ALL'}
-				<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
-					Enroll Your First Storage Root
-				</Button>
+			{#if !searchQuery && statusFilter === 'ALL'}
+				<div class="flex flex-wrap items-center justify-center gap-3">
+					<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
+						<svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+						</svg>
+						Enroll Your First Storage Root
+					</Button>
+					<Button variant="outline" onclick={() => (showGuide = !showGuide)}>
+						<svg class="w-4 h-4 mr-1.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+						</svg>
+						{showGuide ? 'Hide Onboarding Guide' : 'Read Onboarding Guide'}
+					</Button>
+				</div>
 			{/if}
 		</Card>
 	{:else}

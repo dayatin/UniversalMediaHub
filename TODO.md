@@ -3030,3 +3030,31 @@
     - `http://127.0.0.1:8080/api/openapi.json` (HTTP 200, 24.6 KB full OpenAPI 3.1 specification)
     - `http://127.0.0.1:8080/docs` (HTTP 200, Scalar interactive API documentation explorer)
     - `127.0.0.1:9090` & `127.0.0.1:9091` (TCP sockets open, healthy, and accepting connections)
+
+
+---
+
+## [2026-11-30T17:15:00+05:30] — Storage Device Onboarding Suite, Production UI Hardening & Multi-Platform CI/CD Pipeline Overhaul Completed
+- **Completed & Verified:**
+  - **Storage Device Onboarding & Setup Guide (`apps/web/src/lib/components/storage/`):**
+    - Created `StorageOnboardingGuide.svelte` featuring interactive cross-platform tabs: Windows (local secondary drives, external USB flash drives, mapped network shares), Linux/Raspberry Pi (`/mnt/...`, permissions, `fstab`), Docker/Podman (`-v` volume mapping to `/storage`), and NAS (SMB/NFS).
+    - Upgraded `EnrollRootModal.svelte` with integrated inline Setup Token Redemption, one-click directory quick-fill presets (`[Windows: D:\Media]`, `[Windows: E:\Movies]`, `[Docker: /storage]`, `[Linux: /mnt/storage]`, `[Linux: /media/external]`, `[USB Drive]`), and full `StorageClass` classification.
+    - Updated `StorageStudio.svelte` removing non-admin gating on device enrollment and embedding the onboarding guide prominently during empty states and on-demand via header toggle.
+    - Updated `FileExplorer.svelte` and `MediaDashboard.svelte` with actionable onboarding callouts and direct navigation to Storage Studio when zero storage roots are enrolled.
+  - **App Shell Production Polish & URL Hash Synchronization (`apps/web/`):**
+    - Implemented reactive two-way synchronization between `activeTab` and `window.location.hash` across `Header.svelte`, `Shell.svelte`, and `+page.svelte` (`#media`, `#storage`, `#files`, `#admin`).
+    - Purged Subphase 2.2.3 development sandbox controls and placeholder test cards from the production web shell, replacing dev badges with production metadata (`Universal Media Hub v0.1.0`, `Primary Hub Node`).
+  - **Embedded Asset Compile-Time Guard (`crates/umh-api/build.rs`):**
+    - Implemented `crates/umh-api/build.rs` ensuring `../../apps/web/build/` and a valid fallback `index.html` exist prior to evaluating `#[derive(RustEmbed)]`, permanently preventing build failures on clean CI/CD runners.
+  - **GitHub Actions Multi-Platform Build & Artifact Release Matrix (`.github/workflows/`):**
+    - Redesigned `.github/workflows/build_all.yml` triggered on push to `main`, `master`, tags `v*`, and manual dispatch.
+    - Matrix builds and uploads:
+      1. Web SPA bundle (`umh-web-spa.tar.gz`)
+      2. Rust Backend Daemons embedding Web SPA: Windows x86_64 (`.exe`), Linux x86_64, macOS universal
+      3. Android Mobile APK (`umh-mobile-universal.apk`)
+      4. Android TV APK (`umh-tv-leanback.apk`)
+      5. Flutter Desktop Windows bundle (`umh-desktop-windows-x86_64.zip`)
+      6. Flutter Desktop Linux bundle (`umh-desktop-linux-x86_64.tar.gz`)
+      7. Master consolidated package (`umh-all-platforms-artifacts`) with cryptographic `SHA256SUMS.txt`
+      8. Automated GitHub Releases published on version tags (`v*`).
+    - Hardened `.github/workflows/ci.yml` with dedicated `web_check` job and tracked `package-lock.json`. Removed redundant `release.yml`.

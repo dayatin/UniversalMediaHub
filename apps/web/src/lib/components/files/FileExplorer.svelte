@@ -261,6 +261,23 @@
 			<div class="w-8 h-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin"></div>
 			<span class="text-xs">Reading virtual directory tree...</span>
 		</div>
+	{:else if storage.roots.length === 0}
+		<Card class="flex flex-col items-center justify-center gap-4 py-20 text-center">
+			<div class="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+				<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+				</svg>
+			</div>
+			<div class="flex flex-col gap-1 max-w-sm">
+				<h3 class="text-lg font-bold text-white">No Storage Volumes Mounted</h3>
+				<p class="text-xs text-gray-400 leading-relaxed">
+					No host storage roots have been enrolled yet. Enroll a storage volume in Storage Studio to start uploading, browsing, and managing files.
+				</p>
+			</div>
+			<Button variant="primary" onclick={() => (window.location.hash = '#storage')}>
+				Open Storage Studio
+			</Button>
+		</Card>
 	{:else if files.filteredEntries.length === 0}
 		<Card class="flex flex-col items-center justify-center gap-4 py-20 text-center">
 			<div class="w-16 h-16 rounded-2xl bg-gray-800 border border-gray-700 flex items-center justify-center text-gray-500">

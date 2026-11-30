@@ -310,9 +310,14 @@
 						{mediaStore.searchQuery ? 'No movies matched your search filter.' : 'Run a library scan to discover movies across enrolled storage roots.'}
 					</p>
 					{#if !mediaStore.searchQuery}
-						<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
-							Scan Library Now
-						</Button>
+						<div class="flex items-center justify-center gap-3">
+							<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
+								Scan Library Now
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => (window.location.hash = '#storage')}>
+								Onboard Storage Roots
+							</Button>
+						</div>
 					{/if}
 				</div>
 			{/if}
@@ -341,9 +346,14 @@
 						{mediaStore.searchQuery ? 'No series matched your query.' : 'Run a library scan on your TV series directories.'}
 					</p>
 					{#if !mediaStore.searchQuery}
-						<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
-							Scan Library Now
-						</Button>
+						<div class="flex items-center justify-center gap-3">
+							<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
+								Scan Library Now
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => (window.location.hash = '#storage')}>
+								Onboard Storage Roots
+							</Button>
+						</div>
 					{/if}
 				</div>
 			{/if}
@@ -398,9 +408,14 @@
 						{mediaStore.searchQuery ? 'No tracks matched your query.' : 'Run a library scan on your music directories.'}
 					</p>
 					{#if !mediaStore.searchQuery}
-						<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
-							Scan Library Now
-						</Button>
+						<div class="flex items-center justify-center gap-3">
+							<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
+								Scan Library Now
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => (window.location.hash = '#storage')}>
+								Onboard Storage Roots
+							</Button>
+						</div>
 					{/if}
 				</div>
 			{/if}
@@ -435,9 +450,14 @@
 						{mediaStore.searchQuery ? 'No photos matched your query.' : 'Run a library scan on your photo albums.'}
 					</p>
 					{#if !mediaStore.searchQuery}
-						<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
-							Scan Library Now
-						</Button>
+						<div class="flex items-center justify-center gap-3">
+							<Button variant="primary" size="sm" onclick={() => mediaStore.openScannerModal()}>
+								Scan Library Now
+							</Button>
+							<Button variant="outline" size="sm" onclick={() => (window.location.hash = '#storage')}>
+								Onboard Storage Roots
+							</Button>
+						</div>
 					{/if}
 				</div>
 			{/if}

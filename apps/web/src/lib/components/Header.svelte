@@ -11,13 +11,15 @@
 		nodeRole?: string;
 		version?: string;
 		onOpenLogin?: () => void;
+		onSelectTab?: (tab: string) => void;
 	}
 
 	let {
 		activeTab = 'media',
 		nodeRole = 'Primary Hub',
 		version = 'v0.1.0',
-		onOpenLogin
+		onOpenLogin,
+		onSelectTab
 	}: Props = $props();
 
 	let isProfileSwitcherOpen = $state(false);
@@ -66,6 +68,7 @@
 			{#each navItems as item}
 				<a
 					href="#{item.id}"
+					onclick={() => onSelectTab?.(item.id)}
 					class="px-3.5 py-2 rounded-lg text-xs font-medium transition-colors flex items-center gap-2 {activeTab === item.id
 						? 'bg-blue-600/15 text-blue-400 border border-blue-500/30'
 						: 'text-gray-300 hover:text-white hover:bg-gray-800/60'}"

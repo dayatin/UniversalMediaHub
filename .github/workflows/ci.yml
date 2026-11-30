@@ -20,6 +20,35 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
+  # Job 0: Web SPA Verification & Type Check
+  # ---------------------------------------------------------------------------
+  web_check:
+    name: Web SPA Type Check & Static Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Type Check & Lint
+        working-directory: apps/web
+        run: npm run check
+
+      - name: Build Static SPA
+        working-directory: apps/web
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
   # Job 1: Code Formatting Verification
   # ---------------------------------------------------------------------------
   fmt:
@@ -101,7 +130,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-passed:
     name: CI Pipeline Status Gate
-    needs: [fmt, clippy, test, deny]
+    needs: [fmt, clippy, test, deny, web_check]
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -110,7 +139,8 @@ jobs:
           if [ "${{ needs.fmt.result }}" != "success" ] || \
              [ "${{ needs.clippy.result }}" != "success" ] || \
              [ "${{ needs.test.result }}" != "success" ] || \
-             [ "${{ needs.deny.result }}" != "success" ]; then
+             [ "${{ needs.deny.result }}" != "success" ] || \
+             [ "${{ needs.web_check.result }}" != "success" ]; then
             echo "CI pipeline failed. One or more upstream check jobs did not succeed."
             exit 1
           fi

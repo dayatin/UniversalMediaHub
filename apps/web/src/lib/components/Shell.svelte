@@ -61,6 +61,7 @@
 		nodeRole="Primary Hub (Hybrid)"
 		version="v0.1.0"
 		onOpenLogin={() => (isLoginOpen = true)}
+		onSelectTab={handleSelectTab}
 	/>
 
 	<!-- Body Layout (Sidebar + Main Workspace Area) -->

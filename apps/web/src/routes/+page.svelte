@@ -23,16 +23,41 @@
 	let pingLatency = $state<number | null>(null);
 	let isPinging = $state(false);
 	let pingStatus = $state<'idle' | 'ok' | 'error'>('idle');
-	let testInputValue = $state('');
 
 	// Auth Modal States
 	let isLoginOpen = $state(false);
 	let isBootstrapOpen = $state(false);
 	let isProfileSwitcherOpen = $state(false);
 
-	// On mount initialization
+	// On mount initialization & two-way URL hash synchronization
 	$effect(() => {
 		auth.init();
+
+		const validTabs = ['media', 'storage', 'files', 'admin'];
+		const syncTabFromHash = () => {
+			if (typeof window !== 'undefined') {
+				const hash = window.location.hash.replace(/^#/, '');
+				if (validTabs.includes(hash)) {
+					activeTab = hash;
+				}
+			}
+		};
+
+		syncTabFromHash();
+		window.addEventListener('hashchange', syncTabFromHash);
+		return () => {
+			window.removeEventListener('hashchange', syncTabFromHash);
+		};
+	});
+
+	// Reflect activeTab changes back into URL hash
+	$effect(() => {
+		if (typeof window !== 'undefined') {
+			const currentHash = window.location.hash.replace(/^#/, '');
+			if (currentHash !== activeTab) {
+				window.location.hash = activeTab;
+			}
+		}
 	});
 
 	async function testHostPing() {
@@ -64,9 +89,8 @@
 
 			<div class="relative z-10 max-w-3xl flex flex-col gap-4">
 				<div class="flex flex-wrap items-center gap-2">
-					<Badge variant="info">Subphase 2.2.3 App Shell</Badge>
-					<Badge variant="success">Svelte 5 Runes</Badge>
-					<Badge variant="neutral">Tailwind CSS</Badge>
+					<Badge variant="info">Universal Media Hub v0.1.0</Badge>
+					<Badge variant="success">Primary Hub Node</Badge>
 					{#if auth.isAuthenticated}
 						<Badge variant="success">
 							Authenticated: {auth.account?.username} ({auth.account?.role})
@@ -139,75 +163,6 @@
 		{:else if activeTab === 'admin'}
 			<AdminConsole />
 		{/if}
-
-		<!-- Design System Showcase & Toast Demos -->
-		<section class="flex flex-col gap-4">
-			<h2 class="text-xl font-bold tracking-tight text-white flex items-center gap-2">
-				<svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
-				</svg>
-				Design System & Interactive Shell Controls
-			</h2>
-
-			<Card class="flex flex-col gap-6">
-				<!-- Toast Triggers Showcase -->
-				<div class="flex flex-col gap-2">
-					<span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Toast Notifications (Subphase 2.2.3)</span>
-					<div class="flex flex-wrap items-center gap-3">
-						<Button variant="secondary" onclick={() => toast.info('System Telemetry', 'Primary Hub operating normally')}>
-							Toast: Info
-						</Button>
-						<Button variant="secondary" onclick={() => toast.success('Transfer Complete', '4K remux segment validated with BLAKE3')}>
-							Toast: Success
-						</Button>
-						<Button variant="secondary" onclick={() => toast.warning('Storage Low', 'Storage Node 2 free space below 15% threshold')}>
-							Toast: Warning
-						</Button>
-						<Button variant="secondary" onclick={() => toast.danger('Revocation Alert', 'Client session token revoked')}>
-							Toast: Danger
-						</Button>
-					</div>
-				</div>
-
-				<!-- Button Showcase -->
-				<div class="flex flex-col gap-2">
-					<span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Button Variants</span>
-					<div class="flex flex-wrap items-center gap-3">
-						<Button variant="primary">Primary Action</Button>
-						<Button variant="secondary">Secondary Action</Button>
-						<Button variant="outline">Outline Action</Button>
-						<Button variant="ghost">Ghost Action</Button>
-						<Button variant="danger">Destructive Action</Button>
-						<Button variant="primary" loading={true}>Processing</Button>
-						<Button variant="primary" disabled={true}>Disabled</Button>
-					</div>
-				</div>
-
-				<!-- Badges Showcase -->
-				<div class="flex flex-col gap-2">
-					<span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Status Badges</span>
-					<div class="flex flex-wrap items-center gap-2">
-						<Badge variant="success">Active / Online</Badge>
-						<Badge variant="warning">Syncing / Transcoding</Badge>
-						<Badge variant="danger">Revoked / Suspended</Badge>
-						<Badge variant="info">Direct Play</Badge>
-						<Badge variant="neutral">Offline / Idle</Badge>
-					</div>
-				</div>
-
-				<!-- Input Showcase -->
-				<div class="flex flex-col gap-2">
-					<span class="text-xs font-semibold uppercase tracking-wider text-gray-400">Interactive Inputs</span>
-					<div class="max-w-md">
-						<Input
-							label="Search Media or Files"
-							placeholder="Search movies, tracks, folders... (Press Ctrl+K)"
-							bind:value={testInputValue}
-						/>
-					</div>
-				</div>
-			</Card>
-		</section>
 	</main>
 </Shell>
 

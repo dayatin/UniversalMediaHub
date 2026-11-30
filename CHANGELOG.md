@@ -3279,3 +3279,21 @@
   - Added dual-key fallback environment variable support (`RELAY_*` and `UMH_RELAY_*`) in [services/relay/src/main.rs](file:///g:/universalMediaHub/services/relay/src/main.rs).
   - Updated TCP socket healthcheck probe in [docker-compose.yml](file:///g:/universalMediaHub/docker-compose.yml), [docker/docker-compose.yml](file:///g:/universalMediaHub/docker/docker-compose.yml), and [docker/Dockerfile.relay](file:///g:/universalMediaHub/docker/Dockerfile.relay).
 - Verified live running stack with `podman compose -f docker-compose.yml up -d`: both `umh-host` and `umh-relay` verified 100% healthy with live HTTP probes (`/health`, `/api/v1/system/info`, `/`, `/api/openapi.json`, `/docs`) and TCP probes (`9090`, `9091`).
+
+
+---
+
+## [2026-11-30T17:15:00+05:30] — Storage Device Onboarding Suite, UI Production Polish & Multi-Platform CI/CD Matrix
+### Added
+- Created interactive Storage Onboarding Guide component in [apps/web/src/lib/components/storage/StorageOnboardingGuide.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/storage/StorageOnboardingGuide.svelte) with OS-specific setup guidance for Windows drives/USB, Linux mount points, Docker volume mapping, and NAS SMB/NFS shares.
+- Enhanced storage root enrollment in [apps/web/src/lib/components/storage/EnrollRootModal.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/storage/EnrollRootModal.svelte) with inline setup token authorization for non-admin users and quick-fill directory presets.
+- Added compile-time embedded asset build script in [crates/umh-api/build.rs](file:///g:/universalMediaHub/crates/umh-api/build.rs) ensuring automatic asset folder and fallback index creation on clean checkouts.
+- Built unified multi-platform packaging workflow in [.github/workflows/build_all.yml](file:///g:/universalMediaHub/.github/workflows/build_all.yml) compiling Web SPA, multi-OS Rust backend daemons (Windows, Linux, macOS), Android Mobile APK, Android TV APK, and Desktop Windows/Linux bundles, generating `SHA256SUMS.txt`, uploading artifacts on all branch pushes, and publishing GitHub Releases on tags.
+- Added `web_check` job to [.github/workflows/ci.yml](file:///g:/universalMediaHub/.github/workflows/ci.yml) and tracked [apps/web/package-lock.json](file:///g:/universalMediaHub/apps/web/package-lock.json).
+
+### Changed
+- Updated [apps/web/src/lib/components/storage/StorageStudio.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/storage/StorageStudio.svelte) to always display enrollment options regardless of initial authentication status and embed the onboarding guide during empty states and via header toggle.
+- Updated [apps/web/src/lib/components/files/FileExplorer.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/files/FileExplorer.svelte) and [apps/web/src/lib/components/media/MediaDashboard.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/media/MediaDashboard.svelte) with actionable empty state guidance directing users to Storage Studio.
+- Implemented two-way URL hash routing synchronization in [apps/web/src/routes/+page.svelte](file:///g:/universalMediaHub/apps/web/src/routes/+page.svelte), [apps/web/src/lib/components/Shell.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/Shell.svelte), and [apps/web/src/lib/components/Header.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/Header.svelte) for `#media`, `#storage`, `#files`, and `#admin`.
+- Purged Subphase 2.2.3 dev sandbox controls from [apps/web/src/routes/+page.svelte](file:///g:/universalMediaHub/apps/web/src/routes/+page.svelte) and updated badges to production metadata.
+- Removed obsolete and conflicting [.github/workflows/release.yml](file:///g:/universalMediaHub/.github/workflows/release.yml).

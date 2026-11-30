@@ -3,15 +3,17 @@
 	import Input from '$lib/components/Input.svelte';
 	import Badge from '$lib/components/Badge.svelte';
 	import { storage } from '$lib/stores/storage.svelte';
+	import { auth } from '$lib/stores/auth.svelte';
 	import type { StorageAccessMode, StorageClass } from '$lib/types/storage';
 
 	interface Props {
 		isOpen: boolean;
 		onClose: () => void;
 		onSuccess?: () => void;
+		onOpenLogin?: () => void;
 	}
 
-	let { isOpen, onClose, onSuccess }: Props = $props();
+	let { isOpen, onClose, onSuccess, onOpenLogin }: Props = $props();
 
 	let name = $state('');
 	let path = $state('');
@@ -21,6 +23,13 @@
 	let versioningEnabled = $state(true);
 	let isSubmitting = $state(false);
 	let errorMessage = $state<string | null>(null);
+
+	// Inline Bootstrap State (if user is not yet Admin)
+	let inlineToken = $state('');
+	let inlineUsername = $state('admin');
+	let inlinePassword = $state('');
+	let isRedeemingToken = $state(false);
+	let tokenSuccessMessage = $state<string | null>(null);
 
 	// Client-side forbidden path detection mirroring containment.rs
 	let isPathSuspicious = $derived.by(() => {
@@ -48,6 +57,43 @@
 		];
 		return forbidden.some((f) => p === f || p.startsWith(f + '\\') || p.startsWith(f + '/'));
 	});
+
+	function applyPreset(presetPath: string, presetName: string, presetClass: StorageClass) {
+		path = presetPath;
+		if (!name.trim()) {
+			name = presetName;
+		}
+		storageClass = presetClass;
+	}
+
+	async function handleInlineRedeem(e: Event) {
+		e.preventDefault();
+		if (!inlineToken.trim()) {
+			errorMessage = 'Please enter your bootstrap setup token';
+			return;
+		}
+		if (inlinePassword.length < 8) {
+			errorMessage = 'Admin password must be at least 8 characters long';
+			return;
+		}
+
+		isRedeemingToken = true;
+		errorMessage = null;
+
+		try {
+			await auth.bootstrap({
+				token: inlineToken.trim(),
+				username: inlineUsername.trim() || 'admin',
+				password: inlinePassword,
+				profile_name: 'Administrator'
+			});
+			tokenSuccessMessage = 'Administrator authorization verified! You may now enroll storage roots.';
+		} catch (err: any) {
+			errorMessage = err.message || 'Setup token redemption failed. Token may be expired or already used.';
+		} finally {
+			isRedeemingToken = false;
+		}
+	}
 
 	async function handleSubmit(e: Event) {
 		e.preventDefault();
@@ -103,7 +149,7 @@
 						</svg>
 					</div>
 					<div class="flex flex-col">
-						<h3 class="text-base font-bold text-white tracking-tight">Enroll Storage Root</h3>
+						<h3 class="text-base font-bold text-white tracking-tight">Enroll Storage Device Root</h3>
 						<span class="text-xs text-gray-400">Directory containment & VFS volume enrollment (FR-STR-001)</span>
 					</div>
 				</div>
@@ -120,124 +166,253 @@
 				</button>
 			</div>
 
-			<!-- Modal Body Form -->
-			<form onsubmit={handleSubmit} class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
-				{#if errorMessage}
-					<div class="p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300 flex items-start gap-2.5">
-						<svg class="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-						</svg>
-						<span class="leading-relaxed">{errorMessage}</span>
+			<!-- Error / Success Alert -->
+			{#if errorMessage}
+				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300 flex items-start gap-2.5">
+					<svg class="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+					</svg>
+					<span class="leading-relaxed">{errorMessage}</span>
+				</div>
+			{/if}
+
+			{#if tokenSuccessMessage}
+				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300 flex items-start gap-2.5">
+					<svg class="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
+					</svg>
+					<span class="leading-relaxed">{tokenSuccessMessage}</span>
+				</div>
+			{/if}
+
+			<!-- Unauthenticated Admin Gate -->
+			{#if !auth.isAdmin}
+				<div class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
+					<div class="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-col gap-2.5 text-xs text-amber-200">
+						<div class="flex items-center gap-2 text-amber-300 font-bold text-sm">
+							<svg class="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+							</svg>
+							Host Administrator Authorization Required
+						</div>
+						<p class="leading-relaxed">
+							Enrolling physical hard drives, USB volumes, or NAS folders into the hub requires Host Administrator permissions.
+							You can redeem your single-use setup token right here, or sign in with an existing administrator account.
+						</p>
+						<p class="text-[11px] text-amber-300/80">
+							<strong>Tip:</strong> The bootstrap setup token is saved in <code class="bg-amber-950 px-1 py-0.5 rounded text-amber-200">data/setup_token.txt</code> upon first boot, or can be generated by running <code class="bg-amber-950 px-1 py-0.5 rounded text-amber-200">umh-cli token generate</code>.
+						</p>
 					</div>
-				{/if}
 
-				<!-- Root Name -->
-				<Input
-					label="Display Name"
-					placeholder="e.g. 4TB Movies Vault, Family Archive, USB Backup"
-					bind:value={name}
-					required={true}
-				/>
+					<form onsubmit={handleInlineRedeem} class="flex flex-col gap-4">
+						<Input
+							label="Setup Bootstrap Token"
+							placeholder="Paste 64-character token from data/setup_token.txt"
+							bind:value={inlineToken}
+							required={true}
+						/>
 
-				<!-- Directory Path -->
-				<div class="flex flex-col gap-1.5">
+						<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+							<Input
+								label="Admin Username"
+								placeholder="admin"
+								bind:value={inlineUsername}
+								required={true}
+							/>
+							<Input
+								label="Create Admin Password"
+								type="password"
+								placeholder="Minimum 8 characters"
+								bind:value={inlinePassword}
+								required={true}
+							/>
+						</div>
+
+						<div class="flex items-center justify-between pt-2">
+							{#if onOpenLogin}
+								<button
+									type="button"
+									onclick={() => {
+										onClose();
+										onOpenLogin();
+									}}
+									class="text-xs text-blue-400 hover:text-blue-300 underline"
+								>
+									Already have an admin account? Sign In
+								</button>
+							{:else}
+								<span></span>
+							{/if}
+
+							<Button variant="primary" type="submit" loading={isRedeemingToken}>
+								Redeem Token & Authorize
+							</Button>
+						</div>
+					</form>
+				</div>
+
+			{:else}
+				<!-- Authenticated: Enrollment Form -->
+				<form onsubmit={handleSubmit} class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
+					<!-- Root Name -->
 					<Input
-						label="Host Directory Path"
-						placeholder="e.g. D:\Media\Movies (Windows) or /mnt/storage (Linux)"
-						bind:value={path}
+						label="Volume Display Name"
+						placeholder="e.g. Primary 4K Media, External USB 2TB, Family Archive"
+						bind:value={name}
 						required={true}
 					/>
-					<div class="flex items-center justify-between text-[11px] text-gray-400 px-1">
-						<span>Must be an existing canonical directory with read permissions.</span>
+
+					<!-- Directory Path -->
+					<div class="flex flex-col gap-2">
+						<Input
+							label="Host Directory Canonical Path"
+							placeholder="e.g. D:\Media (Windows), /mnt/storage (Linux), or /storage (Docker)"
+							bind:value={path}
+							required={true}
+						/>
+
+						<!-- Quick-Fill Presets -->
+						<div class="flex flex-col gap-1.5 pt-1">
+							<span class="text-[11px] font-medium text-gray-400">Quick-Fill Directory Presets:</span>
+							<div class="flex flex-wrap items-center gap-1.5">
+								<button
+									type="button"
+									onclick={() => applyPreset('/storage', 'Container /storage Volume', 'LocalDisk')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									Docker: /storage
+								</button>
+								<button
+									type="button"
+									onclick={() => applyPreset('D:\\Media', 'Windows D: Media Vault', 'LocalDisk')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									Windows: D:\Media
+								</button>
+								<button
+									type="button"
+									onclick={() => applyPreset('E:\\Movies', 'Windows E: Movies Drive', 'LocalDisk')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									Windows: E:\Movies
+								</button>
+								<button
+									type="button"
+									onclick={() => applyPreset('F:\\', 'External USB Drive', 'RemovableUsb')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									USB: F:\
+								</button>
+								<button
+									type="button"
+									onclick={() => applyPreset('/mnt/storage', 'Linux Storage Mount', 'LocalDisk')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									Linux: /mnt/storage
+								</button>
+								<button
+									type="button"
+									onclick={() => applyPreset('/media/external', 'Linux USB Mount', 'RemovableUsb')}
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+								>
+									Linux: /media/external
+								</button>
+							</div>
+						</div>
+
+						<div class="flex items-center justify-between text-[11px] text-gray-400 px-1 pt-1">
+							<span>Must be an existing canonical directory accessible to the UMH host process.</span>
+							{#if isPathSuspicious}
+								<Badge variant="danger" size="sm">
+									Forbidden OS Path Warning
+								</Badge>
+							{/if}
+						</div>
+
 						{#if isPathSuspicious}
-							<Badge variant="danger" size="sm">
-								Forbidden OS Path Warning
-							</Badge>
+							<div class="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 leading-relaxed">
+								Warning: This path resides in operating system root territory. The backend StorageSandbox will reject enrollment to protect system integrity (NFR-SEC-001).
+							</div>
 						{/if}
 					</div>
-					{#if isPathSuspicious}
-						<div class="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 leading-relaxed">
-							Warning: This path resides in operating system root territory. The backend StorageSandbox will reject enrollment to protect system integrity (NFR-SEC-001).
+
+					<!-- Storage Class & Access Mode Grid -->
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+						<!-- Storage Class -->
+						<div class="flex flex-col gap-1.5">
+							<label for="storage-class-select" class="text-xs font-medium text-gray-300">
+								Storage Device Classification
+							</label>
+							<select
+								id="storage-class-select"
+								bind:value={storageClass}
+								class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+							>
+								<option value="LocalDisk">Local Disk (HDD / SATA SSD)</option>
+								<option value="FastNvme">Fast NVMe SSD (High IOPS Cache)</option>
+								<option value="RemovableUsb">Removable USB Drive / Flash Storage</option>
+								<option value="NetworkShare">Network Share (NAS / SMB / NFS)</option>
+								<option value="OpticalMedia">Optical Media (CD / DVD / Blu-ray)</option>
+								<option value="EphemeralScratch">Ephemeral Scratch Space</option>
+							</select>
 						</div>
-					{/if}
-				</div>
 
-				<!-- Storage Class & Access Mode Grid -->
-				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-					<!-- Storage Class -->
-					<div class="flex flex-col gap-1.5">
-						<label for="storage-class-select" class="text-xs font-medium text-gray-300">
-							Storage Tier Classification
-						</label>
-						<select
-							id="storage-class-select"
-							bind:value={storageClass}
-							class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-						>
-							<option value="LocalDisk">Local Disk (HDD / SATA SSD)</option>
-							<option value="FastNvme">Fast NVMe SSD (Scratch / High Speed)</option>
-							<option value="RemovableUsb">Removable USB / SD Card</option>
-							<option value="NetworkShare">Network Share (SMB / NFS / NAS)</option>
-							<option value="OpticalMedia">Optical Media (CD / DVD / Blu-ray)</option>
-							<option value="EphemeralScratch">Ephemeral Scratch Storage</option>
-						</select>
+						<!-- Access Mode -->
+						<div class="flex flex-col gap-1.5">
+							<label for="access-mode-select" class="text-xs font-medium text-gray-300">
+								Access Permission Mode
+							</label>
+							<select
+								id="access-mode-select"
+								bind:value={accessMode}
+								class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+							>
+								<option value="ReadWrite">Read-Write (Standard Library Access)</option>
+								<option value="ReadOnly">Read-Only Lock (Hardware / Safety Immutable)</option>
+							</select>
+						</div>
 					</div>
 
-					<!-- Access Mode -->
+					<!-- Quota Cap (Optional) -->
 					<div class="flex flex-col gap-1.5">
-						<label for="access-mode-select" class="text-xs font-medium text-gray-300">
-							Access Permission Mode
-						</label>
-						<select
-							id="access-mode-select"
-							bind:value={accessMode}
-							class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-						>
-							<option value="ReadWrite">Read-Write (Mutations Permitted)</option>
-							<option value="ReadOnly">Read-Only (Physical Ceiling Lock)</option>
-						</select>
-					</div>
-				</div>
-
-				<!-- Quota Cap (Optional) -->
-				<div class="flex flex-col gap-1.5">
-					<Input
-						label="Storage Quota Cap (Optional GB)"
-						type="number"
-						placeholder="Leave blank for unconstrained disk capacity"
-						bind:value={quotaGbString}
-					/>
-					<span class="text-[11px] text-gray-400 px-1">
-						When set, writes exceeding this quota ceiling will be blocked by VFS quota enforcement.
-					</span>
-				</div>
-
-				<!-- Versioning Archival Toggle (AMB-03) -->
-				<div class="p-3.5 rounded-xl border border-gray-800 bg-gray-950/40 flex items-start justify-between gap-3">
-					<div class="flex flex-col gap-0.5">
-						<span class="text-xs font-semibold text-white">Historical Versioning (.umh-versions)</span>
-						<span class="text-[11px] text-gray-400 leading-relaxed">
-							Retain bounded revisions of overwritten or mutated files in .umh-versions for rollback safety (AMB-03).
+						<Input
+							label="Storage Quota Cap (Optional GB)"
+							type="number"
+							placeholder="Leave blank for full physical disk capacity"
+							bind:value={quotaGbString}
+						/>
+						<span class="text-[11px] text-gray-400 px-1">
+							When set, writes exceeding this quota ceiling will be blocked by VFS quota enforcement.
 						</span>
 					</div>
-					<input
-						type="checkbox"
-						aria-label="Enable historical versioning (.umh-versions)"
-						bind:checked={versioningEnabled}
-						class="w-4 h-4 rounded mt-1 text-blue-600 bg-gray-800 border-gray-700 focus:ring-blue-500"
-					/>
-				</div>
 
-				<!-- Form Actions -->
-				<div class="flex items-center justify-end gap-3 pt-2 border-t border-gray-800">
-					<Button variant="ghost" onclick={onClose} disabled={isSubmitting}>
-						Cancel
-					</Button>
-					<Button variant="primary" type="submit" loading={isSubmitting}>
-						Enroll Root Volume
-					</Button>
-				</div>
-			</form>
+					<!-- Versioning Archival Toggle (AMB-03) -->
+					<div class="p-3.5 rounded-xl border border-gray-800 bg-gray-950/40 flex items-start justify-between gap-3">
+						<div class="flex flex-col gap-0.5">
+							<span class="text-xs font-semibold text-white">Historical Versioning (.umh-versions)</span>
+							<span class="text-[11px] text-gray-400 leading-relaxed">
+								Retain delta revisions of overwritten files in a hidden directory for zero-data-loss rollback safety (AMB-03).
+							</span>
+						</div>
+						<input
+							type="checkbox"
+							aria-label="Enable historical versioning (.umh-versions)"
+							bind:checked={versioningEnabled}
+							class="w-4 h-4 rounded mt-1 text-blue-600 bg-gray-800 border-gray-700 focus:ring-blue-500"
+						/>
+					</div>
+
+					<!-- Form Actions -->
+					<div class="flex items-center justify-end gap-3 pt-2 border-t border-gray-800">
+						<Button variant="ghost" onclick={onClose} disabled={isSubmitting}>
+							Cancel
+						</Button>
+						<Button variant="primary" type="submit" loading={isSubmitting}>
+							Enroll Storage Device
+						</Button>
+					</div>
+				</form>
+			{/if}
 		</div>
 	</div>
 {/if}
