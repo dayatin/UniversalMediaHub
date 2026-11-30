@@ -1,0 +1,40 @@
+[Unit]
+Description=Universal Media Hub (UMH) Host Daemon
+Documentation=https://github.com/universalMediaHub/universalMediaHub
+After=network.target network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=umh
+Group=umh
+WorkingDirectory=/var/lib/umh
+ExecStart=/usr/bin/umh-host --config /etc/umh/config.json
+Restart=on-failure
+RestartSec=5s
+
+# Security Hardening & Isolation (NFR-SEC-001, ADR-008)
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+NoNewPrivileges=true
+
+# Resource Limits (NFR-RES-001, NFR-RES-004)
+LimitNOFILE=65536
+MemoryMax=3G
+CPUWeight=100
+
+# Environment
+Environment=RUST_LOG=info
+Environment=UMH_ENVIRONMENT=production
+
+[Install]
+WantedBy=multi-user.target

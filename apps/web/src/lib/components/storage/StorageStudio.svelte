@@ -1,0 +1,325 @@
+<script lang="ts">
+	import { storage, formatBytes } from '$lib/stores/storage.svelte';
+	import { auth } from '$lib/stores/auth.svelte';
+	import Button from '$lib/components/Button.svelte';
+	import Card from '$lib/components/Card.svelte';
+	import Badge from '$lib/components/Badge.svelte';
+	import StorageStatusBadge from './StorageStatusBadge.svelte';
+	import StorageTelemetryGauges from './StorageTelemetryGauges.svelte';
+	import EnrollRootModal from './EnrollRootModal.svelte';
+	import EditRootModal from './EditRootModal.svelte';
+	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
+
+	let searchQuery = $state('');
+	let statusFilter = $state<string>('ALL');
+	let isEnrollModalOpen = $state(false);
+	let isEditModalOpen = $state(false);
+	let selectedRootForEdit = $state<StorageRootView | null>(null);
+	let unmountingRootId = $state<string | null>(null);
+
+	// On mount initial load
+	$effect(() => {
+		storage.refresh().catch(() => {});
+	});
+
+	let filteredRoots = $derived(
+		storage.roots.filter((root) => {
+			if (statusFilter !== 'ALL' && root.status !== statusFilter) {
+				return false;
+			}
+			if (!searchQuery.trim()) return true;
+			const q = searchQuery.toLowerCase().trim();
+			return (
+				root.name.toLowerCase().includes(q) ||
+				root.canonical_host_path.toLowerCase().includes(q) ||
+				root.storage_class.toLowerCase().includes(q)
+			);
+		})
+	);
+
+	function openEditModal(root: StorageRootView) {
+		selectedRootForEdit = root;
+		isEditModalOpen = true;
+	}
+
+	async function handleUnmount(rootId: string) {
+		if (confirm('Are you sure you want to unmount this storage root? Files on disk will remain intact.')) {
+			unmountingRootId = rootId;
+			try {
+				await storage.unmountRoot(rootId);
+			} finally {
+				unmountingRootId = null;
+			}
+		}
+	}
+</script>
+
+<div class="flex flex-col gap-6">
+	<!-- Section Header -->
+	<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+		<div class="flex flex-col gap-1">
+			<div class="flex items-center gap-2.5">
+				<div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+					</svg>
+				</div>
+				<div>
+					<h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+						Storage Studio Manager
+						<Badge variant="success">VFS Engine</Badge>
+					</h2>
+					<p class="text-xs text-gray-400">
+						Directory containment sandboxing, 7-state lifecycle tracking, and telemetry gauges (FR-STR-001..007)
+					</p>
+				</div>
+			</div>
+		</div>
+
+		<div class="flex items-center gap-3 w-full sm:w-auto">
+			<Button
+				variant="ghost"
+				onclick={() => storage.refresh()}
+				loading={storage.isLoading}
+			>
+				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+				</svg>
+				Refresh
+			</Button>
+
+			{#if auth.isAdmin}
+				<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+					</svg>
+					Enroll Storage Root
+				</Button>
+			{/if}
+		</div>
+	</div>
+
+	<!-- Storage Telemetry Overview Gauges -->
+	<StorageTelemetryGauges />
+
+	<!-- Filter & Search Bar -->
+	<Card class="flex flex-col sm:flex-row items-center justify-between gap-4 p-3 bg-gray-900/60">
+		<div class="flex items-center gap-3 w-full sm:w-auto flex-1 max-w-md">
+			<div class="relative w-full">
+				<svg class="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+				</svg>
+				<input
+					type="text"
+					bind:value={searchQuery}
+					aria-label="Filter storage roots"
+					placeholder="Filter roots by name, path, or tier..."
+					class="w-full pl-10 pr-4 py-2 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+				/>
+			</div>
+		</div>
+
+		<div class="flex items-center gap-3 w-full sm:w-auto justify-end">
+			<div class="flex items-center gap-2 text-xs text-gray-400">
+				<span>Status:</span>
+				<select
+					bind:value={statusFilter}
+					aria-label="Filter roots by status"
+					class="px-3 py-1.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500"
+				>
+					<option value="ALL">All Statuses ({storage.totalRoots})</option>
+					<option value="Active">Active ({storage.activeRoots.length})</option>
+					<option value="Syncing">Syncing</option>
+					<option value="Degraded">Degraded ({storage.degradedRoots.length})</option>
+					<option value="Suspended">Suspended</option>
+					<option value="Offline">Offline ({storage.offlineRoots.length})</option>
+					<option value="ReadOnlyLocked">Hardware Read-Only</option>
+					<option value="Revoked">Revoked</option>
+				</select>
+			</div>
+		</div>
+	</Card>
+
+	<!-- Storage Roots Grid / List -->
+	{#if storage.isLoading && storage.roots.length === 0}
+		<div class="py-16 flex flex-col items-center justify-center gap-3 text-gray-400">
+			<div class="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
+			<span class="text-xs">Loading storage roots and volume telemetry...</span>
+		</div>
+	{:else if filteredRoots.length === 0}
+		<Card class="flex flex-col items-center justify-center gap-4 py-16 text-center">
+			<div class="w-16 h-16 rounded-2xl bg-gray-800 border border-gray-700 flex items-center justify-center text-gray-500">
+				<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+				</svg>
+			</div>
+			<div class="flex flex-col gap-1 max-w-md">
+				<h3 class="text-lg font-bold text-white">No Storage Roots Found</h3>
+				<p class="text-xs text-gray-400 leading-relaxed">
+					{#if searchQuery || statusFilter !== 'ALL'}
+						No storage roots match your active filter criteria. Try resetting your search query or filter.
+					{:else}
+						No storage directories have been enrolled into the Universal File System. Enroll a host volume to begin media indexing and remote file access.
+					{/if}
+				</p>
+			</div>
+			{#if auth.isAdmin && !searchQuery && statusFilter === 'ALL'}
+				<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
+					Enroll Your First Storage Root
+				</Button>
+			{/if}
+		</Card>
+	{:else}
+		<div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+			{#each filteredRoots as root (root.root_id)}
+				{@const isProbing = !!storage.probingRoots[root.root_id]}
+				{@const probeResult = storage.probeResults[root.root_id]}
+				{@const barColor =
+					root.usage_percentage > 90
+						? 'bg-rose-500'
+						: root.usage_percentage > 75
+							? 'bg-amber-500'
+							: 'bg-emerald-500'}
+
+				<Card hover={true} class="flex flex-col justify-between gap-5 p-6 border-gray-800/80 bg-gray-900/70">
+					<!-- Card Header -->
+					<div class="flex flex-col gap-3">
+						<div class="flex items-start justify-between gap-3">
+							<div class="flex flex-col gap-1 min-w-0">
+								<h3 class="text-lg font-bold text-white tracking-tight truncate">
+									{root.name}
+								</h3>
+								<div class="flex items-center gap-2 text-xs text-gray-400 font-mono truncate">
+									<svg class="w-3.5 h-3.5 text-gray-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+									</svg>
+									<span class="truncate" title={root.canonical_host_path}>
+										{root.canonical_host_path}
+									</span>
+								</div>
+							</div>
+
+							<!-- 7-State Lifecycle Badge -->
+							<StorageStatusBadge status={root.status} />
+						</div>
+
+						<!-- Tags Row -->
+						<div class="flex flex-wrap items-center gap-2">
+							<Badge variant="neutral" size="sm">
+								Tier: {root.storage_class}
+							</Badge>
+							<Badge variant={root.access_mode === 'ReadWrite' ? 'info' : 'warning'} size="sm">
+								{root.access_mode === 'ReadWrite' ? 'Read-Write' : 'Read-Only (Lock)'}
+							</Badge>
+							{#if root.versioning_enabled}
+								<Badge variant="success" size="sm">
+									.umh-versions active
+								</Badge>
+							{/if}
+							{#if root.quota_bytes}
+								<Badge variant="neutral" size="sm">
+									Quota: {formatBytes(root.quota_bytes)}
+								</Badge>
+							{/if}
+						</div>
+					</div>
+
+					<!-- Capacity Progress Bar -->
+					<div class="flex flex-col gap-2 p-3.5 rounded-xl bg-gray-950/60 border border-gray-800">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-semibold text-gray-300">
+								{formatBytes(root.used_bytes)} used
+							</span>
+							<span class="text-gray-400 font-mono">
+								{root.usage_percentage.toFixed(1)}% of {formatBytes(root.total_bytes)}
+							</span>
+						</div>
+
+						<div class="w-full h-2.5 bg-gray-800 rounded-full overflow-hidden p-0.5 border border-gray-700/60">
+							<div
+								class="h-full rounded-full transition-all duration-500 {barColor}"
+								style="width: {Math.min(100, Math.max(0, root.usage_percentage))}%"
+							></div>
+						</div>
+
+						<div class="flex items-center justify-between text-[11px] text-gray-400">
+							<span>{formatBytes(root.available_bytes)} free space</span>
+							{#if root.quota_bytes}
+								<span>Quota constrained</span>
+							{:else}
+								<span>Physical volume capacity</span>
+							{/if}
+						</div>
+					</div>
+
+					<!-- Probe Diagnostics Result (if available) -->
+					{#if probeResult}
+						<div class="p-3 rounded-lg border {probeResult.accessible ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-300' : 'border-red-500/20 bg-red-500/5 text-red-300'} text-xs flex items-center justify-between gap-3">
+							<div class="flex items-center gap-2 min-w-0">
+								<svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+								</svg>
+								<span class="truncate">{probeResult.message}</span>
+							</div>
+							<span class="font-mono text-[11px] flex-shrink-0">
+								{probeResult.latency_ms.toFixed(1)} ms
+							</span>
+						</div>
+					{/if}
+
+					<!-- Action Buttons -->
+					<div class="flex items-center justify-between pt-3 border-t border-gray-800/80">
+						<Button
+							variant="ghost"
+							size="sm"
+							onclick={() => storage.probeRoot(root.root_id)}
+							loading={isProbing}
+						>
+							<svg class="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+							</svg>
+							Probe Health
+						</Button>
+
+						{#if auth.isAdmin}
+							<div class="flex items-center gap-2">
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={() => openEditModal(root)}
+								>
+									Edit
+								</Button>
+								<Button
+									variant="danger"
+									size="sm"
+									onclick={() => handleUnmount(root.root_id)}
+									loading={unmountingRootId === root.root_id}
+								>
+									Unmount
+								</Button>
+							</div>
+						{/if}
+					</div>
+				</Card>
+			{/each}
+		</div>
+	{/if}
+</div>
+
+<!-- Modals -->
+<EnrollRootModal
+	isOpen={isEnrollModalOpen}
+	onClose={() => (isEnrollModalOpen = false)}
+	onSuccess={() => storage.refresh()}
+/>
+
+<EditRootModal
+	root={selectedRootForEdit}
+	isOpen={isEditModalOpen}
+	onClose={() => {
+		isEditModalOpen = false;
+		selectedRootForEdit = null;
+	}}
+	onSuccess={() => storage.refresh()}
+/>

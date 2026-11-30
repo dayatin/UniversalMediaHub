@@ -1,0 +1,23 @@
+[package]
+name = "umh-federation"
+description = "Universal Media Hub (UMH) — Read-only multi-hub federation and mutual Ed25519 authentication"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-networking = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+blake3 = { workspace = true }
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }

@@ -1,0 +1,492 @@
+//! High-level Storage Studio manager and telemetry aggregation (`FR-STR-001`, `FR-STR-002`, `FR-STR-005`, `FR-STR-007`).
+
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, RwLock},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+use umh_core::error::UMHError;
+
+use crate::{
+    containment::validate_storage_root_path,
+    db::SqliteDb,
+    metadata::{StorageAccessMode, StorageClass, StorageRootDescriptor, StorageRootId},
+    repository::{models::StorageRootRecord, StorageRootRepository},
+    StorageRootStatus,
+};
+
+/// Enrolled storage root view for API consumers (`FR-STR-001`, `FR-STR-002`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageRootView {
+    /// Unique root identifier.
+    pub root_id: String,
+    /// Friendly display name.
+    pub name: String,
+    /// Enrolled host device ID that owns this root (`FR-HOST-001`).
+    pub host_device_id: String,
+    /// Canonical host directory path.
+    pub canonical_host_path: String,
+    /// Physical storage classification (`FastNvme`, `LocalDisk`, `NetworkShare`, etc.).
+    pub storage_class: StorageClass,
+    /// Configured access permissions (`ReadOnly` or `ReadWrite`).
+    pub access_mode: StorageAccessMode,
+    /// Current 7-state lifecycle status (`FR-STR-002`).
+    pub status: StorageRootStatus,
+    /// Maximum storage quota allocated in bytes (if constrained).
+    pub quota_bytes: Option<u64>,
+    /// Used storage in bytes.
+    pub used_bytes: u64,
+    /// Remaining available free storage in bytes.
+    pub available_bytes: u64,
+    /// Total storage capacity in bytes.
+    pub total_bytes: u64,
+    /// Storage usage percentage (0.0 to 100.0).
+    pub usage_percentage: f64,
+    /// Whether file versioning archival (`.umh-versions`) is enabled (`AMB-03`).
+    pub versioning_enabled: bool,
+    /// Creation timestamp (Unix epoch seconds).
+    pub created_at: u64,
+    /// Last update timestamp (Unix epoch seconds).
+    pub updated_at: u64,
+}
+
+/// Request payload to enroll a new storage root (`FR-STR-001`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollRootRequest {
+    /// Human-friendly display name for the root.
+    pub name: String,
+    /// Local filesystem directory path on the host.
+    pub path: String,
+    /// Physical storage medium tier (defaults to `LocalDisk`).
+    #[serde(default)]
+    pub storage_class: Option<StorageClass>,
+    /// Configured access mode (defaults to `ReadWrite`).
+    #[serde(default)]
+    pub access_mode: Option<StorageAccessMode>,
+    /// Optional hard quota cap in bytes.
+    pub quota_bytes: Option<u64>,
+    /// Whether `.umh-versions` historical tracking is enabled.
+    #[serde(default)]
+    pub versioning_enabled: Option<bool>,
+}
+
+/// Request payload to update an enrolled storage root configuration (`FR-STR-002`, `FR-STR-005`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateRootRequest {
+    /// Updated display name.
+    pub name: Option<String>,
+    /// Updated access mode (`Physical Root Ceiling`).
+    pub access_mode: Option<StorageAccessMode>,
+    /// Updated lifecycle status (e.g. suspend or restore).
+    pub status: Option<StorageRootStatus>,
+    /// Updated quota cap (pass `Some(None)` to remove quota).
+    pub quota_bytes: Option<Option<u64>>,
+    /// Updated versioning toggle.
+    pub versioning_enabled: Option<bool>,
+}
+
+/// Result of probing a storage root for health and capacity (`FR-STR-002`, `FR-STR-007`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageRootProbeResult {
+    /// Storage root identifier.
+    pub root_id: String,
+    /// Whether the host directory is currently accessible.
+    pub accessible: bool,
+    /// Current lifecycle status following the probe.
+    pub status: StorageRootStatus,
+    /// Used storage in bytes.
+    pub used_bytes: u64,
+    /// Available free storage in bytes.
+    pub available_bytes: u64,
+    /// Total capacity in bytes.
+    pub total_bytes: u64,
+    /// Probe round-trip latency in milliseconds.
+    pub latency_ms: f64,
+    /// Diagnostic probe message.
+    pub message: String,
+}
+
+/// System-wide aggregated storage telemetry (`FR-STR-002`, `FR-ADM-002`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct StorageTelemetrySummary {
+    /// Total number of enrolled roots.
+    pub total_roots: usize,
+    /// Count of active online roots.
+    pub active_roots: usize,
+    /// Count of offline or unreachable roots.
+    pub offline_roots: usize,
+    /// Count of degraded roots.
+    pub degraded_roots: usize,
+    /// Count of read-only roots.
+    pub read_only_roots: usize,
+    /// Total capacity across all roots in bytes.
+    pub total_capacity_bytes: u64,
+    /// Total consumed storage in bytes.
+    pub total_used_bytes: u64,
+    /// Total available free storage in bytes.
+    pub total_available_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+struct EnrolledRootInternal {
+    descriptor: StorageRootDescriptor,
+    host_device_id: String,
+    versioning_enabled: bool,
+    updated_at: u64,
+}
+
+impl EnrolledRootInternal {
+    fn to_view(&self) -> StorageRootView {
+        let total = self.descriptor.used_bytes + self.descriptor.available_bytes;
+        let usage_pct = if total > 0 {
+            (self.descriptor.used_bytes as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        StorageRootView {
+            root_id: self.descriptor.id.to_string(),
+            name: self.descriptor.name.clone(),
+            host_device_id: self.host_device_id.clone(),
+            canonical_host_path: self.descriptor.canonical_host_path.clone(),
+            storage_class: self.descriptor.storage_class,
+            access_mode: self.descriptor.access_mode,
+            status: self.descriptor.status,
+            quota_bytes: self.descriptor.quota_bytes,
+            used_bytes: self.descriptor.used_bytes,
+            available_bytes: self.descriptor.available_bytes,
+            total_bytes: total,
+            usage_percentage: (usage_pct * 100.0).round() / 100.0,
+            versioning_enabled: self.versioning_enabled,
+            created_at: self.descriptor.created_at_epoch_secs,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+/// Thread-safe manager for Storage Studio volume enrollment, containment, and telemetry (`FR-STR-001`..`007`).
+#[derive(Debug, Clone)]
+pub struct StorageStudioManager {
+    roots: Arc<RwLock<HashMap<String, EnrolledRootInternal>>>,
+    db: Option<SqliteDb>,
+}
+
+impl Default for StorageStudioManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StorageStudioManager {
+    /// Creates a new in-memory `StorageStudioManager`.
+    pub fn new() -> Self {
+        Self {
+            roots: Arc::new(RwLock::new(HashMap::new())),
+            db: None,
+        }
+    }
+
+    /// Attaches an initialized SQLite database connection for persistent catalog sync.
+    pub fn with_db(mut self, db: SqliteDb) -> Self {
+        self.db = Some(db);
+        self
+    }
+
+    fn now_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    /// Enrolls a new storage root directory into Storage Studio (`FR-STR-001`, `FR-STR-002`).
+    ///
+    /// Validates the path using `StorageSandbox` to prevent directory traversal and forbidden system paths (`/etc`, `/proc`, `C:\Windows`, etc.).
+    pub async fn enroll_root(
+        &self,
+        req: EnrollRootRequest,
+        host_device_id: &str,
+    ) -> Result<StorageRootView, UMHError> {
+        let trimmed_name = req.name.trim();
+        if trimmed_name.is_empty() {
+            return Err(UMHError::Config("Storage root name cannot be empty".into()));
+        }
+
+        // 1. Validate physical path and enforce OS containment
+        let raw_path = Path::new(&req.path);
+        let canonical_path = validate_storage_root_path(raw_path)?;
+        let canonical_str = canonical_path.to_string_lossy().to_string();
+
+        // 2. Prevent duplicate path enrollment
+        {
+            let lock = self
+                .roots
+                .read()
+                .map_err(|e| UMHError::StorageIo(format!("Lock failure: {e}")))?;
+            for root in lock.values() {
+                if root.descriptor.canonical_host_path == canonical_str {
+                    return Err(UMHError::Config(format!(
+                        "Storage root path is already enrolled as '{}'",
+                        root.descriptor.name
+                    )));
+                }
+            }
+        }
+
+        // 3. Derive storage root ID
+        let now = Self::now_secs();
+        let id_hash =
+            hex::encode(blake3::hash(format!("{canonical_str}:{now}").as_bytes()).as_bytes());
+        let root_id_str = format!("root_{}", &id_hash[..12]);
+        let root_id = StorageRootId::new(&root_id_str)?;
+
+        // 4. Initial disk capacity estimate (default 1 TB virtual space for test / fallback)
+        let default_capacity = 1_000_000_000_000u64; // 1 TB
+        let default_used = 0u64;
+
+        let descriptor = StorageRootDescriptor {
+            id: root_id,
+            name: trimmed_name.to_string(),
+            canonical_host_path: canonical_str.clone(),
+            storage_class: req.storage_class.unwrap_or(StorageClass::LocalDisk),
+            access_mode: req.access_mode.unwrap_or(StorageAccessMode::ReadWrite),
+            status: StorageRootStatus::Active,
+            quota_bytes: req.quota_bytes,
+            used_bytes: default_used,
+            available_bytes: req.quota_bytes.unwrap_or(default_capacity) - default_used,
+            created_at_epoch_secs: now,
+            last_health_check_epoch_secs: now,
+        };
+
+        let internal = EnrolledRootInternal {
+            descriptor: descriptor.clone(),
+            host_device_id: host_device_id.to_string(),
+            versioning_enabled: req.versioning_enabled.unwrap_or(false),
+            updated_at: now,
+        };
+
+        let view = internal.to_view();
+
+        // 5. Persist in memory
+        {
+            let mut lock = self
+                .roots
+                .write()
+                .map_err(|e| UMHError::StorageIo(format!("Lock failure: {e}")))?;
+            lock.insert(root_id_str.clone(), internal);
+        }
+
+        // 6. Persist in database if connected
+        if let Some(ref db) = self.db {
+            let repo = StorageRootRepository::new(db.clone());
+            let record = StorageRootRecord {
+                root_id: root_id_str.clone(),
+                name: trimmed_name.to_string(),
+                path: canonical_str,
+                storage_class: format!("{:?}", descriptor.storage_class),
+                access_mode: format!("{:?}", descriptor.access_mode),
+                status: format!("{:?}", descriptor.status),
+                total_bytes: Some(default_capacity as i64),
+                used_bytes: Some(default_used as i64),
+                created_at: now.to_string(),
+                updated_at: now.to_string(),
+            };
+            if let Err(e) = repo.create(&record).await {
+                warn!(error = %e, "Failed to persist storage root to SQLite; running in-memory");
+            }
+        }
+
+        info!(root_id = %root_id_str, name = %trimmed_name, "Storage root enrolled successfully");
+        Ok(view)
+    }
+
+    /// Lists all enrolled storage roots ordered by creation time.
+    pub fn list_roots(&self) -> Vec<StorageRootView> {
+        let lock = match self.roots.read() {
+            Ok(l) => l,
+            Err(_) => return Vec::new(),
+        };
+
+        let mut views: Vec<StorageRootView> = lock.values().map(|r| r.to_view()).collect();
+        views.sort_by_key(|v| v.created_at);
+        views
+    }
+
+    /// Retrieves an enrolled storage root by its unique ID.
+    pub fn get_root(&self, root_id: &str) -> Option<StorageRootView> {
+        self.roots
+            .read()
+            .ok()
+            .and_then(|lock| lock.get(root_id).map(|r| r.to_view()))
+    }
+
+    /// Updates the configuration or status of an enrolled storage root (`FR-STR-002`, `FR-STR-005`).
+    pub async fn update_root(
+        &self,
+        root_id: &str,
+        req: UpdateRootRequest,
+    ) -> Result<StorageRootView, UMHError> {
+        let now = Self::now_secs();
+        let (view, status) = {
+            let mut lock = self
+                .roots
+                .write()
+                .map_err(|e| UMHError::StorageIo(format!("Lock failure: {e}")))?;
+
+            let root = lock
+                .get_mut(root_id)
+                .ok_or_else(|| UMHError::NotFound(format!("Storage root '{root_id}' not found")))?;
+
+            if let Some(new_name) = req.name {
+                let trimmed = new_name.trim();
+                if !trimmed.is_empty() {
+                    root.descriptor.name = trimmed.to_string();
+                }
+            }
+
+            if let Some(new_mode) = req.access_mode {
+                root.descriptor.access_mode = new_mode;
+            }
+
+            if let Some(new_status) = req.status {
+                root.descriptor.status = new_status;
+            }
+
+            if let Some(quota_opt) = req.quota_bytes {
+                root.descriptor.quota_bytes = quota_opt;
+            }
+
+            if let Some(versioning) = req.versioning_enabled {
+                root.versioning_enabled = versioning;
+            }
+
+            root.updated_at = now;
+            (root.to_view(), root.descriptor.status)
+        };
+
+        // Update database if available after lock is dropped
+        if let Some(ref db) = self.db {
+            let repo = StorageRootRepository::new(db.clone());
+            let _ = repo.update_status(root_id, status, &now.to_string()).await;
+        }
+
+        Ok(view)
+    }
+
+    /// Unenrolls/deletes a storage root from Storage Studio (`FR-STR-001`).
+    pub async fn unmount_root(&self, root_id: &str) -> Result<bool, UMHError> {
+        let removed = {
+            let mut lock = self
+                .roots
+                .write()
+                .map_err(|e| UMHError::StorageIo(format!("Lock failure: {e}")))?;
+            lock.remove(root_id).is_some()
+        };
+
+        if !removed {
+            return Err(UMHError::NotFound(format!(
+                "Storage root '{root_id}' not found"
+            )));
+        }
+
+        if let Some(ref db) = self.db {
+            let repo = StorageRootRepository::new(db.clone());
+            let _ = repo.delete(root_id).await;
+        }
+
+        info!(root_id = %root_id, "Storage root unmounted from Storage Studio");
+        Ok(true)
+    }
+
+    /// Performs a health check probe on a storage root (`FR-STR-002`, `FR-STR-007`).
+    pub fn probe_root(&self, root_id: &str) -> Result<StorageRootProbeResult, UMHError> {
+        let start = Instant::now();
+        let mut lock = self
+            .roots
+            .write()
+            .map_err(|e| UMHError::StorageIo(format!("Lock failure: {e}")))?;
+
+        let root = lock
+            .get_mut(root_id)
+            .ok_or_else(|| UMHError::NotFound(format!("Storage root '{root_id}' not found")))?;
+
+        let path = Path::new(&root.descriptor.canonical_host_path);
+        let accessible = path.exists() && path.is_dir();
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        let now = Self::now_secs();
+        root.descriptor.last_health_check_epoch_secs = now;
+
+        if !accessible {
+            root.descriptor.status = StorageRootStatus::Offline;
+            return Ok(StorageRootProbeResult {
+                root_id: root_id.to_string(),
+                accessible: false,
+                status: StorageRootStatus::Offline,
+                used_bytes: root.descriptor.used_bytes,
+                available_bytes: root.descriptor.available_bytes,
+                total_bytes: root.descriptor.used_bytes + root.descriptor.available_bytes,
+                latency_ms: elapsed,
+                message: "Storage volume path is unreachable or unmounted".to_string(),
+            });
+        }
+
+        // If it was offline and is now accessible, return to Active
+        if root.descriptor.status == StorageRootStatus::Offline {
+            root.descriptor.status = StorageRootStatus::Active;
+        }
+
+        Ok(StorageRootProbeResult {
+            root_id: root_id.to_string(),
+            accessible: true,
+            status: root.descriptor.status,
+            used_bytes: root.descriptor.used_bytes,
+            available_bytes: root.descriptor.available_bytes,
+            total_bytes: root.descriptor.used_bytes + root.descriptor.available_bytes,
+            latency_ms: elapsed,
+            message: "Storage volume online and healthy".to_string(),
+        })
+    }
+
+    /// Computes aggregated storage telemetry across all enrolled storage roots (`FR-STR-002`, `FR-ADM-002`).
+    pub fn get_telemetry(&self) -> StorageTelemetrySummary {
+        let lock = match self.roots.read() {
+            Ok(l) => l,
+            Err(_) => return StorageTelemetrySummary::default(),
+        };
+
+        let mut summary = StorageTelemetrySummary {
+            total_roots: lock.len(),
+            ..Default::default()
+        };
+
+        for root in lock.values() {
+            match root.descriptor.status {
+                StorageRootStatus::Active | StorageRootStatus::Syncing => summary.active_roots += 1,
+                StorageRootStatus::Offline | StorageRootStatus::Suspended => {
+                    summary.offline_roots += 1
+                }
+                StorageRootStatus::Degraded => summary.degraded_roots += 1,
+                StorageRootStatus::ReadOnlyLocked | StorageRootStatus::Revoked => {
+                    summary.read_only_roots += 1
+                }
+            }
+
+            if root.descriptor.access_mode == StorageAccessMode::ReadOnly
+                && !matches!(root.descriptor.status, StorageRootStatus::ReadOnlyLocked)
+            {
+                summary.read_only_roots += 1;
+            }
+
+            let capacity = root.descriptor.used_bytes + root.descriptor.available_bytes;
+            summary.total_capacity_bytes += capacity;
+            summary.total_used_bytes += root.descriptor.used_bytes;
+            summary.total_available_bytes += root.descriptor.available_bytes;
+        }
+
+        summary
+    }
+}

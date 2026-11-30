@@ -1,0 +1,315 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "Universal Media Hub (UMH) Software Bill of Materials",
+  "documentNamespace": "https://universalmediahub.org/spdx/umh-0.1.0-1796015928",
+  "creationInfo": {
+    "created": "2026-11-30T05:18:48Z",
+    "creators": [
+      "Tool: umh-sbom-generator-1.0",
+      "Organization: Universal Media Hub Contributors"
+    ]
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package-universalmediahub",
+      "name": "universalmediahub",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "git+https://github.com/universalMediaHub/universalMediaHub.git",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors",
+      "description": "Enterprise-grade self-hosted personal media streaming and remote file-access platform."
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-core",
+      "name": "umh-core",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-crypto",
+      "name": "umh-crypto",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-identity",
+      "name": "umh-identity",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-security",
+      "name": "umh-security",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-storage",
+      "name": "umh-storage",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-indexing",
+      "name": "umh-indexing",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-media",
+      "name": "umh-media",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-streaming",
+      "name": "umh-streaming",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-networking",
+      "name": "umh-networking",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-files",
+      "name": "umh-files",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-api",
+      "name": "umh-api",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-ai",
+      "name": "umh-ai",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-plugins",
+      "name": "umh-plugins",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-federation",
+      "name": "umh-federation",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-sdk",
+      "name": "umh-sdk",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-pdk",
+      "name": "umh-pdk",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-cli",
+      "name": "umh-cli",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-host",
+      "name": "umh-host",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-umh-relay",
+      "name": "umh-relay",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-sdk-ts",
+      "name": "@universalmediahub/sdk",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-sdk-py",
+      "name": "universalmediahub-py",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "supplier": "Organization: Universal Media Hub Contributors"
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-universalmediahub"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-core"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-crypto"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-identity"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-security"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-storage"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-indexing"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-media"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-streaming"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-networking"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-files"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-api"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-ai"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-plugins"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-federation"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-sdk"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-pdk"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-cli"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-host"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-universalmediahub",
+      "relationshipType": "CONTAINS",
+      "relatedSpdxElement": "SPDXRef-Package-umh-relay"
+    }
+  ]
+}

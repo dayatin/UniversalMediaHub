@@ -1,0 +1,64 @@
+# Universal Media Hub (UMH) - Traefik v3 Static Configuration
+# Governed by: NFR-SEC-001, NFR-SEC-004, NFR-PERF-001, UMH-ARCH-BASELINE-V1.0
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+# Structured zero-PII logging
+log:
+  level: INFO
+  format: json
+
+accessLog:
+  format: json
+  bufferingSize: 100
+  filters:
+    statusCodes:
+      - "200-299"
+      - "400-599"
+
+# Entrypoints
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+  websecure:
+    address: ":443"
+    http:
+      tls:
+        certResolver: letsencrypt-resolver
+        options: default
+
+# TLS options enforcing TLS 1.2+ and strong cipher suites
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+
+# Certificate Resolvers (Let's Encrypt Automated TLS)
+certificatesResolvers:
+  letsencrypt-resolver:
+    acme:
+      email: "admin@example.com"
+      storage: "/etc/traefik/acme.json"
+      tlsChallenge: {}
+
+# Dynamic Configuration Providers
+providers:
+  file:
+    filename: "/etc/traefik/traefik-dynamic.yml"
+    watch: true

@@ -1,0 +1,134 @@
+//! Master router assembly, route registration, and middleware configuration (`FR-HOST-001`, `NFR-SEC-001`).
+
+#![forbid(unsafe_code)]
+
+use crate::middleware::error::ApiErrorResponse;
+use crate::routes::{
+    admin, auth, docs, files, health, media, metrics, pairing, storage, streaming, system,
+};
+use crate::state::AppState;
+use axum::http::{header, Method};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use std::time::Duration;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::timeout::TimeoutLayer;
+use tower_http::trace::TraceLayer;
+
+/// Master fallback handler for unmatched endpoints (404 Not Found).
+async fn not_found_handler() -> impl IntoResponse {
+    ApiErrorResponse::not_found("Requested API endpoint not found")
+}
+
+/// Injects enterprise security hardening response headers across all HTTP endpoints (`NFR-SEC-001`).
+async fn security_headers_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(req).await;
+    let headers = response.headers_mut();
+
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        header::HeaderValue::from_static("SAMEORIGIN"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        header::HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        header::HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("strict-transport-security"),
+        header::HeaderValue::from_static("max-age=63072000; includeSubDomains; preload"),
+    );
+
+    response
+}
+
+/// Builds and configures the master Axum application router with all routes and middlewares.
+pub fn build_router(state: AppState) -> Router {
+    // 1. Configure CORS
+    let cors = if state
+        .config
+        .cors_allowed_origins
+        .iter()
+        .any(|origin| origin == "*")
+    {
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+    } else {
+        let origins: Vec<axum::http::HeaderValue> = state
+            .config
+            .cors_allowed_origins
+            .iter()
+            .filter_map(|o| o.parse().ok())
+            .collect();
+
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+            .allow_credentials(true)
+    };
+
+    // 2. Build API v1 sub-router
+    let api_v1 = Router::new()
+        .merge(health::router())
+        .merge(system::router())
+        .merge(auth::router())
+        .merge(storage::router())
+        .merge(media::router())
+        .merge(streaming::router())
+        .merge(files::router())
+        .merge(pairing::router())
+        .merge(metrics::router())
+        .merge(crate::ws::router())
+        .nest("/admin", admin::router())
+        .fallback(not_found_handler);
+
+    // 3. Assemble root router
+    Router::new()
+        // Top-level health and observability probes (for load balancers & prometheus scrapers)
+        .route("/health", get(health::health_handler))
+        .route("/health/liveness", get(health::liveness_handler))
+        .route("/health/readiness", get(health::readiness_handler))
+        .route("/metrics", get(metrics::metrics_handler))
+        .merge(docs::router())
+        .nest("/api/v1", api_v1)
+        .fallback(crate::assets::static_asset_handler)
+        // Middlewares applied from outside in
+        .layer(axum::middleware::from_fn(security_headers_middleware))
+        .layer(TraceLayer::new_for_http())
+        .layer(cors)
+        .layer(TimeoutLayer::with_status_code(
+            axum::http::StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(state.config.request_timeout_secs),
+        ))
+        .layer(RequestBodyLimitLayer::new(
+            state.config.max_request_body_bytes,
+        ))
+        .with_state(state)
+}

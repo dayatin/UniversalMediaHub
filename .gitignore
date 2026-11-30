@@ -1,0 +1,54 @@
+# Rust build artifacts
+target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+
+# IDE and editor settings
+.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+
+# OS generated files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+
+# Frontend / SvelteKit / Node
+node_modules/
+.svelte-kit/
+build/
+.npm
+package-lock.json
+
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+ios/.generated/
+android/.gradle/
+
+# Temporary / staging directories
+.umh-staging/
+.umh-versions/
+.umh-scratch/
+dist/
+*.exe
+__pycache__/
+*.pyc
+
+

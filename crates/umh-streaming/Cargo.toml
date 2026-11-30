@@ -1,0 +1,21 @@
+[package]
+name = "umh-streaming"
+description = "Universal Media Hub (UMH) — 4-stage streaming decision cascade, HLS ABR ladder, FFmpeg supervisor"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-media = { workspace = true }
+umh-storage = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true }
+rand = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }

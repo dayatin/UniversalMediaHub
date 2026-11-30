@@ -1,0 +1,75 @@
+name: Bug Report
+description: Report a defect, unexpected behavior, or crash in Universal Media Hub.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Please provide as much context as possible so we can reproduce and remediate the problem quickly.
+        
+        *Note: If you believe you have found a security vulnerability, please do NOT file a public issue. Follow [SECURITY.md](../SECURITY.md) instead.*
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what the bug is.
+      placeholder: "When browsing storage roots with non-ASCII characters..."
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Subsystem Component
+      description: Which part of Universal Media Hub is affected?
+      options:
+        - "Host Daemon (umh-host / umh-api)"
+        - "Relay Daemon (umh-relay)"
+        - "Storage Studio / File Access"
+        - "Media Library / Transcoding Engine"
+        - "Networking / Pairing / Hybrid Connectivity"
+        - "Web Client (SvelteKit)"
+        - "Desktop Client (Windows/Linux/macOS)"
+        - "Mobile Client (Android/iOS)"
+        - "Android TV App"
+        - "WebAssembly Plugin Runtime (umh-pdk)"
+        - "Client SDKs (TypeScript / Rust / Python)"
+        - "CLI Tool (umh-cli)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Detailed steps to reproduce the behavior.
+      placeholder: |
+        1. Start host with `umh-host`
+        2. Mount storage root at `/mnt/media`
+        3. Trigger scan via API...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment & Hardware Details
+      description: OS version, architecture, CPU/GPU, RAM, container runtime, etc.
+      placeholder: |
+        - OS: Windows 11 / Ubuntu 24.04 / macOS Sonoma
+        - Architecture: x86_64 / aarch64
+        - Rust Version (if compiling from source): 1.85.0
+        - Browser / Client App Version: Web v0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs & Output
+      description: Paste any relevant terminal logs, stack traces, or diagnostics. Please redact any sensitive tokens or PII!
+      render: shell

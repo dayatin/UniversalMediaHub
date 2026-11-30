@@ -1,0 +1,32 @@
+[package]
+name = "umh-crypto"
+description = "Universal Media Hub (UMH) — Cryptographic primitives: BLAKE3, Argon2id, Ed25519, AEAD"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+
+blake3 = { workspace = true }
+ed25519-dalek = { workspace = true }
+x25519-dalek = { workspace = true }
+rand = { workspace = true }
+zeroize = { workspace = true }
+chacha20poly1305 = { workspace = true }
+argon2 = { workspace = true }
+subtle = { workspace = true }
+hex = { workspace = true }
+
+[[bench]]
+name = "crypto_bench"
+harness = false
+

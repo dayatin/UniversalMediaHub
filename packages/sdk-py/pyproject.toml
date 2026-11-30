@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universalmediahub"
+version = "0.1.0"
+description = "Official Python Client SDK for Universal Media Hub (UMH)"
+readme = "README.md"
+authors = [{ name = "Universal Media Hub Contributors" }]
+license = { text = "Apache-2.0 OR MIT" }
+requires-python = ">=3.10"
+keywords = ["universalmediahub", "media-server", "streaming", "vfs", "sdk"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
+
+[project.urls]
+Homepage = "https://github.com/universalMediaHub/universalMediaHub"
+Repository = "https://github.com/universalMediaHub/universalMediaHub.git"
+Documentation = "https://github.com/universalMediaHub/universalMediaHub/tree/main/docs"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["universalmediahub*"]

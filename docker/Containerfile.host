@@ -1,0 +1,49 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Primary Hub & Storage Host Service Containerfile
+# Podman-native multi-stage containerfile.
+# ==============================================================================
+
+FROM rust:1-bookworm AS builder
+
+WORKDIR /build
+
+COPY Cargo.toml Cargo.lock deny.toml ./
+COPY crates/ crates/
+COPY services/ services/
+
+RUN cargo build --release --bin umh-host
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    ffmpeg \
+    tzdata \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -g 10001 umh && \
+    useradd -u 10001 -g umh -m -s /bin/false umh
+
+RUN mkdir -p /data /storage /cache/transcode && \
+    chown -R umh:umh /data /storage /cache
+
+COPY --from=builder --chown=umh:umh /build/target/release/umh-host /usr/local/bin/umh-host
+
+ENV UMH_DATA_DIR=/data \
+    UMH_STORAGE_DIR=/storage \
+    UMH_CACHE_DIR=/cache \
+    UMH_HTTP_PORT=8080 \
+    UMH_HTTPS_PORT=8443 \
+    RUST_LOG=info \
+    RUST_BACKTRACE=1
+
+EXPOSE 8080 8443
+
+USER umh:umh
+WORKDIR /data
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://127.0.0.1:8080/api/v1/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/umh-host"]

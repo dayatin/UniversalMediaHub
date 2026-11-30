@@ -1,0 +1,185 @@
+/**
+ * Svelte 5 Runes Reactive Authentication & Session Store.
+ * Conforms to FR-IAM-001, FR-IAM-002, FR-IAM-003, FR-IAM-008, NFR-SEC-001, NFR-SEC-003.
+ */
+
+import { api } from '$lib/api/client';
+import { authApi } from '$lib/api/auth';
+import { wsClient } from '$lib/api/ws';
+import type { Account, AuthSession, BootstrapRequest, LoginRequest, Profile, SwitchProfileRequest } from '$lib/types/auth';
+
+const STORAGE_KEY_ACCESS = 'umh_access_token';
+const STORAGE_KEY_REFRESH = 'umh_refresh_token';
+
+class AuthStore {
+	account = $state<Account | null>(null);
+	activeProfile = $state<Profile | null>(null);
+	accessToken = $state<string | null>(null);
+	refreshToken = $state<string | null>(null);
+	isLoading = $state<boolean>(false);
+	isInitialized = $state<boolean>(false);
+	error = $state<string | null>(null);
+
+	isAuthenticated = $derived<boolean>(this.account !== null && this.accessToken !== null);
+	isSuperAdmin = $derived<boolean>(this.account?.role === 'SuperAdmin');
+	isAdmin = $derived<boolean>(
+		this.account?.role === 'SuperAdmin' || this.account?.role === 'HostAdmin'
+	);
+
+	constructor() {
+		// Listen for background token refreshes from ApiClient
+		api.onTokenChange((tokens) => {
+			if (tokens) {
+				this.accessToken = tokens.access_token;
+				this.refreshToken = tokens.refresh_token;
+				this.saveTokens(tokens.access_token, tokens.refresh_token);
+				wsClient.setToken(tokens.access_token);
+			} else {
+				this.clearSession();
+			}
+		});
+
+		// Listen for WebSocket instant revocation
+		wsClient.onStatusChange((status) => {
+			if (status.state === 'revoked') {
+				this.clearSession();
+			}
+		});
+	}
+
+	public async init() {
+		if (this.isInitialized) return;
+		this.isLoading = true;
+		this.error = null;
+
+		try {
+			if (typeof window !== 'undefined') {
+				const storedAccess = localStorage.getItem(STORAGE_KEY_ACCESS);
+				const storedRefresh = localStorage.getItem(STORAGE_KEY_REFRESH);
+
+				if (storedAccess && storedRefresh) {
+					this.accessToken = storedAccess;
+					this.refreshToken = storedRefresh;
+					api.setTokens({ accessToken: storedAccess, refreshToken: storedRefresh });
+					wsClient.setToken(storedAccess);
+					wsClient.connect();
+
+					try {
+						const me = await authApi.getMe();
+						this.account = me.account;
+						this.activeProfile = me.active_profile;
+					} catch {
+						// Token might be expired; ApiClient auto-refresh will attempt to refresh
+					}
+				}
+			}
+		} finally {
+			this.isLoading = false;
+			this.isInitialized = true;
+		}
+	}
+
+	public async bootstrap(data: BootstrapRequest): Promise<AuthSession> {
+		this.isLoading = true;
+		this.error = null;
+		try {
+			const session = await authApi.bootstrap(data);
+			this.setSession(session);
+			return session;
+		} catch (err: any) {
+			this.error = err.message || 'Bootstrap setup failed';
+			throw err;
+		} finally {
+			this.isLoading = false;
+		}
+	}
+
+	public async login(data: LoginRequest): Promise<AuthSession> {
+		this.isLoading = true;
+		this.error = null;
+		try {
+			const session = await authApi.login(data);
+			this.setSession(session);
+			return session;
+		} catch (err: any) {
+			this.error = err.message || 'Login failed';
+			throw err;
+		} finally {
+			this.isLoading = false;
+		}
+	}
+
+	public async switchProfile(data: SwitchProfileRequest): Promise<AuthSession> {
+		this.isLoading = true;
+		this.error = null;
+		try {
+			const session = await authApi.switchProfile(data);
+			this.activeProfile = session.active_profile;
+			return session;
+		} catch (err: any) {
+			this.error = err.message || 'Profile switch failed';
+			throw err;
+		} finally {
+			this.isLoading = false;
+		}
+	}
+
+	public async logout(): Promise<void> {
+		this.isLoading = true;
+		try {
+			await authApi.logout();
+		} catch {
+			// Best-effort logout on host
+		} finally {
+			this.clearSession();
+			this.isLoading = false;
+		}
+	}
+
+	public clearSession() {
+		this.account = null;
+		this.activeProfile = null;
+		this.accessToken = null;
+		this.refreshToken = null;
+		this.error = null;
+
+		api.setTokens({ accessToken: null, refreshToken: null });
+		wsClient.setToken(null);
+		wsClient.disconnect();
+
+		if (typeof window !== 'undefined') {
+			localStorage.removeItem(STORAGE_KEY_ACCESS);
+			localStorage.removeItem(STORAGE_KEY_REFRESH);
+		}
+	}
+
+	private setSession(session: AuthSession) {
+		this.account = session.account;
+		this.activeProfile = session.active_profile;
+		this.accessToken = session.tokens.access_token;
+		this.refreshToken = session.tokens.refresh_token;
+		this.error = null;
+
+		api.setTokens({
+			accessToken: session.tokens.access_token,
+			refreshToken: session.tokens.refresh_token
+		});
+
+		wsClient.setToken(session.tokens.access_token);
+		wsClient.connect();
+		this.saveTokens(session.tokens.access_token, session.tokens.refresh_token);
+	}
+
+	private saveTokens(access: string, refresh: string) {
+		if (typeof window !== 'undefined') {
+			try {
+				localStorage.setItem(STORAGE_KEY_ACCESS, access);
+				localStorage.setItem(STORAGE_KEY_REFRESH, refresh);
+			} catch {
+				// Local storage quota or restricted mode
+			}
+		}
+	}
+}
+
+export const auth = new AuthStore();

@@ -1,0 +1,68 @@
+//! `umh-networking`: Hybrid 4-tier connection orchestration and discovery for Universal Media Hub.
+//!
+//! Provides the foundational networking transport, socket primitives, framing protocol,
+//! keep-alive heartbeats, and connection state machine.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod discovery;
+pub mod error;
+pub mod framing;
+pub mod heartbeat;
+pub mod orchestrator;
+pub mod relay;
+pub mod state;
+pub mod transport;
+
+pub use discovery::{
+    build_dns_query_packet, build_dns_response_packet, compute_salted_host_id,
+    extract_announcement_from_packet, hex_decode, hex_encode, matches_salted_host_id,
+    parse_dns_packet, DiscoveredNode, DiscoveryAnnouncement, DiscoveryBrowser, DiscoveryResponder,
+    EnrolledCandidate, NodeRole, SimulatedDiscoveryBus, SimulatedDiscoveryNode, DEFAULT_NODE_TTL,
+    DISCOVERY_PROTOCOL_VERSION, MDNS_MULTICAST_IPV4, MDNS_PORT, SERVICE_NAME,
+};
+pub use error::{NetworkError, Result};
+pub use framing::{
+    Frame, FrameHeader, MessageType, CURRENT_VERSION, FLAG_COMPRESSED, FLAG_ENCRYPTED, FLAG_FIN,
+    FLAG_NONE, FLAG_URGENT, HEADER_LEN, MAGIC, MAX_PAYLOAD_LEN,
+};
+pub use heartbeat::{HeartbeatConfig, HeartbeatSupervisor};
+pub use orchestrator::{
+    ActiveConnection, CandidateProber, ConnectionOrchestrator, HappyEyeballsConfig,
+    SessionResumeToken, TcpCandidateProber, TierCandidate,
+};
+pub use relay::{
+    RelayAdmissionTicket, RelayBridge, RelayClusterMember, RelayClusterPool, RelayConfig,
+    RelayHealthStatus, RelayNonceCache, RelayRoutingStrategy, RelayServer, RelaySessionManager,
+    RelayStreamMetrics, DEFAULT_MAX_TICKET_TTL_SECS, RELAY_BUFFER_SIZE_PER_DIRECTION,
+    RELAY_MAX_BUFFER_PER_STREAM,
+};
+pub use state::{is_valid_transition, ConnectionState, ConnectionTracker};
+pub use transport::{AsyncTransport, MemoryTransport, TcpTransport, DEFAULT_READ_BUF_CAPACITY};
+
+/// The 4 connection tiers in order of preference.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum ConnectionTier {
+    /// Direct Local Area Network socket.
+    DirectLan = 1,
+    /// Direct WAN connection via UPnP/PCP/NAT-PMP port forwarding.
+    DirectRemote = 2,
+    /// Encrypted mesh or overlay network (WireGuard / Tailscale).
+    EncryptedOverlay = 3,
+    /// Self-hosted zero-knowledge blind relay.
+    BlindRelay = 4,
+}
+
+impl std::fmt::Display for ConnectionTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DirectLan => write!(f, "Direct LAN"),
+            Self::DirectRemote => write!(f, "Direct Remote"),
+            Self::EncryptedOverlay => write!(f, "Encrypted Overlay"),
+            Self::BlindRelay => write!(f, "Self-Hosted Blind Relay"),
+        }
+    }
+}

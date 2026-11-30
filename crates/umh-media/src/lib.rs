@@ -1,0 +1,58 @@
+//! `umh-media`: Media domains, classification, metadata management, and catalog engine for Universal Media Hub.
+//!
+//! Governed by: FR-MED-001, FR-MED-002, FR-MED-005, FR-MED-006, NFR-REL-004, ADR-006, ADR-007, UMH-ARCH-BASELINE-V1.0
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod catalog;
+pub mod error;
+pub mod metadata;
+pub mod models;
+pub mod nfo;
+pub mod probe;
+pub mod scanner;
+pub mod sidecar;
+pub mod stream_info;
+pub mod taxonomy;
+pub mod watch_history;
+
+pub use catalog::{
+    detect_edition, generate_sort_title, group_movie_versions, parse_episode_numbers,
+    sanitize_title, MediaCatalog,
+};
+pub use error::{MediaError, Result};
+pub use metadata::{
+    resolve_episode_metadata, resolve_movie_metadata, resolve_series_metadata,
+    resolve_track_metadata,
+};
+pub use models::{
+    AudioStreamSummary, Book, CastMember, Episode, MediaDomain, MediaVersion, Movie, PersonalVideo,
+    Photo, Season, Series, SubtitleStreamSummary, Track,
+};
+pub use nfo::{parse_nfo, NfoDocument, NfoEpisode, NfoMovie, NfoSeries};
+pub use probe::{
+    MediaProbeConfig, MediaProber, MockProbeRunner, ProbeCommandRunner, ProcessProbeRunner,
+    DEFAULT_MAX_PROBE_OUTPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS,
+};
+pub use scanner::{
+    DiscoveredCandidate, FileFingerprint, MediaScanner, QuarantineEntry, ScannerConfig,
+    ScannerPhase, ScannerProgress, DEFAULT_DISCOVERY_QUEUE_BOUND, DEFAULT_MAX_CONCURRENT_PROBES,
+    DEFAULT_PROBE_QUEUE_BOUND,
+};
+pub use sidecar::{
+    normalize_language_code, parse_subtitle_filename, scan_directory_sidecars,
+    scan_sidecars_from_entries, DiscoveredSidecars, SidecarAsset, SidecarKind, SidecarSubtitle,
+};
+pub use stream_info::{
+    parse_probe_json, AudioStreamInfo, ChapterInfo, ContainerFormat, MediaProbeResult,
+    SubtitleStreamInfo, VideoStreamInfo,
+};
+pub use taxonomy::{
+    AudioChannels, AudioCodec, BookFormat, ContentRating, Genre, HdrFormat, ResolutionLabel,
+    SeriesStatus, SubtitleCodec,
+};
+pub use watch_history::{
+    NextUpEpisode, PlaybackState, WatchHistoryManager, WatchProgress, COMPLETION_THRESHOLD_RATIO,
+    MIN_PROGRESS_RATIO, MIN_PROGRESS_SECS,
+};

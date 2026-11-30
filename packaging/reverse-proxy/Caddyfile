@@ -1,0 +1,112 @@
+# Universal Media Hub (UMH) - Production Caddy v2 Configuration
+# Governed by: NFR-SEC-001, NFR-SEC-004, NFR-PERF-001, UMH-ARCH-BASELINE-V1.0
+#
+# Provides:
+# - Automatic TLS termination via Let's Encrypt / ZeroSSL
+# - HTTP/2 and HTTP/3 (QUIC) support
+# - Low-latency chunked media streaming without buffer stalls
+# - Real-time WebSocket proxying (/api/v1/ws)
+# - Hardened security headers (HSTS, CSP, X-Frame-Options, MIME sniff protection)
+
+{
+    # Global options
+    # Uncomment and replace with your administrative email for ACME notifications:
+    # email admin@example.com
+
+    # Structured zero-PII logging
+    log {
+        output stdout
+        format json
+        level INFO
+    }
+
+    # Graceful timeout configurations
+    servers {
+        timeouts {
+            read_body   60s
+            read_header 15s
+            write       120s
+            idle        120s
+        }
+    }
+}
+
+# Replace 'media.example.com' or supply environment variable UMH_DOMAIN
+{$UMH_DOMAIN:localhost} {
+    # Encode with Zstandard and Gzip for text/json/svg assets
+    encode zstd gzip
+
+    # Production Security Headers
+    header {
+        # Enforce HTTPS for 2 years including subdomains
+        Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+        # Prevent MIME type sniffing
+        X-Content-Type-Options "nosniff"
+        # Prevent clickjacking
+        X-Frame-Options "SAMEORIGIN"
+        # Control referrer leakage
+        Referrer-Policy "strict-origin-when-cross-origin"
+        # Permissions policy restricting unneeded hardware features
+        Permissions-Policy "geolocation=(), microphone=(), camera=()"
+        # Remove backend server identification header
+        -Server
+    }
+
+    # Bounded client request body size (500 MB for direct media file uploads)
+    request_body {
+        max_size 500MB
+    }
+
+    # Streaming media chunks - disable proxy buffering to ensure real-time chunk delivery
+    @streaming {
+        path /api/v1/streaming/*
+    }
+    handle @streaming {
+        reverse_proxy {$UMH_HOST_ADDR:127.0.0.1:8080} {
+            flush_interval -1
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    # WebSocket real-time event hub
+    @websockets {
+        path /api/v1/ws*
+    }
+    handle @websockets {
+        reverse_proxy {$UMH_HOST_ADDR:127.0.0.1:8080} {
+            header_up Upgrade {>Upgrade}
+            header_up Connection {>Connection}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    # Prometheus Metrics - restrict to internal management network if needed
+    @metrics {
+        path /metrics
+        path /api/v1/metrics
+    }
+    handle @metrics {
+        # To restrict to internal CIDR, uncomment the following block:
+        # @internal {
+        #     remote_ip 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.1/32
+        # }
+        # handle @internal {
+        #     reverse_proxy {$UMH_HOST_ADDR:127.0.0.1:8080}
+        # }
+        # respond 403 "Forbidden"
+        reverse_proxy {$UMH_HOST_ADDR:127.0.0.1:8080}
+    }
+
+    # Default proxy handler for API endpoints and embedded web SPA
+    handle {
+        reverse_proxy {$UMH_HOST_ADDR:127.0.0.1:8080} {
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+            header_up X-Real-IP {remote_host}
+        }
+    }
+}

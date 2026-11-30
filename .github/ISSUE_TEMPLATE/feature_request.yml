@@ -1,0 +1,44 @@
+name: Feature Request
+description: Propose a new feature, enhancement, or capability for Universal Media Hub.
+title: "[Feature]: "
+labels: ["enhancement", "proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting a feature! UMH evolves through community ideas and needs.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Is your feature request related to a problem or limitation?
+      placeholder: "I am always frustrated when..."
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution / Enhancement
+      description: Describe what you would like to see happen.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternative Solutions Considered
+      description: Describe any alternative solutions or workarounds you have considered.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Feature Area
+      options:
+        - "Media Playback / Codecs / Subtitles"
+        - "Storage Studio & File Operations"
+        - "Networking, Remote Access & Relay"
+        - "Web & Desktop UI/UX"
+        - "Mobile & Android TV Experience"
+        - "Wasm Plugins & Extensibility"
+        - "Developer SDKs & Automation"
+        - "Performance & Resource Optimization"
+    validations:
+      required: true

@@ -1,0 +1,103 @@
+<script lang="ts">
+	import { auth } from '$lib/stores/auth.svelte';
+	import Card from '$lib/components/Card.svelte';
+	import Input from '$lib/components/Input.svelte';
+	import Button from '$lib/components/Button.svelte';
+
+	interface Props {
+		onSuccess?: () => void;
+		onSwitchToBootstrap?: () => void;
+	}
+
+	let { onSuccess, onSwitchToBootstrap }: Props = $props();
+
+	let username = $state('');
+	let password = $state('');
+	let errorMessage = $state<string | null>(null);
+
+	async function handleSubmit(e: SubmitEvent) {
+		e.preventDefault();
+		if (!username.trim() || !password) {
+			errorMessage = 'Please enter both username and password';
+			return;
+		}
+
+		errorMessage = null;
+		try {
+			await auth.login({ username: username.trim(), password });
+			if (onSuccess) {
+				onSuccess();
+			}
+		} catch (err: any) {
+			errorMessage = err.message || 'Authentication failed. Please verify credentials.';
+		}
+	}
+</script>
+
+<Card class="w-full max-w-md mx-auto p-6 sm:p-8 flex flex-col gap-6 shadow-2xl border-gray-800 bg-gray-900/90 backdrop-blur-xl">
+	<!-- Header -->
+	<div class="flex flex-col gap-2 text-center items-center">
+		<div class="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-1">
+			<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+			</svg>
+		</div>
+		<h2 class="text-2xl font-bold tracking-tight text-white">Sign In to UMH</h2>
+		<p class="text-xs text-gray-400">Enter your credentials to access your personal media and files</p>
+	</div>
+
+	<!-- Error Alert -->
+	{#if errorMessage}
+		<div class="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-center gap-2">
+			<svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+			</svg>
+			<span>{errorMessage}</span>
+		</div>
+	{/if}
+
+	<!-- Form -->
+	<form onsubmit={handleSubmit} class="flex flex-col gap-4">
+		<Input
+			label="Username"
+			placeholder="admin, user..."
+			required={true}
+			bind:value={username}
+			disabled={auth.isLoading}
+		/>
+
+		<Input
+			label="Password"
+			type="password"
+			placeholder="••••••••••••"
+			required={true}
+			bind:value={password}
+			disabled={auth.isLoading}
+		/>
+
+		<div class="pt-2">
+			<Button
+				type="submit"
+				variant="primary"
+				size="lg"
+				class="w-full"
+				loading={auth.isLoading}
+			>
+				Sign In
+			</Button>
+		</div>
+	</form>
+
+	<!-- Footer / Switch to Bootstrap -->
+	{#if onSwitchToBootstrap}
+		<div class="text-center pt-2 border-t border-gray-800">
+			<button
+				type="button"
+				onclick={onSwitchToBootstrap}
+				class="text-xs text-blue-400 hover:text-blue-300 font-medium transition-colors"
+			>
+				First time setup? Redeem single-use bootstrap token →
+			</button>
+		</div>
+	{/if}
+</Card>

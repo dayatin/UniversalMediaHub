@@ -1,0 +1,123 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:client_core/client_core.dart';
+import '../theme/tv_theme.dart';
+import '../widgets/tv_hero_spotlight.dart';
+import '../widgets/tv_swimlane.dart';
+import 'tv_player_screen.dart';
+
+class TvHomeScreen extends ConsumerStatefulWidget {
+  const TvHomeScreen({super.key});
+
+  @override
+  ConsumerState<TvHomeScreen> createState() => _TvHomeScreenState();
+}
+
+class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(authNotifierProvider.notifier).initialize();
+      ref.read(mediaNotifierProvider.notifier).loadAll();
+    });
+  }
+
+  void _navigateToPlayer(String mediaId, String title, int duration) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TvPlayerScreen(
+          mediaId: mediaId,
+          title: title,
+          durationSeconds: duration,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mediaState = ref.watch(mediaNotifierProvider);
+
+    final spotlightMovie = mediaState.movies.isNotEmpty ? mediaState.movies.first : null;
+
+    final continueWatchingItems = mediaState.continueWatching.map((item) {
+      return TvSwimlaneItem(
+        id: item.mediaId,
+        title: item.title,
+        subtitle: item.subtitle,
+        progress: item.progress,
+        onSelect: () => _navigateToPlayer(item.mediaId, item.title, item.durationSeconds),
+      );
+    }).toList();
+
+    final moviesItems = mediaState.movies.map((movie) {
+      return TvSwimlaneItem(
+        id: movie.id,
+        title: movie.title,
+        subtitle: '${movie.releaseYear ?? ''} • ${movie.resolution}',
+        badge: movie.isHdr ? '4K HDR' : null,
+        onSelect: () => _navigateToPlayer(movie.id, movie.title, movie.durationSeconds),
+      );
+    }).toList();
+
+    final seriesItems = mediaState.series.map((s) {
+      return TvSwimlaneItem(
+        id: s.id,
+        title: s.title,
+        subtitle: '${s.seasonsCount} Season${s.seasonsCount > 1 ? 's' : ''}',
+        onSelect: () => _navigateToPlayer(s.id, s.title, 3600),
+      );
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: TvTheme.background,
+      body: mediaState.isLoading
+          ? const Center(child: CircularProgressIndicator(color: TvTheme.accent))
+          : FocusTraversalGroup(
+              policy: ReadingOrderTraversalPolicy(),
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 60),
+                children: [
+                  // TV Hero Spotlight
+                  TvHeroSpotlight(
+                    movie: spotlightMovie,
+                    onPlay: spotlightMovie != null
+                        ? () => _navigateToPlayer(
+                              spotlightMovie.id,
+                              spotlightMovie.title,
+                              spotlightMovie.durationSeconds,
+                            )
+                        : null,
+                  ),
+
+                  // Continue Watching Swimlane
+                  if (continueWatchingItems.isNotEmpty)
+                    TvSwimlane(
+                      title: 'Continue Watching',
+                      items: continueWatchingItems,
+                      cardWidth: 260,
+                      cardHeight: 200,
+                    ),
+
+                  // Movies Swimlane
+                  TvSwimlane(
+                    title: 'Featured Movies',
+                    items: moviesItems,
+                    cardWidth: 190,
+                    cardHeight: 270,
+                  ),
+
+                  // Series Swimlane
+                  TvSwimlane(
+                    title: 'Popular TV Series',
+                    items: seriesItems,
+                    cardWidth: 190,
+                    cardHeight: 270,
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+}

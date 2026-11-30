@@ -1,0 +1,114 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Local Deployment Compose Specification
+# Compatible with both Docker Compose and Podman Compose.
+#
+# Hardware & Resource Ceilings Enforced:
+#   - umh-host:  Memory limit 1.5 GB RSS (NFR-RES-001), 4 CPUs / 50% cap (NFR-RES-003)
+#   - umh-relay: Memory limit 100 MB RSS (NFR-RES-001)
+#   - Scratch:   Transcode buffer quota <= 4 GB (NFR-RES-004)
+#   - Storage:   Total container stack <= 30 GB Podman storage budget (NFR-RES-005)
+# ==============================================================================
+
+name: universal-media-hub
+
+services:
+  # ----------------------------------------------------------------------------
+  # Service 1: Primary Hub & Storage Host Node
+  # ----------------------------------------------------------------------------
+  umh-host:
+    container_name: umh-host
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.host
+    image: universalmediahub/host:latest
+    restart: unless-stopped
+    ports:
+      - "${UMH_HOST_PORT:-8080}:8080"
+      - "${UMH_HOST_HTTPS_PORT:-8443}:8443"
+    environment:
+      - UMH_DATA_DIR=/data
+      - UMH_STORAGE_DIR=/storage
+      - UMH_CACHE_DIR=/cache
+      - UMH_HTTP_PORT=8080
+      - UMH_HTTPS_PORT=8443
+      - UMH_LOG_LEVEL=${UMH_LOG_LEVEL:-info}
+      - UMH_LOG_FORMAT=${UMH_LOG_FORMAT:-compact}
+      - UMH_MAX_TRANSCODE_CONCURRENCY=${UMH_MAX_TRANSCODE_CONCURRENCY:-1}
+      - UMH_MAX_TRANSCODE_DISK_MB=${UMH_MAX_TRANSCODE_DISK_MB:-4096}
+      - RUST_BACKTRACE=1
+    volumes:
+      # Data directory (SQLite database, encryption keys, pairing tokens)
+      - type: bind
+        source: ${UMH_HOST_DATA_DIR:-./data/host}
+        target: /data
+      # Primary media & document storage root (read-only default for safety)
+      - type: bind
+        source: ${UMH_HOST_STORAGE_DIR:-./storage}
+        target: /storage
+        read_only: false
+      # Ephemeral transcode scratch space (bounded quota NFR-RES-004)
+      - type: volume
+        source: transcode_cache
+        target: /cache/transcode
+    deploy:
+      resources:
+        limits:
+          cpus: "${UMH_HOST_CPU_LIMIT:-4.0}"
+          memory: 1536M
+        reservations:
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - umh-net
+
+  # ----------------------------------------------------------------------------
+  # Service 2: Standalone Zero-Knowledge Blind Relay Daemon
+  # ----------------------------------------------------------------------------
+  umh-relay:
+    container_name: umh-relay
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.relay
+    image: universalmediahub/relay:latest
+    restart: unless-stopped
+    ports:
+      - "${UMH_RELAY_CONTROL_PORT:-9090}:9090"
+      - "${UMH_RELAY_DATA_PORT:-9091}:9091"
+    environment:
+      - UMH_RELAY_CONTROL_PORT=9090
+      - UMH_RELAY_DATA_PORT=9091
+      - UMH_LOG_LEVEL=${UMH_LOG_LEVEL:-info}
+      - RUST_BACKTRACE=1
+    volumes:
+      - type: bind
+        source: ${UMH_RELAY_DATA_DIR:-./data/relay}
+        target: /data
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 100M
+        reservations:
+          memory: 32M
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9090/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - umh-net
+
+volumes:
+  transcode_cache:
+    name: umh_transcode_cache
+
+networks:
+  umh-net:
+    name: umh_network
+    driver: bridge

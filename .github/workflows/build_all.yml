@@ -1,0 +1,302 @@
+name: Build All & Multi-Platform Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target to build'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - 'all'
+          - 'backend'
+          - 'web'
+          - 'desktop-windows'
+          - 'desktop-linux'
+          - 'desktop-macos'
+          - 'android-mobile'
+          - 'android-tv'
+          - 'ios'
+          - 'docker'
+      build_type:
+        description: 'Build configuration'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - 'release'
+          - 'debug'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Rust Host & Relay Backend Binaries
+  # ---------------------------------------------------------------------------
+  build_backend:
+    name: Backend (${{ matrix.os }})
+    if: inputs.target == 'all' || inputs.target == 'backend'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: umh-backend-windows-x86_64
+            binary_ext: .exe
+          - os: ubuntu-latest
+            artifact_name: umh-backend-linux-x86_64
+            binary_ext: ''
+          - os: macos-latest
+            artifact_name: umh-backend-macos-x86_64
+            binary_ext: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Host and Relay
+        run: cargo build --release --bin umh-host --bin umh-relay
+
+      - name: Stage Artifacts
+        shell: bash
+        run: |
+          mkdir -p dist/backend
+          cp target/release/umh-host${{ matrix.binary_ext }} dist/backend/
+          cp target/release/umh-relay${{ matrix.binary_ext }} dist/backend/
+
+      - name: Upload Backend Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/backend/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # SvelteKit Web Application
+  # ---------------------------------------------------------------------------
+  build_web:
+    name: Web SPA (SvelteKit)
+    if: inputs.target == 'all' || inputs.target == 'web'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Type Check & Lint
+        working-directory: apps/web
+        run: npm run check
+
+      - name: Build Static SPA
+        working-directory: apps/web
+        run: npm run build
+
+      - name: Upload Web Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-web-spa
+          path: apps/web/build/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Desktop Clients (Windows, Linux, macOS)
+  # ---------------------------------------------------------------------------
+  build_desktop_windows:
+    name: Desktop Windows (MSIX & Executable)
+    if: inputs.target == 'all' || inputs.target == 'desktop-windows'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Windows Executable
+        working-directory: apps/desktop
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Upload Windows Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-desktop-windows-x86_64
+          path: apps/desktop/build/windows/x64/runner/Release/
+          if-no-files-found: error
+
+  build_desktop_linux:
+    name: Desktop Linux (Bundle)
+    if: inputs.target == 'all' || inputs.target == 'desktop-linux'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Linux Desktop
+        working-directory: apps/desktop
+        run: |
+          flutter pub get
+          flutter build linux --release
+
+      - name: Upload Linux Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-desktop-linux-x86_64
+          path: apps/desktop/build/linux/x64/release/bundle/
+          if-no-files-found: error
+
+  build_desktop_macos:
+    name: Desktop macOS (.app)
+    if: inputs.target == 'all' || inputs.target == 'desktop-macos'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build macOS Application
+        working-directory: apps/desktop
+        run: |
+          flutter pub get
+          flutter build macos --release
+
+      - name: Upload macOS Desktop Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-desktop-macos
+          path: apps/desktop/build/macos/Build/Products/Release/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Android Mobile & Android TV
+  # ---------------------------------------------------------------------------
+  build_android_mobile:
+    name: Android Mobile (Universal & Split APKs)
+    if: inputs.target == 'all' || inputs.target == 'android-mobile'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Android APK
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter build apk --release --split-per-abi
+
+      - name: Upload Android Mobile APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-android-mobile-apks
+          path: apps/mobile/build/app/outputs/flutter-apk/
+          if-no-files-found: error
+
+  build_android_tv:
+    name: Android TV (Leanback APK)
+    if: inputs.target == 'all' || inputs.target == 'android-tv'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build Android TV APK
+        working-directory: apps/tv
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload Android TV APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-android-tv-apk
+          path: apps/tv/build/app/outputs/flutter-apk/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # iOS Archive (macOS runner)
+  # ---------------------------------------------------------------------------
+  build_ios:
+    name: iOS Application Archive
+    if: inputs.target == 'all' || inputs.target == 'ios'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Build iOS Archive
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: Upload iOS Payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-ios-payload
+          path: apps/mobile/build/ios/iphoneos/
+          if-no-files-found: error

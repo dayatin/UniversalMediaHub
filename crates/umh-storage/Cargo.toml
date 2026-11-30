@@ -1,0 +1,25 @@
+[package]
+name = "umh-storage"
+description = "Universal Media Hub (UMH) — OS filesystem containment, path normalization, and storage engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+blake3 = { workspace = true }
+sqlx = { workspace = true }
+hex = { workspace = true }
+
+
+[[bench]]
+name = "db_bench"
+harness = false

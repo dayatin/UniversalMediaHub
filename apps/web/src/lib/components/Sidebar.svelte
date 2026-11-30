@@ -1,0 +1,156 @@
+<script lang="ts">
+	import { auth } from '$lib/stores/auth.svelte';
+	import Badge from './Badge.svelte';
+
+	interface Props {
+		activeTab: string;
+		isCollapsed?: boolean;
+		onSelectTab: (tab: string) => void;
+		onToggleCollapse?: () => void;
+		onOpenCommandPalette?: () => void;
+	}
+
+	let {
+		activeTab,
+		isCollapsed = false,
+		onSelectTab,
+		onToggleCollapse,
+		onOpenCommandPalette
+	}: Props = $props();
+
+	const navItems = [
+		{
+			id: 'media',
+			label: 'Media Library',
+			badge: '4K',
+			icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z'
+		},
+		{
+			id: 'storage',
+			label: 'Storage Studio',
+			badge: 'VFS',
+			icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4'
+		},
+		{
+			id: 'files',
+			label: 'Remote Files',
+			icon: 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z'
+		},
+		{
+			id: 'admin',
+			label: 'Admin Console',
+			adminOnly: true,
+			icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z'
+		}
+	];
+</script>
+
+<!-- Desktop / Tablet Sidebar (Hidden on small mobile) -->
+<aside
+	class="hidden md:flex flex-col border-r border-gray-800/80 bg-[#090d16] transition-all duration-200 z-30 select-none {isCollapsed
+		? 'w-16'
+		: 'w-64'}"
+>
+	<!-- Search / Command Palette Trigger Button -->
+	<div class="p-3 border-b border-gray-800/60">
+		<button
+			type="button"
+			onclick={onOpenCommandPalette}
+			class="w-full flex items-center justify-between p-2 rounded-xl bg-gray-900 border border-gray-800 hover:border-gray-700 text-gray-400 hover:text-white transition-colors group"
+		>
+			<div class="flex items-center gap-2.5 min-w-0">
+				<svg class="w-4 h-4 text-gray-500 group-hover:text-blue-400 transition-colors flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+				</svg>
+				{#if !isCollapsed}
+					<span class="text-xs truncate">Search or jump to...</span>
+				{/if}
+			</div>
+			{#if !isCollapsed}
+				<Badge variant="neutral" size="sm">
+					<kbd class="font-mono text-[10px]">Ctrl+K</kbd>
+				</Badge>
+			{/if}
+		</button>
+	</div>
+
+	<!-- Navigation Links -->
+	<nav class="flex-1 p-3 flex flex-col gap-1.5 overflow-y-auto">
+		{#each navItems as item}
+			{#if !item.adminOnly || auth.isAdmin}
+				{@const isActive = activeTab === item.id}
+				<button
+					type="button"
+					onclick={() => onSelectTab(item.id)}
+					class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs transition-all {isActive
+						? 'bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-sm shadow-blue-500/10'
+						: 'text-gray-400 hover:text-white hover:bg-gray-800/60'}"
+					title={isCollapsed ? item.label : undefined}
+				>
+					<svg class="w-5 h-5 flex-shrink-0 {isActive ? 'text-blue-400' : 'text-gray-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={item.icon} />
+					</svg>
+
+					{#if !isCollapsed}
+						<span class="flex-1 text-left tracking-tight truncate">{item.label}</span>
+						{#if item.badge}
+							<Badge variant={isActive ? 'info' : 'neutral'} size="sm">
+								{item.badge}
+							</Badge>
+						{/if}
+					{/if}
+				</button>
+			{/if}
+		{/each}
+	</nav>
+
+	<!-- Footer Collapse Toggle -->
+	{#if onToggleCollapse}
+		<div class="p-3 border-t border-gray-800/60 flex items-center {isCollapsed ? 'justify-center' : 'justify-between'}">
+			{#if !isCollapsed}
+				<span class="text-[11px] text-gray-500 font-medium">Collapse Sidebar</span>
+			{/if}
+			<button
+				type="button"
+				onclick={onToggleCollapse}
+				aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+				class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800/80 transition-colors"
+			>
+				<svg class="w-4 h-4 transition-transform {isCollapsed ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
+				</svg>
+			</button>
+		</div>
+	{/if}
+</aside>
+
+<!-- Mobile Bottom Navigation Bar (< 768px) -->
+<nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-gray-800 bg-[#090d16]/95 backdrop-blur-xl h-16 px-2 flex items-center justify-around select-none">
+	{#each navItems as item}
+		{#if !item.adminOnly || auth.isAdmin}
+			{@const isActive = activeTab === item.id}
+			<button
+				type="button"
+				onclick={() => onSelectTab(item.id)}
+				class="flex flex-col items-center gap-1 p-2 rounded-lg text-[10px] font-medium transition-colors {isActive
+					? 'text-blue-400'
+					: 'text-gray-400 hover:text-white'}"
+			>
+				<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={item.icon} />
+				</svg>
+				<span>{item.label.split(' ')[0]}</span>
+			</button>
+		{/if}
+	{/each}
+	<button
+		type="button"
+		onclick={onOpenCommandPalette}
+		class="flex flex-col items-center gap-1 p-2 rounded-lg text-[10px] font-medium text-gray-400 hover:text-white transition-colors"
+	>
+		<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+		</svg>
+		<span>Search</span>
+	</button>
+</nav>

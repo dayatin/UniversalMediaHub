@@ -1,0 +1,13 @@
+[package]
+name = "umh-files"
+description = "Universal Media Hub (UMH) — Universal VFS, chunked uploads, and .umh-versions retention"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-storage = { workspace = true }
+umh-indexing = { workspace = true }

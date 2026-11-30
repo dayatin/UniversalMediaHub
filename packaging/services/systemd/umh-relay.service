@@ -1,0 +1,38 @@
+[Unit]
+Description=Universal Media Hub (UMH) Blind Relay Daemon
+Documentation=https://github.com/universalMediaHub/universalMediaHub
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=umh-relay
+Group=umh-relay
+WorkingDirectory=/var/lib/umh-relay
+ExecStart=/usr/bin/umh-relay --config /etc/umh/relay.json
+Restart=always
+RestartSec=3s
+
+# Security Hardening (Zero-Knowledge Isolation)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+NoNewPrivileges=true
+
+# Resource Limits (NFR-RES-001, bounded ring buffers < 45 MB RSS)
+LimitNOFILE=32768
+MemoryMax=128M
+
+# Environment
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target

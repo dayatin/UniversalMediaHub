@@ -1,0 +1,21 @@
+[package]
+name = "umh-networking"
+description = "Universal Media Hub (UMH) — 4-tier connection orchestrator, Happy Eyeballs, and zero-PII mDNS"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-security = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+blake3 = { workspace = true }
+bytes = { workspace = true }

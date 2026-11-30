@@ -1,0 +1,24 @@
+[package]
+name = "umh-host"
+description = "Universal Media Hub (UMH) — Primary Hub & Storage Host Node Service Binary"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "umh-host"
+path = "src/main.rs"
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-api = { workspace = true }
+umh-storage = { workspace = true }
+umh-networking = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

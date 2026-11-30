@@ -1,0 +1,98 @@
+[workspace]
+resolver = "2"
+exclude = ["templates/wasm-plugin"]
+members = [
+    "crates/umh-core",
+    "crates/umh-crypto",
+    "crates/umh-identity",
+    "crates/umh-security",
+    "crates/umh-storage",
+    "crates/umh-indexing",
+    "crates/umh-media",
+    "crates/umh-streaming",
+    "crates/umh-networking",
+    "crates/umh-files",
+    "crates/umh-api",
+    "crates/umh-ai",
+    "crates/umh-plugins",
+    "crates/umh-federation",
+    "crates/umh-sdk",
+    "crates/umh-pdk",
+    "crates/umh-cli",
+    "services/host",
+    "services/relay",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Universal Media Hub Contributors"]
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/universalMediaHub/universalMediaHub"
+readme = "README.md"
+rust-version = "1.85.0"
+
+[workspace.dependencies]
+# Internal Workspace Crates
+umh-core = { path = "crates/umh-core", version = "0.1.0" }
+umh-crypto = { path = "crates/umh-crypto", version = "0.1.0" }
+umh-identity = { path = "crates/umh-identity", version = "0.1.0" }
+umh-security = { path = "crates/umh-security", version = "0.1.0" }
+umh-storage = { path = "crates/umh-storage", version = "0.1.0" }
+umh-indexing = { path = "crates/umh-indexing", version = "0.1.0" }
+umh-media = { path = "crates/umh-media", version = "0.1.0" }
+umh-streaming = { path = "crates/umh-streaming", version = "0.1.0" }
+umh-networking = { path = "crates/umh-networking", version = "0.1.0" }
+umh-files = { path = "crates/umh-files", version = "0.1.0" }
+umh-api = { path = "crates/umh-api", version = "0.1.0" }
+umh-ai = { path = "crates/umh-ai", version = "0.1.0" }
+umh-plugins = { path = "crates/umh-plugins", version = "0.1.0" }
+umh-federation = { path = "crates/umh-federation", version = "0.1.0" }
+umh-sdk = { path = "crates/umh-sdk", version = "0.1.0" }
+umh-pdk = { path = "crates/umh-pdk", version = "0.1.0" }
+umh-cli = { path = "crates/umh-cli", version = "0.1.0" }
+
+# External Shared Dependencies
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+tokio = { version = "1.43", features = ["sync", "rt", "fs", "io-util", "macros", "rt-multi-thread", "net", "time", "signal", "process"] }
+async-trait = "0.1"
+bytes = "1.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+
+# HTTP & API Web Server Dependencies
+axum = { version = "0.8", features = ["ws", "macros", "json", "matched-path", "original-uri", "query", "tokio", "http1", "http2", "multipart"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "timeout", "limit"] }
+http-body-util = "0.1"
+futures-util = "0.3"
+tokio-tungstenite = "0.29"
+rust-embed = { version = "8.14", features = ["mime-guess"] }
+mime_guess = "2.0"
+
+# Cryptography & Security Dependencies
+blake3 = "1.5"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+subtle = "2.6"
+hex = "0.4"
+sha2 = "0.10"
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "deny", priority = -1 }
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -2 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"

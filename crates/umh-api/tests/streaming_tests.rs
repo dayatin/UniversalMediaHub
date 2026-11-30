@@ -1,0 +1,716 @@
+//! Integration test suite for Streaming REST & HLS endpoints (`FR-STM-001`..`008`, `FR-IAM-008`).
+
+use axum::{
+    body::{Body, Bytes},
+    http::{header, HeaderMap, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use umh_api::{build_router, AppState};
+use umh_identity::AccountRole;
+use umh_media::{
+    models::{AudioStreamSummary, MediaVersion, Movie, SubtitleStreamSummary},
+    taxonomy::{
+        AudioChannels, AudioCodec, ContentRating, Genre, HdrFormat, ResolutionLabel, SubtitleCodec,
+    },
+    watch_history::PlaybackState,
+};
+use umh_streaming::matrix::{ClientDeviceProfile, PlaybackRequestOptions};
+
+async fn send_request(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    json_body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+
+    if let Some(t) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+
+    let body = if let Some(b) = json_body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(serde_json::to_vec(&b).unwrap())
+    } else {
+        Body::empty()
+    };
+
+    let req = builder.body(body).unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+async fn send_raw_request(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: Vec<(&'static str, String)>,
+    json_body: Option<Value>,
+) -> (StatusCode, HeaderMap, Bytes) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        builder = builder.header(k, v);
+    }
+    let body = if let Some(b) = json_body {
+        builder = builder.header(header::CONTENT_TYPE, "application/json");
+        Body::from(serde_json::to_vec(&b).unwrap())
+    } else {
+        Body::empty()
+    };
+    let req = builder.body(body).unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes)
+}
+
+fn create_auth_token(state: &AppState, username: &str, role: AccountRole) -> String {
+    let acc = state
+        .account_manager
+        .create_account(username, "SuperSecurePass123!", role)
+        .expect("account created");
+
+    let pair = state
+        .session_token_manager
+        .create_session(&acc.id, None, "dev_stream_client", role)
+        .expect("session created");
+
+    pair.access_token
+}
+
+fn sample_version(
+    version_id: &str,
+    video_codec: &str,
+    resolution: ResolutionLabel,
+    bitrate_kbps: u32,
+    audio_codec: AudioCodec,
+) -> MediaVersion {
+    MediaVersion {
+        version_id: version_id.to_string(),
+        file_id: format!("file_{version_id}.mp4"),
+        host_id: "host_local".to_string(),
+        resolution,
+        width: 1920,
+        height: 1080,
+        video_codec: video_codec.to_string(),
+        bitrate_kbps,
+        hdr: HdrFormat::Sdr,
+        frame_rate: 24.0,
+        audio_streams: vec![AudioStreamSummary {
+            stream_index: 1,
+            codec: audio_codec,
+            channels: AudioChannels::Stereo,
+            language: Some("eng".to_string()),
+            title: Some("English Stereo".to_string()),
+            bitrate_kbps: Some(192),
+            sample_rate_hz: Some(48000),
+            is_default: true,
+        }],
+        subtitle_streams: vec![SubtitleStreamSummary {
+            stream_index: 2,
+            codec: SubtitleCodec::SubRip,
+            language: Some("eng".to_string()),
+            title: Some("English SDH".to_string()),
+            is_default: false,
+            is_forced: false,
+            is_sdh: true,
+            is_external: false,
+            external_path: None,
+        }],
+        edition: None,
+    }
+}
+
+fn sample_movie(id: &str, title: &str, versions: Vec<MediaVersion>) -> Movie {
+    Movie {
+        id: id.to_string(),
+        file_id: format!("file_{id}.mp4"),
+        title: title.to_string(),
+        sort_title: title.to_string(),
+        original_title: None,
+        release_year: Some(2026),
+        duration_secs: 7200,
+        overview: Some("Test Movie".to_string()),
+        tagline: None,
+        content_rating: ContentRating::PG13,
+        genres: vec![Genre::Action, Genre::SciFi],
+        studio: Some("Universal".to_string()),
+        directors: vec!["Director".to_string()],
+        writers: vec![],
+        cast: vec![],
+        poster_path: None,
+        backdrop_path: None,
+        community_rating: Some(8.5),
+        versions,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        updated_at: "2026-01-01T00:00:00Z".to_string(),
+    }
+}
+
+#[tokio::test]
+async fn test_playback_decision_evaluation() {
+    let state = AppState::test_state();
+    let app = build_router(state);
+
+    // 1. DirectPlay candidate: Chrome + H.264 / AAC
+    let chrome = ClientDeviceProfile::web_chrome();
+    let version_h264 = sample_version(
+        "v_h264",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/decision",
+        Some(json!({
+            "client_profile": chrome,
+            "media_version": version_h264,
+            "options": PlaybackRequestOptions::default(),
+        })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["category"], "DirectPlay");
+    assert!(body["is_direct_play"].as_bool().unwrap());
+    assert!(!body["consumes_transcode_slot"].as_bool().unwrap());
+
+    // 2. DirectStream candidate: Chrome + MKV container with supported codecs
+    let mut version_mkv = sample_version(
+        "v_mkv",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+    version_mkv.file_id = "video.mkv".to_string();
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/decision",
+        Some(json!({
+            "client_profile": chrome,
+            "media_version": version_mkv,
+        })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["category"], "DirectStream");
+    assert!(body["is_remux"].as_bool().unwrap());
+
+    // 3. AudioTranscode candidate: Chrome + TrueHD audio
+    let version_truehd = sample_version(
+        "v_truehd",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::TrueHd,
+    );
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/decision",
+        Some(json!({
+            "client_profile": chrome,
+            "media_version": version_truehd,
+        })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["category"], "AudioTranscode");
+    assert!(body["is_audio_transcode"].as_bool().unwrap());
+    assert!(!body["consumes_transcode_slot"].as_bool().unwrap());
+
+    // 4. Prohibited candidate: 4K CPU-only transcoding without GPU acceleration
+    let version_4k = sample_version(
+        "v_4k",
+        "hevc",
+        ResolutionLabel::Res2160p_4K,
+        25000,
+        AudioCodec::Aac,
+    );
+    let options = PlaybackRequestOptions {
+        has_gpu_accel: false,
+        force_transcode: true,
+        ..Default::default()
+    };
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/decision",
+        Some(json!({
+            "client_profile": chrome,
+            "media_version": version_4k,
+            "options": options,
+        })),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["category"], "Prohibited");
+}
+
+#[tokio::test]
+async fn test_streaming_session_lifecycle_and_concurrency_bounds() {
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "stream_user", AccountRole::StandardUser);
+    let admin_token = create_auth_token(&state, "stream_admin", AccountRole::HostAdmin);
+
+    let v1 = sample_version(
+        "v1",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+    let movie = sample_movie("mov_matrix", "The Matrix", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state.clone());
+    let chrome = ClientDeviceProfile::web_chrome();
+
+    // 1. Establish session 1
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_matrix",
+            "version_id": "v1",
+            "client_profile": chrome,
+        })),
+        Some(&user_token),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+    assert_eq!(body["media_id"], "mov_matrix");
+    assert_eq!(body["version_id"], "v1");
+    assert!(body["direct_stream_url"].is_string());
+    assert!(body["master_playlist_url"].is_string());
+
+    // 2. Fetch session details
+    let (status, details) = send_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/sessions/{session_id}"),
+        None,
+        Some(&user_token),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(details["session_id"], session_id);
+    assert_eq!(details["state"], "Active");
+
+    // 3. Admin list active sessions
+    let (status, active_list) = send_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/sessions",
+        None,
+        Some(&admin_token),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(active_list["total_sessions"], 1);
+
+    // 4. Test transcode concurrency ceiling (max 2 concurrent transcodes)
+    // Force transcode session 1
+    let force_opts = PlaybackRequestOptions {
+        force_transcode: true,
+        has_gpu_accel: true,
+        ..Default::default()
+    };
+
+    let (status, tc1) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_matrix",
+            "version_id": "v1",
+            "client_profile": chrome,
+            "options": force_opts,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tc1_id = tc1["session_id"].as_str().unwrap().to_string();
+
+    // Force transcode session 2 (reaches max limit of 2)
+    let (status, tc2) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_matrix",
+            "version_id": "v1",
+            "client_profile": chrome,
+            "options": force_opts,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tc2_id = tc2["session_id"].as_str().unwrap().to_string();
+
+    // 3rd transcode session must be rejected with 429
+    let (status, reject) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_matrix",
+            "version_id": "v1",
+            "client_profile": chrome,
+            "options": force_opts,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reject["error"]["code"], "MAX_TRANSCODE_LIMIT_REACHED");
+
+    // 5. Terminate sessions
+    let (status, term) = send_request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/streaming/sessions/{tc1_id}"),
+        None,
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(term["status"], "terminated");
+
+    let _ = send_request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/streaming/sessions/{tc2_id}"),
+        None,
+        Some(&user_token),
+    )
+    .await;
+    let _ = send_request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/streaming/sessions/{session_id}"),
+        None,
+        Some(&user_token),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_playback_heartbeat_and_watch_history_synchronization() {
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "heartbeat_user", AccountRole::StandardUser);
+
+    let v1 = sample_version(
+        "v1",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+    let movie = sample_movie("mov_inception", "Inception", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state.clone());
+    let chrome = ClientDeviceProfile::web_chrome();
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_inception",
+            "version_id": "v1",
+            "client_profile": chrome,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+
+    // Send heartbeat at 1500 seconds (approx 20% progress -> InProgress)
+    let (status, hb) = send_request(
+        &app,
+        "POST",
+        &format!("/api/v1/streaming/sessions/{session_id}/heartbeat"),
+        Some(json!({
+            "position_secs": 1500.0,
+            "is_paused": false,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hb["status"], "ok");
+
+    // Verify watch history was updated automatically
+    let progress = state
+        .watch_history
+        .get_progress("default_profile", "mov_inception")
+        .expect("watch progress updated");
+    assert_eq!(progress.position_secs, 1500);
+    assert_eq!(progress.state, PlaybackState::InProgress);
+
+    // Send heartbeat at 7000 seconds (approx 97% progress -> Completed)
+    let (status, _) = send_request(
+        &app,
+        "POST",
+        &format!("/api/v1/streaming/sessions/{session_id}/heartbeat"),
+        Some(json!({
+            "position_secs": 7000.0,
+            "is_paused": false,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let progress = state
+        .watch_history
+        .get_progress("default_profile", "mov_inception")
+        .expect("watch progress updated");
+    assert_eq!(progress.state, PlaybackState::Completed);
+    assert_eq!(progress.play_count, 1);
+}
+
+#[tokio::test]
+async fn test_hls_master_and_variant_playlists_and_ts_segments() {
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "hls_user", AccountRole::StandardUser);
+
+    let v1 = sample_version(
+        "v1",
+        "h264",
+        ResolutionLabel::Res1080p,
+        5000,
+        AudioCodec::Aac,
+    );
+    let movie = sample_movie("mov_gladiator", "Gladiator", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state.clone());
+    let chrome = ClientDeviceProfile::web_chrome();
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_gladiator",
+            "version_id": "v1",
+            "client_profile": chrome,
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let session_id = body["session_id"].as_str().unwrap().to_string();
+
+    // 1. Fetch HLS Master Playlist
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/hls/{session_id}/master.m3u8"),
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/vnd.apple.mpegurl"
+    );
+    let master_text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(master_text.starts_with("#EXTM3U"));
+    assert!(master_text.contains("#EXT-X-STREAM-INF:"));
+    assert!(master_text.contains("index.m3u8"));
+
+    // 2. Fetch HLS Variant Media Playlist
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/hls/{session_id}/stream_0/index.m3u8"),
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/vnd.apple.mpegurl"
+    );
+    let variant_text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(variant_text.starts_with("#EXTM3U"));
+    assert!(variant_text.contains("#EXT-X-TARGETDURATION:4"));
+    assert!(variant_text.contains("segment_0.ts"));
+
+    // 3. Fetch HLS TS Segment
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/hls/{session_id}/stream_0/segment_0.ts"),
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "video/mp2t");
+    assert!(!bytes.is_empty());
+    assert_eq!(bytes[0], 0x47); // Standard MPEG-TS sync byte
+}
+
+#[tokio::test]
+async fn test_direct_stream_byte_range_serving_http_206() {
+    let state = AppState::test_state();
+
+    let v1 = sample_version(
+        "v1",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+    let movie = sample_movie("mov_interstellar", "Interstellar", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state);
+
+    // 1. Full stream request without Range header -> 200 OK
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/direct/mov_interstellar/v1",
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    assert_eq!(bytes.len(), 1024 * 1024);
+
+    // 2. Byte range request: bytes=0-1023 -> 206 Partial Content
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/direct/mov_interstellar/v1",
+        vec![("Range", "bytes=0-1023".to_string())],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        headers.get(header::CONTENT_RANGE).unwrap(),
+        "bytes 0-1023/1048576"
+    );
+    assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), "1024");
+    assert_eq!(bytes.len(), 1024);
+
+    // 3. Middle range request: bytes=5000-9999 -> 206 Partial Content
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/direct/mov_interstellar/v1",
+        vec![("Range", "bytes=5000-9999".to_string())],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        headers.get(header::CONTENT_RANGE).unwrap(),
+        "bytes 5000-9999/1048576"
+    );
+    assert_eq!(headers.get(header::CONTENT_LENGTH).unwrap(), "5000");
+    assert_eq!(bytes.len(), 5000);
+
+    // 4. Invalid range request -> 416 Range Not Satisfiable
+    let (status, headers, _) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/direct/mov_interstellar/v1",
+        vec![("Range", "bytes=99999999-99999999".to_string())],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        headers.get(header::CONTENT_RANGE).unwrap(),
+        "bytes */1048576"
+    );
+}
+
+#[tokio::test]
+async fn test_idle_session_pruning_and_subtitles() {
+    let state = AppState::test_state();
+    let admin_token = create_auth_token(&state, "admin_pruner", AccountRole::HostAdmin);
+
+    let app = build_router(state);
+
+    // 1. Prune idle sessions (admin route)
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions/prune",
+        None,
+        Some(&admin_token),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "ok");
+
+    // 2. Fetch subtitle stream WebVTT
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/subtitles/mov_test/0",
+        vec![],
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CONTENT_TYPE).unwrap(),
+        "text/vtt; charset=utf-8"
+    );
+    let vtt_text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(vtt_text.starts_with("WEBVTT"));
+}

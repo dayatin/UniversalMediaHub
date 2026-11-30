@@ -1,0 +1,24 @@
+[package]
+name = "umh-sdk"
+description = "Universal Media Hub (UMH) — Official Rust Client SDK"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+
+# Asynchronous runtime and serialization
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+umh-api = { workspace = true }
+axum = { workspace = true }

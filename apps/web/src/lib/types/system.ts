@@ -1,0 +1,35 @@
+/**
+ * System and Health Domain Types for Universal Media Hub (UMH).
+ * Conforms to FR-HOST-001, FR-HOST-002, NFR-PERF-001.
+ */
+
+export interface SystemCapabilities {
+	ffmpeg_available: boolean;
+	hwaccel_support: string[];
+	transcode_scratch_available_bytes: number;
+	ai_enabled: boolean;
+}
+
+export interface SystemInfo {
+	node_id: string;
+	node_role: string;
+	version: string;
+	os_family: string;
+	cpu_cores: number;
+	total_memory_bytes: number;
+	capabilities: SystemCapabilities;
+}
+
+export interface HealthStatus {
+	status: 'healthy' | 'degraded' | 'unhealthy';
+	node_role: string;
+	visual_fingerprint: string;
+	version: string;
+	database: string;
+	uptime_secs: number;
+}
+
+export interface PingResponse {
+	pong: boolean;
+	timestamp: string;
+}

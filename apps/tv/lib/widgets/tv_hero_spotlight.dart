@@ -1,0 +1,170 @@
+import 'package:flutter/material.dart';
+import 'package:client_core/client_core.dart';
+import '../theme/tv_theme.dart';
+import 'dpad_focus_builder.dart';
+
+class TvHeroSpotlight extends StatelessWidget {
+  final Movie? movie;
+  final VoidCallback? onPlay;
+
+  const TvHeroSpotlight({
+    super.key,
+    this.movie,
+    this.onPlay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (movie == null) {
+      return Container(
+        height: 280,
+        margin: const EdgeInsets.fromLTRB(40, 20, 40, 20),
+        decoration: BoxDecoration(
+          color: TvTheme.surface,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: const Center(
+          child: Text('Discover great movies and series', style: TextStyle(color: TvTheme.textMuted)),
+        ),
+      );
+    }
+
+    final m = movie!;
+
+    return Container(
+      height: 320,
+      margin: const EdgeInsets.fromLTRB(40, 20, 40, 20),
+      decoration: BoxDecoration(
+        color: TvTheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color(0xFF1E293B),
+            Color(0xFF0F172A),
+          ],
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(32.0),
+        child: Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
+                    children: [
+                      if (m.isHdr) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withAlpha(160),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: TvTheme.accent, width: 1.2),
+                          ),
+                          child: const Text(
+                            '4K HDR',
+                            style: TextStyle(
+                              color: TvTheme.accent,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      if (m.releaseYear != null) ...[
+                        Text(
+                          '${m.releaseYear}',
+                          style: const TextStyle(
+                            color: TvTheme.textSecondary,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      if (m.genres.isNotEmpty)
+                        Text(
+                          m.genres.join(' • '),
+                          style: const TextStyle(color: TvTheme.textMuted, fontSize: 14),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    m.title,
+                    style: const TextStyle(
+                      fontSize: 32,
+                      fontWeight: FontWeight.bold,
+                      color: TvTheme.textPrimary,
+                      letterSpacing: 0.5,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    m.overview ?? 'An unforgettable cinematic masterpiece available on your private hub.',
+                    style: const TextStyle(color: TvTheme.textSecondary, fontSize: 15, height: 1.4),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 20),
+                  DPadFocusBuilder(
+                    autoFocus: true,
+                    onSelect: onPlay,
+                    borderRadius: BorderRadius.circular(10),
+                    builder: (context, isFocused) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: isFocused ? TvTheme.accent : TvTheme.accent.withAlpha(220),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.play_arrow,
+                              color: isFocused ? Colors.black : Colors.white,
+                              size: 24,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Play Now',
+                              style: TextStyle(
+                                color: isFocused ? Colors.black : Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 24),
+            Expanded(
+              flex: 2,
+              child: Center(
+                child: Icon(
+                  Icons.movie_creation,
+                  size: 140,
+                  color: TvTheme.surfaceLight.withAlpha(160),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

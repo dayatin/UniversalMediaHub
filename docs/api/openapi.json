@@ -1,0 +1,724 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Universal Media Hub (UMH) REST API",
+    "description": "Enterprise-grade, self-hosted personal media streaming, universal remote file-access, and cryptographic federation platform API.\n\nGoverned by: UMH-ARCH-BASELINE-V1.0, NFR-SEC-001, NFR-PERF-001, ADR-001 through ADR-015.",
+    "version": "0.1.0",
+    "license": {
+      "name": "Apache-2.0 OR MIT",
+      "url": "https://github.com/universalMediaHub/universalMediaHub/blob/main/NOTICE.md"
+    },
+    "contact": {
+      "name": "Universal Media Hub Engineering Team",
+      "url": "https://github.com/universalMediaHub/universalMediaHub"
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Active Host Server (relative base)"
+    },
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Local Development / Direct Loopback"
+    }
+  ],
+  "tags": [
+    { "name": "Health & Probes", "description": "Liveness, readiness, and node telemetry probes" },
+    { "name": "Metrics", "description": "Prometheus exposition format telemetry" },
+    { "name": "System", "description": "Host diagnostic information and ping latency" },
+    { "name": "Authentication & IAM", "description": "User accounts, JWT session tokens, and RBAC" },
+    { "name": "Storage Studio", "description": "Volume management and enrolled storage roots" },
+    { "name": "Storage Governance", "description": "Bit-rot scrubber, deduplication, and volume health" },
+    { "name": "Media Catalog", "description": "Movies, series, lexical/semantic search, and watch history" },
+    { "name": "Streaming Pipeline", "description": "Capability matrix, HLS streaming, and session tracking" },
+    { "name": "Files & VFS", "description": "Virtual filesystem browsing, chunked uploads, and versions" },
+    { "name": "Device Pairing", "description": "Zero-trust device enrollment and pairing challenges" },
+    { "name": "Administration", "description": "SuperAdmin supervisor, self-healing watchdog, and DR" }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Health & Probes"],
+        "summary": "Node health status",
+        "description": "Returns operational health rating, device identity, uptime, and database connection status.",
+        "responses": {
+          "200": {
+            "description": "Health status response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HealthStatusResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/liveness": {
+      "get": {
+        "tags": ["Health & Probes"],
+        "summary": "Container liveness probe",
+        "description": "Lightweight probe for Kubernetes / Docker schedulers verifying process responsiveness.",
+        "responses": {
+          "200": {
+            "description": "Process is alive",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LivenessResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/readiness": {
+      "get": {
+        "tags": ["Health & Probes"],
+        "summary": "Traffic ingress readiness probe",
+        "description": "Verifies database connection, storage quota, and diagnostics. Returns HTTP 200 when ready or 503 when degraded.",
+        "responses": {
+          "200": {
+            "description": "Node is ready to accept traffic",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadinessResponse" }
+              }
+            }
+          },
+          "503": {
+            "description": "Node is temporarily not ready for traffic",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadinessResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": ["Metrics"],
+        "summary": "Prometheus observability metrics",
+        "description": "Exposes real-time host telemetry conforming to RFC 0001 (Prometheus Exposition Format).",
+        "responses": {
+          "200": {
+            "description": "Plaintext Prometheus metrics",
+            "content": {
+              "text/plain": {
+                "schema": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/info": {
+      "get": {
+        "tags": ["System"],
+        "summary": "System diagnostic capabilities",
+        "description": "Reports software release version, host OS/architecture, memory budget, and platform capabilities.",
+        "responses": {
+          "200": {
+            "description": "System info response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SystemInfoResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/system/ping": {
+      "get": {
+        "tags": ["System"],
+        "summary": "Sub-millisecond latency ping",
+        "description": "Fast response endpoint for Happy Eyeballs candidate connection probing.",
+        "responses": {
+          "200": {
+            "description": "Pong response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PingResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/bootstrap": {
+      "post": {
+        "tags": ["Authentication & IAM"],
+        "summary": "First-run system bootstrap",
+        "description": "Initializes primary SuperAdmin account using one-time token or direct first-run setup.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BootstrapRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "SuperAdmin created successfully",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthTokenResponse" }
+              }
+            }
+          },
+          "400": { "description": "Bootstrap already completed or invalid credentials" }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": ["Authentication & IAM"],
+        "summary": "Account authentication",
+        "description": "Validates username and Argon2id password hash, issuing JWT access and refresh token pair.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authentication successful",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthTokenResponse" }
+              }
+            }
+          },
+          "401": { "description": "Invalid username or password" }
+        }
+      }
+    },
+    "/api/v1/auth/refresh": {
+      "post": {
+        "tags": ["Authentication & IAM"],
+        "summary": "Refresh token rotation",
+        "description": "Rotates refresh token and issues fresh access token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RefreshTokenRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Tokens rotated",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthTokenResponse" }
+              }
+            }
+          },
+          "401": { "description": "Expired or revoked refresh token" }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": ["Authentication & IAM"],
+        "summary": "Session termination",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Session revoked" },
+          "401": { "description": "Unauthenticated" }
+        }
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": ["Authentication & IAM"],
+        "summary": "Current account details",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Current user profile",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UserAccountResponse" }
+              }
+            }
+          },
+          "401": { "description": "Unauthenticated" }
+        }
+      }
+    },
+    "/api/v1/storage/roots": {
+      "get": {
+        "tags": ["Storage Studio"],
+        "summary": "List enrolled storage roots",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Array of storage roots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/StorageRootResponse" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Storage Studio"],
+        "summary": "Enroll storage root",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/EnrollStorageRootRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Storage root enrolled",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StorageRootResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/storage/governance/dashboard": {
+      "get": {
+        "tags": ["Storage Governance"],
+        "summary": "Storage governance dashboard",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Governance overview and telemetry",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/GovernanceDashboardResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/media/movies": {
+      "get": {
+        "tags": ["Media Catalog"],
+        "summary": "List catalog movies",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "page_size", "in": "query", "schema": { "type": "integer", "default": 50 } },
+          { "name": "genre", "in": "query", "schema": { "type": "string" } },
+          { "name": "search", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated movie list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedMoviesResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/media/series": {
+      "get": {
+        "tags": ["Media Catalog"],
+        "summary": "List catalog TV series",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "page_size", "in": "query", "schema": { "type": "integer", "default": 50 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated series list",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedSeriesResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/streaming/decision": {
+      "post": {
+        "tags": ["Streaming Pipeline"],
+        "summary": "Evaluate playback capability decision",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/PlaybackDecisionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Playback cascade decision",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PlaybackDecisionResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/streaming/session/start": {
+      "post": {
+        "tags": ["Streaming Pipeline"],
+        "summary": "Start streaming playback session",
+        "security": [{ "BearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/StartSessionRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Session established",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/StreamingSessionResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/files/browse": {
+      "get": {
+        "tags": ["Files & VFS"],
+        "summary": "Browse virtual directory",
+        "security": [{ "BearerAuth": [] }],
+        "parameters": [
+          { "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Directory listing",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DirectoryListingResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/pairing/initiate": {
+      "post": {
+        "tags": ["Device Pairing"],
+        "summary": "Initiate zero-trust pairing challenge",
+        "responses": {
+          "200": {
+            "description": "Pairing challenge with QR code data",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PairingChallengeResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/diagnostics/dashboard": {
+      "get": {
+        "tags": ["Administration"],
+        "summary": "Admin diagnostics dashboard",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Point-in-time system diagnostics snapshot",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DiagnosticsDashboardResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/diagnostics/backup/create": {
+      "post": {
+        "tags": ["Administration"],
+        "summary": "Create disaster recovery .umh-bundle",
+        "security": [{ "BearerAuth": [] }],
+        "responses": {
+          "201": {
+            "description": "Bundle creation metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BackupCreatedResponse" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Ed25519/HMAC-signed JWT bearer token obtained via /api/v1/auth/login"
+      },
+      "DeviceFingerprintAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-UMH-Device-ID",
+        "description": "Canonical hex-encoded device identity identifier"
+      }
+    },
+    "schemas": {
+      "HealthStatusResponse": {
+        "type": "object",
+        "required": ["status", "node_id", "visual_fingerprint", "node_role", "version", "uptime_secs", "database"],
+        "properties": {
+          "status": { "type": "string", "example": "healthy" },
+          "node_id": { "type": "string", "example": "c8a4df59e210b37f41539e0839a9c8b73a5a40b9381cbb476ea9cb78c3c11d27" },
+          "visual_fingerprint": { "type": "string", "example": "UMH-DEV-C8A4-DF59-E210" },
+          "node_role": { "type": "string", "example": "PrimaryHub" },
+          "version": { "type": "string", "example": "0.1.0" },
+          "uptime_secs": { "type": "integer", "example": 86400 },
+          "database": { "type": "string", "example": "connected" }
+        }
+      },
+      "LivenessResponse": {
+        "type": "object",
+        "required": ["status", "node_id", "uptime_secs", "timestamp_ms"],
+        "properties": {
+          "status": { "type": "string", "example": "alive" },
+          "node_id": { "type": "string" },
+          "uptime_secs": { "type": "integer" },
+          "timestamp_ms": { "type": "integer" }
+        }
+      },
+      "ReadinessResponse": {
+        "type": "object",
+        "required": ["status", "ready", "node_id", "role", "checks", "failure_reasons"],
+        "properties": {
+          "status": { "type": "string", "example": "ready" },
+          "ready": { "type": "boolean", "example": true },
+          "node_id": { "type": "string" },
+          "role": { "type": "string" },
+          "checks": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "failure_reasons": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      },
+      "SystemInfoResponse": {
+        "type": "object",
+        "required": ["name", "version", "os", "arch", "node_role", "max_memory_mb", "max_scratch_gb", "uptime_secs"],
+        "properties": {
+          "name": { "type": "string", "example": "Universal Media Hub (UMH)" },
+          "version": { "type": "string", "example": "0.1.0" },
+          "os": { "type": "string", "example": "linux" },
+          "arch": { "type": "string", "example": "x86_64" },
+          "node_role": { "type": "string", "example": "PrimaryHub" },
+          "max_memory_mb": { "type": "integer", "example": 1536 },
+          "max_scratch_gb": { "type": "integer", "example": 4 },
+          "uptime_secs": { "type": "integer" }
+        }
+      },
+      "PingResponse": {
+        "type": "object",
+        "required": ["pong", "timestamp_ms"],
+        "properties": {
+          "pong": { "type": "boolean", "example": true },
+          "timestamp_ms": { "type": "integer" }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {
+          "username": { "type": "string" },
+          "password": { "type": "string", "format": "password" }
+        }
+      },
+      "BootstrapRequest": {
+        "type": "object",
+        "required": ["username", "password"],
+        "properties": {
+          "username": { "type": "string" },
+          "password": { "type": "string", "format": "password" },
+          "token": { "type": "string" }
+        }
+      },
+      "RefreshTokenRequest": {
+        "type": "object",
+        "required": ["refresh_token"],
+        "properties": {
+          "refresh_token": { "type": "string" }
+        }
+      },
+      "AuthTokenResponse": {
+        "type": "object",
+        "required": ["access_token", "refresh_token", "token_type", "expires_in_secs"],
+        "properties": {
+          "access_token": { "type": "string" },
+          "refresh_token": { "type": "string" },
+          "token_type": { "type": "string", "example": "Bearer" },
+          "expires_in_secs": { "type": "integer", "example": 86400 }
+        }
+      },
+      "UserAccountResponse": {
+        "type": "object",
+        "required": ["id", "username", "role"],
+        "properties": {
+          "id": { "type": "string" },
+          "username": { "type": "string" },
+          "role": { "type": "string", "enum": ["SuperAdmin", "HostAdmin", "Member", "Guest"] }
+        }
+      },
+      "StorageRootResponse": {
+        "type": "object",
+        "required": ["id", "path", "label", "is_accessible"],
+        "properties": {
+          "id": { "type": "string" },
+          "path": { "type": "string" },
+          "label": { "type": "string" },
+          "is_accessible": { "type": "boolean" }
+        }
+      },
+      "EnrollStorageRootRequest": {
+        "type": "object",
+        "required": ["path", "label"],
+        "properties": {
+          "path": { "type": "string" },
+          "label": { "type": "string" }
+        }
+      },
+      "GovernanceDashboardResponse": {
+        "type": "object",
+        "required": ["roots_count", "active_playback_sessions", "is_throttled"],
+        "properties": {
+          "roots_count": { "type": "integer" },
+          "active_playback_sessions": { "type": "integer" },
+          "is_throttled": { "type": "boolean" }
+        }
+      },
+      "PaginatedMoviesResponse": {
+        "type": "object",
+        "required": ["items", "total_count", "page", "page_size"],
+        "properties": {
+          "items": { "type": "array", "items": { "type": "object" } },
+          "total_count": { "type": "integer" },
+          "page": { "type": "integer" },
+          "page_size": { "type": "integer" }
+        }
+      },
+      "PaginatedSeriesResponse": {
+        "type": "object",
+        "required": ["items", "total_count", "page", "page_size"],
+        "properties": {
+          "items": { "type": "array", "items": { "type": "object" } },
+          "total_count": { "type": "integer" },
+          "page": { "type": "integer" },
+          "page_size": { "type": "integer" }
+        }
+      },
+      "PlaybackDecisionRequest": {
+        "type": "object",
+        "required": ["media_id", "version_id", "client_profile"],
+        "properties": {
+          "media_id": { "type": "string" },
+          "version_id": { "type": "string" },
+          "client_profile": { "type": "object" }
+        }
+      },
+      "PlaybackDecisionResponse": {
+        "type": "object",
+        "required": ["decision_type", "can_play"],
+        "properties": {
+          "decision_type": { "type": "string", "enum": ["DirectPlay", "DirectStream", "AudioTranscode", "FullTranscode", "Prohibited"] },
+          "can_play": { "type": "boolean" }
+        }
+      },
+      "StartSessionRequest": {
+        "type": "object",
+        "required": ["media_id", "version_id"],
+        "properties": {
+          "media_id": { "type": "string" },
+          "version_id": { "type": "string" },
+          "resume_position_secs": { "type": "integer" }
+        }
+      },
+      "StreamingSessionResponse": {
+        "type": "object",
+        "required": ["session_id", "stream_url", "decision"],
+        "properties": {
+          "session_id": { "type": "string" },
+          "stream_url": { "type": "string" },
+          "decision": { "type": "string" }
+        }
+      },
+      "DirectoryListingResponse": {
+        "type": "object",
+        "required": ["path", "entries"],
+        "properties": {
+          "path": { "type": "string" },
+          "entries": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "PairingChallengeResponse": {
+        "type": "object",
+        "required": ["challenge_id", "short_code", "qr_payload", "expires_at_epoch"],
+        "properties": {
+          "challenge_id": { "type": "string" },
+          "short_code": { "type": "string" },
+          "qr_payload": { "type": "string" },
+          "expires_at_epoch": { "type": "integer" }
+        }
+      },
+      "DiagnosticsDashboardResponse": {
+        "type": "object",
+        "required": ["timestamp_ms", "overall_status", "components"],
+        "properties": {
+          "timestamp_ms": { "type": "integer" },
+          "overall_status": { "type": "string", "enum": ["Healthy", "Degraded", "Critical"] },
+          "components": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "BackupCreatedResponse": {
+        "type": "object",
+        "required": ["bundle_id", "size_bytes", "blake3_checksum"],
+        "properties": {
+          "bundle_id": { "type": "string" },
+          "size_bytes": { "type": "integer" },
+          "blake3_checksum": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,134 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:client_core/client_core.dart';
+import '../screens/media_screen.dart';
+import '../screens/files_screen.dart';
+import '../screens/storage_screen.dart';
+import '../screens/profile_screen.dart';
+import '../theme/app_theme.dart';
+
+class MobileShell extends ConsumerStatefulWidget {
+  const MobileShell({super.key});
+
+  @override
+  ConsumerState<MobileShell> createState() => _MobileShellState();
+}
+
+class _MobileShellState extends ConsumerState<MobileShell> {
+  int _currentIndex = 0;
+
+  final List<Widget> _screens = const [
+    MediaScreen(),
+    FilesScreen(),
+    StorageScreen(),
+    ProfileScreen(),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(authNotifierProvider.notifier).initialize();
+      ref.read(mediaNotifierProvider.notifier).loadAll();
+      ref.read(storageNotifierProvider.notifier).loadRoots();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isTablet = constraints.maxWidth >= 600;
+
+        if (isTablet) {
+          return Scaffold(
+            body: Row(
+              children: [
+                NavigationRail(
+                  backgroundColor: AppTheme.surface,
+                  selectedIndex: _currentIndex,
+                  onDestinationSelected: (index) {
+                    setState(() {
+                      _currentIndex = index;
+                    });
+                  },
+                  selectedIconTheme: const IconThemeData(color: AppTheme.accent),
+                  unselectedIconTheme: const IconThemeData(color: AppTheme.textSecondary),
+                  selectedLabelTextStyle: const TextStyle(color: AppTheme.accent, fontWeight: FontWeight.bold),
+                  unselectedLabelTextStyle: const TextStyle(color: AppTheme.textSecondary),
+                  labelType: NavigationRailLabelType.all,
+                  destinations: const [
+                    NavigationRailDestination(
+                      icon: Icon(Icons.movie_outlined),
+                      selectedIcon: Icon(Icons.movie),
+                      label: Text('Media'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.folder_outlined),
+                      selectedIcon: Icon(Icons.folder),
+                      label: Text('Files'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.storage_outlined),
+                      selectedIcon: Icon(Icons.storage),
+                      label: Text('Storage'),
+                    ),
+                    NavigationRailDestination(
+                      icon: Icon(Icons.person_outline),
+                      selectedIcon: Icon(Icons.person),
+                      label: Text('Profile'),
+                    ),
+                  ],
+                ),
+                const VerticalDivider(thickness: 1, width: 1, color: AppTheme.surfaceLight),
+                Expanded(
+                  child: IndexedStack(
+                    index: _currentIndex,
+                    children: _screens,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+
+        return Scaffold(
+          body: IndexedStack(
+            index: _currentIndex,
+            children: _screens,
+          ),
+          bottomNavigationBar: BottomNavigationBar(
+            currentIndex: _currentIndex,
+            onTap: (index) {
+              setState(() {
+                _currentIndex = index;
+              });
+            },
+            items: const [
+              BottomNavigationBarItem(
+                icon: Icon(Icons.movie_outlined),
+                activeIcon: Icon(Icons.movie),
+                label: 'Media',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.folder_outlined),
+                activeIcon: Icon(Icons.folder),
+                label: 'Files',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.storage_outlined),
+                activeIcon: Icon(Icons.storage),
+                label: 'Storage',
+              ),
+              BottomNavigationBarItem(
+                icon: Icon(Icons.person_outline),
+                activeIcon: Icon(Icons.person),
+                label: 'Profile',
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

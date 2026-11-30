@@ -1,0 +1,22 @@
+[package]
+name = "umh-identity"
+description = "Universal Media Hub (UMH) — Accounts, profiles, PINs, TOTP MFA, bootstrap tokens"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+argon2 = { workspace = true }
+rand = { workspace = true }
+subtle = { workspace = true }
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+hex = { workspace = true }

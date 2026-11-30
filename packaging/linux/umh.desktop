@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Universal Media Hub
+GenericName=Media Center & File Hub
+Comment=Personal media streaming and universal remote file access platform
+Exec=universal_media_hub %u
+Icon=universal_media_hub
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Video;Network;FileTools;
+Keywords=media;streaming;video;audio;files;cloud;sync;
+StartupWMClass=universal_media_hub
+MimeType=x-scheme-handler/umh;

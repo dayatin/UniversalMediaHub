@@ -1,0 +1,21 @@
+[package]
+name = "umh-relay"
+description = "Universal Media Hub (UMH) — Standalone Zero-Knowledge Blind Relay Daemon Binary"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "umh-relay"
+path = "src/main.rs"
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-networking = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

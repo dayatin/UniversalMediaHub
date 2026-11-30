@@ -1,0 +1,73 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Production Docker Compose Deployment
+# Orchestrates non-root Primary Hub and Standalone Blind Relay containers.
+# ==============================================================================
+
+version: '3.8'
+
+services:
+  umh-host:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.host
+    image: universalmediahub/host:latest
+    container_name: umh-host
+    restart: unless-stopped
+    ports:
+      - "8080:8080"  # HTTP Web Console & REST API
+      - "8443:8443"  # HTTPS Direct Remote Access
+    volumes:
+      - umh-data:/data
+      - umh-storage:/storage
+      - umh-cache:/cache
+    environment:
+      - RUST_LOG=info
+      - UMH_DATA_DIR=/data
+      - UMH_STORAGE_DIR=/storage
+      - UMH_CACHE_DIR=/cache
+      - UMH_HTTP_PORT=8080
+      - UMH_HTTPS_PORT=8443
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    read_only: false
+
+  umh-relay:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.relay
+    image: universalmediahub/relay:latest
+    container_name: umh-relay
+    restart: unless-stopped
+    ports:
+      - "9090:9090"  # Control Plane & Health
+      - "9091:9091"  # Data Plane Reverse Tunnel
+    volumes:
+      - umh-relay-data:/data
+    environment:
+      - RUST_LOG=info
+      - UMH_RELAY_CONTROL_PORT=9090
+      - UMH_RELAY_DATA_PORT=9091
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9090/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  umh-data:
+    name: umh_host_data
+  umh-storage:
+    name: umh_host_storage
+  umh-cache:
+    name: umh_host_cache
+  umh-relay-data:
+    name: umh_relay_data

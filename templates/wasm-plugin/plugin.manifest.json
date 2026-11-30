@@ -1,0 +1,16 @@
+{
+  "id": "org.example.scraper.sample",
+  "name": "Sample Cinema Metadata Scraper",
+  "version": "0.1.0",
+  "description": "Scaffolding template for Universal Media Hub WebAssembly metadata scraper plugins.",
+  "author": "UMH Plugin Developer",
+  "license": "Apache-2.0 OR MIT",
+  "plugin_type": "metadata_scraper",
+  "wasm_sha256": "11927c8cface7d39dbaba782886997b8a4a854111a86c63021579bbbd2c3128b",
+  "capabilities": [
+    { "type": "media:read_metadata" },
+    { "type": "network:outbound", "target": "api.example.com" },
+    { "type": "storage:scratch_read_write" }
+  ],
+  "entrypoint": "umh_plugin_invoke"
+}

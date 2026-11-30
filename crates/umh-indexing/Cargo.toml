@@ -1,0 +1,12 @@
+[package]
+name = "umh-indexing"
+description = "Universal Media Hub (UMH) — 2-phase directory crawler, SQLite WAL dual-pool, and search indexer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-storage = { workspace = true }

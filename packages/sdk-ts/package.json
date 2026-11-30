@@ -1,0 +1,31 @@
+{
+  "name": "@universalmediahub/sdk",
+  "version": "0.1.0",
+  "description": "Official TypeScript & JavaScript Client SDK for Universal Media Hub (UMH)",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test",
+    "lint": "tsc --noEmit"
+  },
+  "keywords": [
+    "universalmediahub",
+    "media-server",
+    "streaming",
+    "vfs",
+    "hls",
+    "typescript-sdk"
+  ],
+  "author": "Universal Media Hub Contributors",
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/universalMediaHub/universalMediaHub.git",
+    "directory": "packages/sdk-ts"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

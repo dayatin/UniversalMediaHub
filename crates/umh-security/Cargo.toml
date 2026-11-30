@@ -1,0 +1,13 @@
+[package]
+name = "umh-security"
+description = "Universal Media Hub (UMH) — Two-Tier RBAC, signed streaming URLs, and session revocation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-identity = { workspace = true }

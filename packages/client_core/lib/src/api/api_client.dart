@@ -1,0 +1,529 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:http/http.dart' as http;
+import 'api_exception.dart';
+import '../models/auth.dart';
+import '../models/storage.dart';
+import '../models/media.dart';
+import '../models/files.dart';
+import '../models/streaming.dart';
+import '../models/pairing.dart';
+
+class ApiClient {
+  String baseUrl;
+  String? _accessToken;
+  String? _refreshToken;
+  final http.Client _httpClient;
+  Completer<bool>? _refreshCompleter;
+
+  ApiClient({
+    required this.baseUrl,
+    this._accessToken,
+    this._refreshToken,
+    http.Client? httpClient,
+  })  : _httpClient = httpClient ?? http.Client();
+
+  String get currentBaseUrl => baseUrl;
+  String? get accessToken => _accessToken;
+  String? get refreshToken => _refreshToken;
+
+  void setTokens({required String accessToken, required String refreshToken}) {
+    _accessToken = accessToken;
+    _refreshToken = refreshToken;
+  }
+
+  void clearTokens() {
+    _accessToken = null;
+    _refreshToken = null;
+  }
+
+  void updateBaseUrl(String newBaseUrl) {
+    baseUrl = newBaseUrl;
+  }
+
+  Map<String, String> _buildHeaders({String? contentType = 'application/json'}) {
+    final headers = <String, String>{
+      'Accept': 'application/json',
+    };
+    if (contentType != null) {
+      headers['Content-Type'] = contentType;
+    }
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_accessToken';
+    }
+    return headers;
+  }
+
+  Future<dynamic> _send(
+    String method,
+    String path, {
+    Map<String, dynamic>? queryParams,
+    dynamic body,
+    bool retryOn401 = true,
+  }) async {
+    final uri = Uri.parse('$baseUrl$path').replace(
+      queryParameters: queryParams?.map((k, v) => MapEntry(k, v.toString())),
+    );
+
+    http.Response response;
+    final headers = _buildHeaders();
+    final bodyStr = body != null ? jsonEncode(body) : null;
+
+    try {
+      switch (method.toUpperCase()) {
+        case 'GET':
+          response = await _httpClient.get(uri, headers: headers);
+          break;
+        case 'POST':
+          response = await _httpClient.post(uri, headers: headers, body: bodyStr);
+          break;
+        case 'PUT':
+          response = await _httpClient.put(uri, headers: headers, body: bodyStr);
+          break;
+        case 'DELETE':
+          response = await _httpClient.delete(uri, headers: headers, body: bodyStr);
+          break;
+        default:
+          throw UnsupportedError('Unsupported HTTP method: $method');
+      }
+    } catch (e) {
+      if (e is ApiException) rethrow;
+      throw ApiException(
+        statusCode: 0,
+        errorCode: 'NETWORK_ERROR',
+        message: 'Network request failed: $e',
+      );
+    }
+
+    if (response.statusCode == 401 && retryOn401 && _refreshToken != null) {
+      final refreshed = await _attemptTokenRefresh();
+      if (refreshed) {
+        return _send(method, path, queryParams: queryParams, body: body, retryOn401: false);
+      }
+    }
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (response.body.isEmpty) return null;
+      try {
+        return jsonDecode(response.body);
+      } catch (_) {
+        return response.body;
+      }
+    }
+
+    // Parse error
+    String errorCode = 'HTTP_${response.statusCode}';
+    String errorMessage = response.reasonPhrase ?? 'Request failed';
+    dynamic details;
+
+    try {
+      final errorJson = jsonDecode(response.body);
+      if (errorJson is Map<String, dynamic>) {
+        errorCode = errorJson['code'] as String? ??
+            errorJson['error'] as String? ??
+            errorCode;
+        errorMessage = errorJson['message'] as String? ?? errorMessage;
+        details = errorJson['details'];
+      }
+    } catch (_) {
+      errorMessage = response.body.isNotEmpty ? response.body : errorMessage;
+    }
+
+    throw ApiException(
+      statusCode: response.statusCode,
+      errorCode: errorCode,
+      message: errorMessage,
+      details: details,
+    );
+  }
+
+  Future<bool> _attemptTokenRefresh() async {
+    if (_refreshCompleter != null) {
+      return _refreshCompleter!.future;
+    }
+
+    _refreshCompleter = Completer<bool>();
+
+    try {
+      final uri = Uri.parse('$baseUrl/api/v1/auth/refresh');
+      final res = await _httpClient.post(
+        uri,
+        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        body: jsonEncode({'refresh_token': _refreshToken}),
+      );
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final tokenPair = TokenPair.fromJson(data);
+        setTokens(
+          accessToken: tokenPair.accessToken,
+          refreshToken: tokenPair.refreshToken,
+        );
+        _refreshCompleter!.complete(true);
+        return true;
+      } else {
+        clearTokens();
+        _refreshCompleter!.complete(false);
+        return false;
+      }
+    } catch (_) {
+      clearTokens();
+      _refreshCompleter!.complete(false);
+      return false;
+    } finally {
+      _refreshCompleter = null;
+    }
+  }
+
+  Future<dynamic> get(String path, {Map<String, dynamic>? queryParams}) =>
+      _send('GET', path, queryParams: queryParams);
+
+  Future<dynamic> post(String path, {dynamic body, Map<String, dynamic>? queryParams}) =>
+      _send('POST', path, queryParams: queryParams, body: body);
+
+  Future<dynamic> put(String path, {dynamic body}) =>
+      _send('PUT', path, body: body);
+
+  Future<dynamic> delete(String path, {dynamic body}) =>
+      _send('DELETE', path, body: body);
+
+  Future<bool> putRaw(String path, Uint8List bytes, {Map<String, dynamic>? queryParams}) async {
+    final uri = Uri.parse('$baseUrl$path').replace(
+      queryParameters: queryParams?.map((k, v) => MapEntry(k, v.toString())),
+    );
+    final headers = _buildHeaders(contentType: 'application/octet-stream');
+    final response = await _httpClient.put(uri, headers: headers, body: bytes);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return true;
+    }
+    throw ApiException(
+      statusCode: response.statusCode,
+      errorCode: 'UPLOAD_FAILED',
+      message: 'Binary upload failed with status ${response.statusCode}',
+    );
+  }
+
+  // --- Auth Endpoints ---
+
+  Future<BootstrapStatus> getBootstrapStatus() async {
+    final res = await get('/api/v1/system/info');
+    return BootstrapStatus.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<TokenPair> bootstrap({
+    required String bootstrapToken,
+    required String username,
+    required String password,
+  }) async {
+    final res = await post('/api/v1/auth/bootstrap', body: {
+      'bootstrap_token': bootstrapToken,
+      'username': username,
+      'password': password,
+    });
+    final tokenPair = TokenPair.fromJson(res as Map<String, dynamic>);
+    setTokens(accessToken: tokenPair.accessToken, refreshToken: tokenPair.refreshToken);
+    return tokenPair;
+  }
+
+  Future<TokenPair> login({
+    required String username,
+    required String password,
+    String? deviceName,
+  }) async {
+    final res = await post('/api/v1/auth/login', body: {
+      'username': username,
+      'password': password,
+      'device_name': ?deviceName,
+    });
+    final tokenPair = TokenPair.fromJson(res as Map<String, dynamic>);
+    setTokens(accessToken: tokenPair.accessToken, refreshToken: tokenPair.refreshToken);
+    return tokenPair;
+  }
+
+  Future<Account> getMe() async {
+    final res = await get('/api/v1/auth/me');
+    return Account.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<TokenPair> switchProfile({
+    required String profileId,
+    String? pin,
+  }) async {
+    final res = await post('/api/v1/auth/profile/switch', body: {
+      'profile_id': profileId,
+      'pin': ?pin,
+    });
+    final tokenPair = TokenPair.fromJson(res as Map<String, dynamic>);
+    setTokens(accessToken: tokenPair.accessToken, refreshToken: tokenPair.refreshToken);
+    return tokenPair;
+  }
+
+  Future<void> logout() async {
+    try {
+      await post('/api/v1/auth/logout', body: {'refresh_token': _refreshToken});
+    } finally {
+      clearTokens();
+    }
+  }
+
+  // --- Storage Endpoints ---
+
+  Future<List<StorageRoot>> getRoots() async {
+    final res = await get('/api/v1/storage/roots');
+    final list = res as List<dynamic>? ?? [];
+    return list.map((r) => StorageRoot.fromJson(r as Map<String, dynamic>)).toList();
+  }
+
+  Future<StorageTelemetry> getStorageTelemetry() async {
+    final res = await get('/api/v1/storage/telemetry');
+    return StorageTelemetry.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<RootProbeResult> probeRoot(String rootId) async {
+    final res = await post('/api/v1/storage/roots/$rootId/probe');
+    return RootProbeResult.fromJson(res as Map<String, dynamic>);
+  }
+
+  // --- Media Endpoints ---
+
+  Future<List<Movie>> getMovies({String? genre, String? search}) async {
+    final query = <String, dynamic>{};
+    if (genre != null) query['genre'] = genre;
+    if (search != null) query['q'] = search;
+    final res = await get('/api/v1/media/movies', queryParams: query);
+    final list = res as List<dynamic>? ?? [];
+    return list.map((m) => Movie.fromJson(m as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<Series>> getSeries({String? genre, String? search}) async {
+    final query = <String, dynamic>{};
+    if (genre != null) query['genre'] = genre;
+    if (search != null) query['q'] = search;
+    final res = await get('/api/v1/media/series', queryParams: query);
+    final list = res as List<dynamic>? ?? [];
+    return list.map((s) => Series.fromJson(s as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<ContinueWatchingItem>> getContinueWatching() async {
+    final res = await get('/api/v1/media/continue-watching');
+    final list = res as List<dynamic>? ?? [];
+    return list.map((c) => ContinueWatchingItem.fromJson(c as Map<String, dynamic>)).toList();
+  }
+
+  Future<List<NextUpItem>> getNextUp() async {
+    final res = await get('/api/v1/media/next-up');
+    final list = res as List<dynamic>? ?? [];
+    return list.map((n) => NextUpItem.fromJson(n as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> reportWatchProgress({
+    required String mediaId,
+    required int positionSeconds,
+    required int durationSeconds,
+  }) async {
+    await post('/api/v1/media/watch-history/progress', body: {
+      'media_id': mediaId,
+      'position_seconds': positionSeconds,
+      'duration_seconds': durationSeconds,
+    });
+  }
+
+  Future<void> triggerScan({bool deep = false}) async {
+    await post('/api/v1/media/scan', body: {'deep_scan': deep});
+  }
+
+  Future<ScannerProgress> getScanStatus() async {
+    final res = await get('/api/v1/media/scan/status');
+    return ScannerProgress.fromJson(res as Map<String, dynamic>);
+  }
+
+  // --- Files Endpoints ---
+
+  Future<List<FileNode>> browseFiles(String rootId, {String path = '/'}) async {
+    final res = await get('/api/v1/files/browse', queryParams: {
+      'root_id': rootId,
+      'path': path,
+    });
+    List<dynamic> list;
+    if (res is Map<String, dynamic>) {
+      list = (res['entries'] as List<dynamic>?) ?? [];
+    } else if (res is List<dynamic>) {
+      list = res;
+    } else {
+      list = [];
+    }
+    return list.map((f) {
+      final map = Map<String, dynamic>.from(f as Map<String, dynamic>);
+      if (!map.containsKey('root_id') && !map.containsKey('rootId')) {
+        map['root_id'] = rootId;
+      }
+      return FileNode.fromJson(map);
+    }).toList();
+  }
+
+  Future<FileMetadata> getFileMetadata(String rootId, String path) async {
+    final res = await get('/api/v1/files/metadata', queryParams: {
+      'root_id': rootId,
+      'path': path,
+    });
+    return FileMetadata.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<List<FileVersion>> getFileVersions(String rootId, String path) async {
+    final res = await get('/api/v1/files/versions', queryParams: {
+      'root_id': rootId,
+      'path': path,
+    });
+    final list = res as List<dynamic>? ?? [];
+    return list.map((v) => FileVersion.fromJson(v as Map<String, dynamic>)).toList();
+  }
+
+  Future<String> initUpload({
+    required String rootId,
+    required String targetPath,
+    required int totalSizeBytes,
+    required int totalChunks,
+  }) async {
+    final res = await post('/api/v1/files/upload/init', body: {
+      'root_id': rootId,
+      'target_path': targetPath,
+      'total_size_bytes': totalSizeBytes,
+      'total_chunks': totalChunks,
+    });
+    final map = res as Map<String, dynamic>;
+    return (map['upload_id'] ?? map['uploadId']) as String;
+  }
+
+  Future<void> commitUpload(String uploadId, String expectedBlake3Hash) async {
+    await post('/api/v1/files/upload/$uploadId/commit', body: {
+      'expected_blake3_hash': expectedBlake3Hash,
+    });
+  }
+
+  Future<UploadInitResponse> initUploadSession({
+    required String rootId,
+    required String path,
+    required int totalSizeBytes,
+    String? expectedBlake3,
+    int? chunkSizeBytes,
+  }) async {
+    final res = await post('/api/v1/files/upload/init', body: {
+      'root_id': rootId,
+      'path': path,
+      'total_size_bytes': totalSizeBytes,
+      'expected_blake3': ?expectedBlake3,
+      'chunk_size_bytes': ?chunkSizeBytes,
+    });
+    return UploadInitResponse.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<bool> uploadChunk({
+    required String uploadId,
+    required int chunkIndex,
+    required int offset,
+    required Uint8List bytes,
+  }) async {
+    return putRaw(
+      '/api/v1/files/upload/$uploadId/chunk/$chunkIndex',
+      bytes,
+      queryParams: {'offset': offset},
+    );
+  }
+
+  Future<UploadCommitResponse> commitUploadSession(String uploadId) async {
+    final res = await post('/api/v1/files/upload/$uploadId/commit');
+    return UploadCommitResponse.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<void> abortUploadSession(String uploadId) async {
+    await delete('/api/v1/files/upload/$uploadId');
+  }
+
+  Future<void> createDirectory(String rootId, String path) async {
+    await post('/api/v1/files/mkdir', body: {'root_id': rootId, 'path': path});
+  }
+
+  Future<void> deleteEntry(String rootId, String path) async {
+    await delete('/api/v1/files/delete', body: {'root_id': rootId, 'path': path});
+  }
+
+  Future<void> renameEntry(String rootId, String sourcePath, String destinationPath) async {
+    await post('/api/v1/files/rename', body: {
+      'root_id': rootId,
+      'source_path': sourcePath,
+      'destination_path': destinationPath,
+    });
+  }
+
+  Future<void> copyEntry(String rootId, String sourcePath, String destinationPath) async {
+    await post('/api/v1/files/copy', body: {
+      'root_id': rootId,
+      'source_path': sourcePath,
+      'destination_path': destinationPath,
+    });
+  }
+
+  // --- Streaming Endpoints ---
+
+  Future<PlaybackDecision> evaluatePlaybackDecision({
+    required String mediaId,
+    required int maxBitrateBps,
+    required String clientCodec,
+  }) async {
+    final res = await post('/api/v1/streaming/decision', body: {
+      'media_id': mediaId,
+      'max_bitrate_bps': maxBitrateBps,
+      'client_codec': clientCodec,
+    });
+    return PlaybackDecision.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<StreamingSession> startStreamingSession({
+    required String mediaId,
+    required int startPositionSeconds,
+  }) async {
+    final res = await post('/api/v1/streaming/sessions', body: {
+      'media_id': mediaId,
+      'start_position_seconds': startPositionSeconds,
+    });
+    return StreamingSession.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<void> sendHeartbeat(String sessionId, int currentPositionSeconds) async {
+    await post('/api/v1/streaming/sessions/$sessionId/heartbeat', body: {
+      'current_position_seconds': currentPositionSeconds,
+    });
+  }
+
+  Future<void> terminateStreamingSession(String sessionId) async {
+    await delete('/api/v1/streaming/sessions/$sessionId');
+  }
+
+  String getHlsMasterPlaylistUrl(String sessionId) {
+    return '$baseUrl/api/v1/streaming/hls/$sessionId/master.m3u8';
+  }
+
+  // --- Pairing Endpoints ---
+
+  Future<PairingChallenge> initiatePairing({
+    required String clientPublicKeyHex,
+    required String clientRole,
+  }) async {
+    final res = await post('/api/v1/pairing/challenges', body: {
+      'client_public_key': clientPublicKeyHex,
+      'role': clientRole,
+    });
+    return PairingChallenge.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<List<EnrolledDevice>> getEnrolledDevices() async {
+    final res = await get('/api/v1/devices');
+    final list = res as List<dynamic>? ?? [];
+    return list.map((d) => EnrolledDevice.fromJson(d as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> revokeDevice(String deviceId) async {
+    await delete('/api/v1/devices/$deviceId');
+  }
+}

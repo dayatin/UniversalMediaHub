@@ -1,0 +1,74 @@
+name: Security Audit & Supply Chain Verification
+
+on:
+  schedule:
+    # Run nightly at 00:00 UTC
+    - cron: '0 0 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - '.github/workflows/security_audit.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  supply-chain-audit:
+    name: Cargo Deny (Licenses, Bans, Advisories, Sources)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@cargo-deny
+
+      - name: Run cargo deny check
+        run: cargo deny check licenses bans sources
+
+  vulnerability-scan:
+    name: RustSec Advisory Database Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit --deny warnings
+
+  secret-and-pii-scan:
+    name: Secret & Hardcoded Key Detection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Verify No Private Keys or Live Secrets
+        shell: bash
+        run: |
+          echo "Scanning for accidental committed private keys..."
+          if grep -rnw --exclude-dir={.git,target,node_modules} . -e "BEGIN RSA PRIVATE KEY" -e "BEGIN OPENSSH PRIVATE KEY" -e "BEGIN EC PRIVATE KEY"; then
+            echo "::error::Private key patterns detected in repository!"
+            exit 1
+          fi
+          echo "No private keys detected."
