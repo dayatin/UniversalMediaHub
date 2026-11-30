@@ -19,7 +19,7 @@ async-trait = { workspace = true }
 bytes = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
 wat = "1.263"
 wasmtime = "29.0"
 
