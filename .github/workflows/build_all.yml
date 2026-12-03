@@ -115,7 +115,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Download Web SPA Build Assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: umh-web-build
           path: apps/web/build
@@ -287,49 +287,49 @@ jobs:
         run: mkdir -p dist/umh-release
 
       - name: Download Web SPA Tarball
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-web-spa
           path: dist/umh-release
 
       - name: Download Windows Backend Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-backend-windows-x86_64
           path: dist/umh-release
 
       - name: Download Linux Backend Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-backend-linux-x86_64
           path: dist/umh-release
 
       - name: Download macOS Backend Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-backend-macos-x86_64
           path: dist/umh-release
 
       - name: Download Android Packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-android-packages
           path: dist/umh-release
 
       - name: Download Windows Desktop Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-desktop-windows-x86_64
           path: dist/umh-release
 
       - name: Download Linux Desktop Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: umh-desktop-linux-x86_64
