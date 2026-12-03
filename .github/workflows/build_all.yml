@@ -64,14 +64,14 @@ jobs:
           tar -czf ../../umh-web-spa.tar.gz -C build .
 
       - name: Upload Web Build Assets (for backend embedding)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-web-build
           path: apps/web/build/
           if-no-files-found: error
 
       - name: Upload Web SPA Tarball Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-web-spa
           path: umh-web-spa.tar.gz
@@ -131,7 +131,7 @@ jobs:
           cp ${{ matrix.relay_bin }} staging/backend/umh-relay${{ matrix.suffix }}
 
       - name: Upload Backend Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
           path: staging/backend/
@@ -181,7 +181,7 @@ jobs:
           cp apps/tv/build/app/outputs/flutter-apk/app-release.apk staging/android/umh-tv-leanback.apk
 
       - name: Upload Android Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-android-packages
           path: staging/android/
@@ -222,7 +222,7 @@ jobs:
           7z a ../../../../../../staging/desktop-windows/umh-desktop-windows-x86_64.zip *
 
       - name: Upload Windows Desktop Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-desktop-windows-x86_64
           path: staging/desktop-windows/
@@ -265,7 +265,7 @@ jobs:
           tar -czf staging/desktop-linux/umh-desktop-linux-x86_64.tar.gz -C apps/desktop/build/linux/x64/release/bundle .
 
       - name: Upload Linux Desktop Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-desktop-linux-x86_64
           path: staging/desktop-linux/
@@ -343,7 +343,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload Master Consolidated Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-all-platforms-artifacts
           path: dist/umh-release/
