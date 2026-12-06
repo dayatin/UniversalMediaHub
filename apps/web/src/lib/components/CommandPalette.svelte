@@ -70,6 +70,27 @@
 			}
 		},
 		{
+			id: 'nav-platform',
+			title: 'Go to Apps, Platforms & Architecture Hub',
+			category: 'Navigation',
+			shortcut: 'H',
+			icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z',
+			perform: () => {
+				onNavigate?.('platform');
+				onClose();
+			}
+		},
+		{
+			id: 'nav-docs',
+			title: 'Open Interactive API Docs (/docs)',
+			category: 'Navigation',
+			icon: 'M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4',
+			perform: () => {
+				if (typeof window !== 'undefined') window.open('/docs', '_blank');
+				onClose();
+			}
+		},
+		{
 			id: 'nav-admin',
 			title: 'Go to Administration Console',
 			category: 'Navigation',

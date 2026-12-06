@@ -76,6 +76,7 @@ Access the web client at `http://localhost:8080`.
 
 ## Documentation & Runbooks
 
+- [Local & Remote Walkthrough Guide](file:///g:/universalMediaHub/docs/WALKTHROUGH.md)
 - [Production Deployment Guide](file:///g:/universalMediaHub/docs/deployment/PRODUCTION_GUIDE.md)
 - [Disaster Recovery Runbook](file:///g:/universalMediaHub/docs/runbooks/DISASTER_RECOVERY.md)
 - [Container Resource Budget Guide](file:///g:/universalMediaHub/docs/deployment/CONTAINER_BUDGET_GUIDE.md)

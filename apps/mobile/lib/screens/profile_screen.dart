@@ -142,7 +142,41 @@ class ProfileScreen extends ConsumerWidget {
               );
             }),
 
-          const SizedBox(height: 32),
+          const SizedBox(height: 24),
+
+          // Hub Connection & Platform Shortcuts
+          const Text(
+            'Hub Access & Quick Actions',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.sync, color: AppTheme.accent),
+                  title: const Text('Sync Library & Roots', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Refresh media catalog and enrolled storage', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                  onTap: () {
+                    ref.read(mediaNotifierProvider.notifier).loadAll();
+                    ref.read(storageNotifierProvider.notifier).loadRoots();
+                  },
+                ),
+                const Divider(height: 1, color: AppTheme.surfaceLight),
+                const ListTile(
+                  leading: Icon(Icons.public, color: AppTheme.accentPurple),
+                  title: Text('Remote Access Modes', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: Text('LAN (0.0.0.0:8080) • Tailscale VPN • Reverse Proxy • Relay', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
 
           // Logout Button
           ElevatedButton.icon(

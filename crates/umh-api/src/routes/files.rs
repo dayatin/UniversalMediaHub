@@ -19,6 +19,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path as StdPath;
@@ -224,6 +225,55 @@ pub struct DownloadQueryParams {
     pub path: String,
 }
 
+/// Streams a bounded byte range from a VFS file in 256 KB chunks to prevent OOM on large files.
+fn stream_vfs_range(vfs: LocalFileSystemVfs, vfs_path: VfsPath, start: u64, length: u64) -> Body {
+    const CHUNK_SIZE: usize = 256 * 1024;
+    let byte_stream = stream::try_unfold(
+        (vfs, vfs_path, start, length),
+        |(vfs, path, offset, remaining)| async move {
+            if remaining == 0 {
+                return Ok::<_, std::io::Error>(None);
+            }
+            let to_read = remaining.min(CHUNK_SIZE as u64) as usize;
+            let bytes = vfs
+                .read_range(&path, offset, to_read)
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            let n = bytes.len() as u64;
+            Ok(Some((
+                Bytes::from(bytes),
+                (vfs, path, offset + n, remaining.saturating_sub(n)),
+            )))
+        },
+    );
+    Body::from_stream(byte_stream)
+}
+
+/// Verifies that the authenticated caller owns the specified upload session or holds Admin privileges.
+fn ensure_upload_owner(
+    state: &AppState,
+    upload_id: &str,
+    session: &AuthenticatedSession,
+) -> Result<(), ApiErrorResponse> {
+    if session.is_admin() {
+        return Ok(());
+    }
+    if let Ok(owners) = state.upload_owners.read() {
+        if let Some(owner_id) = owners.get(upload_id) {
+            if owner_id != session.account_id() {
+                return Err(ApiErrorResponse::forbidden(
+                    "UPLOAD_OWNERSHIP_REQUIRED",
+                    "Upload session belongs to another account",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Downloads a file with byte-range slicing (`FR-FIL-001`) supporting HTTP 206 Partial Content.
 pub async fn download_file(
     State(state): State<AppState>,
@@ -245,8 +295,8 @@ pub async fn download_file(
     }
 
     let total_size = meta.size_bytes;
-    let filename = vfs_path.file_name().unwrap_or("file");
-    let mime = guess_mime_type(filename).unwrap_or_else(|| "application/octet-stream".to_string());
+    let filename = vfs_path.file_name().unwrap_or("file").to_string();
+    let mime = guess_mime_type(&filename).unwrap_or_else(|| "application/octet-stream".to_string());
 
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
 
@@ -265,11 +315,8 @@ pub async fn download_file(
                 };
 
                 if start <= end && start < total_size {
-                    let length = (end - start + 1) as usize;
-                    let bytes = vfs
-                        .read_range(&vfs_path, start, length)
-                        .await
-                        .map_err(ApiErrorResponse::from)?;
+                    let length = end - start + 1;
+                    let body = stream_vfs_range(vfs, vfs_path, start, length);
 
                     return Ok((
                         StatusCode::PARTIAL_CONTENT,
@@ -282,7 +329,7 @@ pub async fn download_file(
                             ),
                             (header::CONTENT_LENGTH, &length.to_string()[..]),
                         ],
-                        Body::from(bytes),
+                        body,
                     )
                         .into_response());
                 } else {
@@ -300,11 +347,8 @@ pub async fn download_file(
         }
     }
 
-    // Full 200 OK download
-    let bytes = vfs
-        .read_range(&vfs_path, 0, total_size as usize)
-        .await
-        .map_err(ApiErrorResponse::from)?;
+    // Full 200 OK streamed download
+    let body = stream_vfs_range(vfs, vfs_path, 0, total_size);
 
     Ok((
         StatusCode::OK,
@@ -317,7 +361,7 @@ pub async fn download_file(
                 &format!("attachment; filename=\"{filename}\"")[..],
             ),
         ],
-        Body::from(bytes),
+        body,
     )
         .into_response())
 }
@@ -500,6 +544,9 @@ pub async fn init_upload(
     };
 
     state.upload_manager.insert(active);
+    if let Ok(mut owners) = state.upload_owners.write() {
+        owners.insert(upload_id.clone(), session.account_id().to_string());
+    }
 
     info!(
         upload_id = %upload_id,
@@ -544,11 +591,13 @@ pub struct UploadChunkResponse {
 /// Appends a byte chunk to an in-flight upload session (`FR-FIL-004`).
 pub async fn upload_chunk(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path((upload_id, chunk_index)): Path<(String, usize)>,
     Query(query): Query<ChunkQueryParams>,
     body: Bytes,
 ) -> Result<Json<UploadChunkResponse>, ApiErrorResponse> {
+    ensure_upload_owner(&state, &upload_id, &session)?;
+
     let active = state.upload_manager.get(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
     })?;
@@ -596,12 +645,17 @@ pub struct UploadCommitResponse {
 /// Atomically commits a completed chunked upload to its target destination (`FR-FIL-004`, `FR-FIL-008`).
 pub async fn commit_upload(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(upload_id): Path<String>,
 ) -> Result<Json<UploadCommitResponse>, ApiErrorResponse> {
+    ensure_upload_owner(&state, &upload_id, &session)?;
+
     let active = state.upload_manager.remove(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
     })?;
+    if let Ok(mut owners) = state.upload_owners.write() {
+        owners.remove(&upload_id);
+    }
 
     let current_size = active
         .staging_session
@@ -639,12 +693,17 @@ pub async fn commit_upload(
 /// Aborts and cleans up an in-flight upload session (`FR-FIL-004`).
 pub async fn abort_upload(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(upload_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    ensure_upload_owner(&state, &upload_id, &session)?;
+
     let active = state.upload_manager.remove(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
     })?;
+    if let Ok(mut owners) = state.upload_owners.write() {
+        owners.remove(&upload_id);
+    }
 
     let _ = active.staging_session.discard();
 

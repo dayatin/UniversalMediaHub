@@ -1,6 +1,11 @@
 //! Media Library catalog querying, metadata inspection, incremental scanner, and watch history endpoints (`FR-MED-001`..`008`).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     extract::{Path, Query, State},
@@ -11,15 +16,24 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::sync::Semaphore;
 use umh_media::{
-    models::{AudioStreamSummary, Book, CastMember, MediaVersion, Movie, Photo, Series, Track},
-    scanner::ScannerPhase,
-    taxonomy::{AudioChannels, AudioCodec, ContentRating, Genre, HdrFormat, ResolutionLabel},
+    catalog::{generate_sort_title, parse_episode_numbers, sanitize_title},
+    error::MediaError,
+    metadata::{resolve_episode_metadata, resolve_movie_metadata, resolve_track_metadata},
+    models::{
+        AudioStreamSummary, Book, MediaDomain, MediaVersion, Movie, Photo, Season, Series, Track,
+    },
+    probe::MediaProber,
+    scanner::{QuarantineEntry, ScannerPhase},
+    taxonomy::{
+        AudioChannels, AudioCodec, ContentRating, Genre, HdrFormat, ResolutionLabel, SeriesStatus,
+    },
 };
 
 use crate::{
     middleware::{
-        auth::{AuthenticatedSession, OptionalSession, RequireAdmin},
+        auth::{AuthenticatedSession, RequireAdmin},
         error::ApiErrorResponse,
     },
     state::AppState,
@@ -120,7 +134,7 @@ fn now_rfc3339() -> String {
 /// Handler to list indexed movies: `GET /api/v1/media/movies` (`FR-MED-001`, `FR-MED-004`).
 pub async fn list_movies(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
     Query(params): Query<MovieQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
@@ -162,7 +176,7 @@ pub async fn list_movies(
 /// Handler to retrieve a single movie: `GET /api/v1/media/movies/:id`.
 pub async fn get_movie(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
@@ -181,7 +195,7 @@ pub async fn get_movie(
 /// Handler to list indexed TV series: `GET /api/v1/media/series`.
 pub async fn list_series(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
         .media_catalog
@@ -195,7 +209,7 @@ pub async fn list_series(
 /// Handler to retrieve a single TV series: `GET /api/v1/media/series/:id`.
 pub async fn get_series(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
@@ -214,7 +228,7 @@ pub async fn get_series(
 /// Handler to list music tracks: `GET /api/v1/media/tracks`.
 pub async fn list_tracks(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
     Query(params): Query<TrackQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
@@ -229,7 +243,7 @@ pub async fn list_tracks(
             .cloned()
             .collect()
     } else {
-        Vec::new()
+        catalog.all_tracks().into_iter().cloned().collect()
     };
 
     Ok((StatusCode::OK, Json(tracks)).into_response())
@@ -238,7 +252,7 @@ pub async fn list_tracks(
 /// Handler to list photos: `GET /api/v1/media/photos`.
 pub async fn list_photos(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
         .media_catalog
@@ -252,7 +266,7 @@ pub async fn list_photos(
 /// Handler for unified cross-domain search: `GET /api/v1/media/search?q={query}` (`FR-MED-004`).
 pub async fn search_media(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
     Query(params): Query<SearchQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
     let catalog = state
@@ -282,7 +296,125 @@ pub async fn search_media(
         }
     }
 
+    for track in catalog.all_tracks() {
+        if track.title.to_lowercase().contains(&q)
+            || track.artist.to_lowercase().contains(&q)
+            || track.album.to_lowercase().contains(&q)
+        {
+            response.tracks.push(track.clone());
+        }
+    }
+
+    for photo in catalog.all_photos() {
+        if photo.title.to_lowercase().contains(&q) {
+            response.photos.push(photo.clone());
+        }
+    }
+
     Ok((StatusCode::OK, Json(response)).into_response())
+}
+
+/// Extracts a clean television series title from an episodic filename stem.
+fn extract_series_title(stem: &str, parent_dir_name: Option<&str>) -> String {
+    let lower = stem.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut split_idx: Option<usize> = None;
+
+    for i in 0..bytes.len() {
+        if bytes[i] == b's' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            let mut s_end = i + 1;
+            while s_end < bytes.len() && bytes[s_end].is_ascii_digit() {
+                s_end += 1;
+            }
+            if s_end < bytes.len()
+                && bytes[s_end] == b'e'
+                && s_end + 1 < bytes.len()
+                && bytes[s_end + 1].is_ascii_digit()
+            {
+                split_idx = Some(i);
+                break;
+            }
+        }
+        if bytes[i].is_ascii_digit() {
+            let mut x_idx = i + 1;
+            while x_idx < bytes.len() && bytes[x_idx].is_ascii_digit() {
+                x_idx += 1;
+            }
+            if x_idx < bytes.len()
+                && bytes[x_idx] == b'x'
+                && x_idx + 1 < bytes.len()
+                && bytes[x_idx + 1].is_ascii_digit()
+            {
+                split_idx = Some(i);
+                break;
+            }
+        }
+    }
+
+    if let Some(idx) = split_idx {
+        let prefix = sanitize_title(&stem[..idx]);
+        if !prefix.is_empty() {
+            return prefix;
+        }
+    }
+
+    if let Some(parent) = parent_dir_name {
+        let clean = sanitize_title(parent);
+        if !clean.is_empty() && !clean.to_lowercase().starts_with("season") {
+            return clean;
+        }
+    }
+
+    let fallback = sanitize_title(stem);
+    if fallback.is_empty() {
+        "Unknown Series".to_string()
+    } else {
+        fallback
+    }
+}
+
+/// Builds a fallback `MediaVersion` when FFprobe is absent or cannot extract video stream details.
+fn fallback_media_version(version_id: &str, file_path: &str, host_id: &str) -> MediaVersion {
+    let ext = FsPath::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let video_codec = if file_path.to_lowercase().contains("x265")
+        || file_path.to_lowercase().contains("hevc")
+        || file_path.to_lowercase().contains("h265")
+    {
+        "hevc".to_string()
+    } else if ext == "webm" {
+        "vp9".to_string()
+    } else {
+        "h264".to_string()
+    };
+
+    MediaVersion {
+        version_id: version_id.to_string(),
+        file_id: file_path.to_string(),
+        host_id: host_id.to_string(),
+        resolution: ResolutionLabel::Res1080p,
+        width: 1920,
+        height: 1080,
+        video_codec,
+        bitrate_kbps: 4000,
+        hdr: HdrFormat::Sdr,
+        frame_rate: 24.0,
+        audio_streams: vec![AudioStreamSummary {
+            stream_index: 1,
+            codec: AudioCodec::Aac,
+            channels: AudioChannels::Stereo,
+            language: Some("eng".into()),
+            title: Some("Stereo Audio".into()),
+            bitrate_kbps: Some(192),
+            sample_rate_hz: Some(48000),
+            is_default: true,
+        }],
+        subtitle_streams: vec![],
+        edition: None,
+    }
 }
 
 /// Handler to trigger media library scan: `POST /api/v1/media/scan` (`FR-MED-001`, `FR-MED-005`).
@@ -297,21 +429,26 @@ pub async fn trigger_scan(
             .write()
             .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
         progress.phase = ScannerPhase::Discovering;
+        progress.total_discovered = 0;
+        progress.total_probed = 0;
+        progress.total_skipped = 0;
+        progress.total_quarantined = 0;
+        progress.quarantined.clear();
         progress.current_file = payload.path.clone();
     }
 
     // Determine target directories to scan
     let mut dirs_to_scan = Vec::new();
     if let Some(ref p) = payload.path {
-        dirs_to_scan.push(std::path::PathBuf::from(p));
+        dirs_to_scan.push(PathBuf::from(p));
     } else {
         for root in state.storage_manager.list_roots() {
-            dirs_to_scan.push(std::path::PathBuf::from(&root.canonical_host_path));
+            dirs_to_scan.push(PathBuf::from(&root.canonical_host_path));
         }
     }
 
-    let mut discovered_movies = Vec::new();
-
+    // Phase 1: Fast recursive filesystem discovery
+    let mut candidates: Vec<(PathBuf, MediaDomain)> = Vec::new();
     for dir in dirs_to_scan {
         if !dir.exists() {
             continue;
@@ -329,95 +466,17 @@ pub async fn trigger_scan(
                             .and_then(|e| e.to_str())
                             .unwrap_or("")
                             .to_lowercase();
-                        if ["mp4", "mkv", "mov", "avi", "webm"].contains(&ext.as_str()) {
-                            let file_str = path.to_string_lossy().to_string();
-                            let file_stem = path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Untitled")
-                                .to_string();
-
-                            // Parse title and year e.g. "Cosmic Discovery (2024)"
-                            let (title, year) = if let Some(idx) = file_stem.rfind('(') {
-                                if let Some(end_idx) = file_stem[idx..].find(')') {
-                                    let yr_str = &file_stem[idx + 1..idx + end_idx];
-                                    let yr = yr_str.parse::<i32>().ok();
-                                    let clean_title = file_stem[..idx].trim().to_string();
-                                    (clean_title, yr)
-                                } else {
-                                    (file_stem.clone(), None)
-                                }
-                            } else {
-                                (file_stem.clone(), None)
-                            };
-
-                            let movie_id = format!(
-                                "movie-{}",
-                                &blake3::hash(file_str.as_bytes()).to_hex()[..16]
-                            );
-                            let version_id = format!(
-                                "ver-{}",
-                                &blake3::hash(format!("{file_str}-v1").as_bytes()).to_hex()[..16]
-                            );
-
-                            let version = MediaVersion {
-                                version_id: version_id.clone(),
-                                file_id: file_str.clone(),
-                                host_id: state.device_keypair.device_id().to_string(),
-                                resolution: ResolutionLabel::Res1080p,
-                                width: 1920,
-                                height: 1080,
-                                video_codec: "h264".into(),
-                                bitrate_kbps: 3500,
-                                hdr: HdrFormat::Sdr,
-                                frame_rate: 30.0,
-                                audio_streams: vec![AudioStreamSummary {
-                                    stream_index: 1,
-                                    codec: AudioCodec::Aac,
-                                    channels: AudioChannels::Stereo,
-                                    language: Some("eng".into()),
-                                    title: Some("Stereo Audio".into()),
-                                    bitrate_kbps: Some(192),
-                                    sample_rate_hz: Some(44100),
-                                    is_default: true,
-                                }],
-                                subtitle_streams: vec![],
-                                edition: None,
-                            };
-
-                            let movie = Movie {
-                                id: movie_id.clone(),
-                                file_id: file_str,
-                                title: title.clone(),
-                                sort_title: title.clone(),
-                                original_title: None,
-                                release_year: year.or(Some(2024)),
-                                duration_secs: 15,
-                                overview: Some(
-                                    "An interstellar exploration of deep space anomalies, orbital mechanics, and extraterrestrial signals."
-                                        .into(),
-                                ),
-                                tagline: Some("Beyond the event horizon.".into()),
-                                content_rating: ContentRating::PG13,
-                                genres: vec![Genre::SciFi, Genre::Adventure],
-                                studio: Some("Universal Media Hub Studios".into()),
-                                directors: vec!["Elena Rostova".into()],
-                                writers: vec!["Marcus Vance".into()],
-                                cast: vec![CastMember {
-                                    name: "Dr. Alexander Cross".into(),
-                                    character: "Mission Commander".into(),
-                                    order: 0,
-                                    photo_path: None,
-                                }],
-                                poster_path: None,
-                                backdrop_path: None,
-                                community_rating: Some(8.9),
-                                versions: vec![version],
-                                created_at: now_rfc3339(),
-                                updated_at: now_rfc3339(),
-                            };
-
-                            discovered_movies.push(movie);
+                        if let Some(domain) = MediaDomain::classify_extension(&ext) {
+                            if matches!(
+                                domain,
+                                MediaDomain::Movie
+                                    | MediaDomain::Series
+                                    | MediaDomain::HomeVideo
+                                    | MediaDomain::Music
+                                    | MediaDomain::Photo
+                            ) {
+                                candidates.push((path, domain));
+                            }
                         }
                     }
                 }
@@ -425,27 +484,284 @@ pub async fn trigger_scan(
         }
     }
 
-    let count = discovered_movies.len();
+    let total_discovered = candidates.len();
+    if let Ok(mut progress) = state.scanner_progress.write() {
+        progress.phase = ScannerPhase::Probing;
+        progress.total_discovered = total_discovered;
+    }
+
+    // Phase 2: Bounded concurrent FFprobe extraction & domain classification
+    let prober = Arc::new(MediaProber::default());
+    let semaphore = Arc::new(Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for (path, domain) in candidates {
+        let prober_ref = Arc::clone(&prober);
+        let permit_sem = Arc::clone(&semaphore);
+        join_set.spawn(async move {
+            let _permit = permit_sem.acquire_owned().await;
+            let probe_res = if matches!(
+                domain,
+                MediaDomain::Movie
+                    | MediaDomain::Series
+                    | MediaDomain::HomeVideo
+                    | MediaDomain::Music
+            ) {
+                Some(prober_ref.probe_file(&path).await)
+            } else {
+                None
+            };
+            (path, domain, probe_res)
+        });
+    }
+
+    let host_id = state.device_keypair.device_id().to_string();
+    let mut discovered_movies: Vec<Movie> = Vec::new();
+    let mut discovered_series: BTreeMap<String, Series> = BTreeMap::new();
+    let mut discovered_tracks: Vec<Track> = Vec::new();
+    let mut discovered_photos: Vec<Photo> = Vec::new();
+    let mut quarantined: Vec<QuarantineEntry> = Vec::new();
+    let mut probed_count: usize = 0;
+
+    while let Some(joined) = join_set.join_next().await {
+        let Ok((path, domain, probe_res)) = joined else {
+            continue;
+        };
+        let file_str = path.to_string_lossy().to_string();
+        let file_stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Untitled");
+        let hash_hex = blake3::hash(file_str.as_bytes()).to_hex().to_string();
+        let short_id = &hash_hex[..16];
+
+        let probe_opt = match probe_res {
+            Some(Ok(p)) => Some(p),
+            Some(Err(MediaError::ProbeTimeout { timeout_secs, .. })) => {
+                quarantined.push(QuarantineEntry {
+                    file_path: file_str,
+                    error_message: format!("FFprobe timed out after {timeout_secs}s"),
+                    quarantined_at: now_rfc3339(),
+                });
+                continue;
+            }
+            Some(Err(MediaError::MalformedProbeOutput(err)))
+            | Some(Err(MediaError::CorruptedMedia(err))) => {
+                quarantined.push(QuarantineEntry {
+                    file_path: file_str,
+                    error_message: err,
+                    quarantined_at: now_rfc3339(),
+                });
+                continue;
+            }
+            Some(Err(_)) | None => None,
+        };
+
+        probed_count += 1;
+
+        match domain {
+            MediaDomain::Music => {
+                let track = resolve_track_metadata(
+                    &format!("track-{short_id}"),
+                    &file_str,
+                    &file_str,
+                    probe_opt.as_ref(),
+                    None,
+                );
+                discovered_tracks.push(track);
+            }
+            MediaDomain::Photo => {
+                let clean_title = sanitize_title(file_stem);
+                discovered_photos.push(Photo {
+                    id: format!("photo-{short_id}"),
+                    file_id: file_str.clone(),
+                    title: if clean_title.is_empty() {
+                        file_stem.to_string()
+                    } else {
+                        clean_title
+                    },
+                    date_taken: Some(now_rfc3339()),
+                    width: 1920,
+                    height: 1080,
+                    orientation: None,
+                    camera_make: None,
+                    camera_model: None,
+                    lens_model: None,
+                    iso: None,
+                    exposure_time_sec: None,
+                    f_number: None,
+                    focal_length_mm: None,
+                    has_gps: false,
+                    thumbnail_path: None,
+                });
+            }
+            MediaDomain::Movie | MediaDomain::Series | MediaDomain::HomeVideo => {
+                if parse_episode_numbers(file_stem).is_some() {
+                    let parent_name = path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str());
+                    let series_title = extract_series_title(file_stem, parent_name);
+                    let series_hash = blake3::hash(series_title.to_lowercase().as_bytes()).to_hex();
+                    let series_id = format!("series-{}", &series_hash[..16]);
+
+                    let mut episode = resolve_episode_metadata(
+                        &format!("ep-{short_id}"),
+                        &series_id,
+                        &file_str,
+                        &file_str,
+                        &host_id,
+                        probe_opt.as_ref(),
+                        None,
+                        None,
+                    );
+                    if episode.versions.is_empty() {
+                        let ver_id = format!("ver-{short_id}");
+                        episode
+                            .versions
+                            .push(fallback_media_version(&ver_id, &file_str, &host_id));
+                    }
+
+                    let season_num = episode.season_number;
+                    let series_entry =
+                        discovered_series
+                            .entry(series_id.clone())
+                            .or_insert_with(|| Series {
+                                id: series_id.clone(),
+                                title: series_title.clone(),
+                                sort_title: generate_sort_title(&series_title),
+                                original_title: None,
+                                first_aired_year: None,
+                                overview: Some(format!(
+                                    "Indexed television series: {series_title}"
+                                )),
+                                status: SeriesStatus::Continuing,
+                                content_rating: ContentRating::TVPG,
+                                genres: vec![],
+                                network: None,
+                                poster_path: None,
+                                backdrop_path: None,
+                                community_rating: None,
+                                seasons: Vec::new(),
+                            });
+
+                    if let Some(season) = series_entry
+                        .seasons
+                        .iter_mut()
+                        .find(|s| s.season_number == season_num)
+                    {
+                        if let Some(existing_ep) =
+                            season.episodes.iter_mut().find(|e| e.id == episode.id)
+                        {
+                            *existing_ep = episode;
+                        } else {
+                            season.episodes.push(episode);
+                        }
+                    } else {
+                        series_entry.seasons.push(Season {
+                            id: format!("{series_id}-s{season_num:02}"),
+                            series_id: series_id.clone(),
+                            season_number: season_num,
+                            title: Some(if season_num == 0 {
+                                "Specials".to_string()
+                            } else {
+                                format!("Season {season_num}")
+                            }),
+                            overview: None,
+                            poster_path: None,
+                            episodes: vec![episode],
+                        });
+                    }
+                } else {
+                    let mut movie = resolve_movie_metadata(
+                        &format!("movie-{short_id}"),
+                        &file_str,
+                        &host_id,
+                        probe_opt.as_ref(),
+                        None,
+                        None,
+                    );
+                    if movie.versions.is_empty() {
+                        let ver_id = format!("ver-{short_id}");
+                        movie
+                            .versions
+                            .push(fallback_media_version(&ver_id, &file_str, &host_id));
+                    }
+                    discovered_movies.push(movie);
+                }
+            }
+            _ => {}
+        }
+    }
+
     if let Ok(mut catalog) = state.media_catalog.write() {
         for m in discovered_movies {
             catalog.insert_movie(m);
         }
+        for (_, mut new_series) in discovered_series {
+            new_series.seasons.sort_by_key(|s| s.season_number);
+            for season in &mut new_series.seasons {
+                season
+                    .episodes
+                    .sort_by_key(|e| (e.season_number, e.episode_number));
+            }
+            if let Some(existing) = catalog.get_series(&new_series.id).cloned() {
+                let mut merged = existing;
+                for incoming_season in new_series.seasons {
+                    if let Some(existing_season) = merged
+                        .seasons
+                        .iter_mut()
+                        .find(|s| s.season_number == incoming_season.season_number)
+                    {
+                        for ep in incoming_season.episodes {
+                            if let Some(slot) =
+                                existing_season.episodes.iter_mut().find(|e| e.id == ep.id)
+                            {
+                                *slot = ep;
+                            } else {
+                                existing_season.episodes.push(ep);
+                            }
+                        }
+                        existing_season
+                            .episodes
+                            .sort_by_key(|e| (e.season_number, e.episode_number));
+                    } else {
+                        merged.seasons.push(incoming_season);
+                    }
+                }
+                merged.seasons.sort_by_key(|s| s.season_number);
+                catalog.insert_series(merged);
+            } else {
+                catalog.insert_series(new_series);
+            }
+        }
+        for t in discovered_tracks {
+            catalog.insert_track(t);
+        }
+        for p in discovered_photos {
+            catalog.insert_photo(p);
+        }
+        catalog.consolidate_movie_versions();
     }
 
-    {
-        if let Ok(mut progress) = state.scanner_progress.write() {
-            progress.total_discovered = count;
-            progress.total_probed = count;
-            progress.phase = ScannerPhase::Completed;
-        }
+    let quarantine_count = quarantined.len();
+    if let Ok(mut progress) = state.scanner_progress.write() {
+        progress.total_discovered = total_discovered;
+        progress.total_probed = probed_count;
+        progress.total_quarantined = quarantine_count;
+        progress.quarantined = quarantined;
+        progress.current_file = None;
+        progress.phase = ScannerPhase::Completed;
     }
 
     let res = json!({
         "status": "scan_initiated",
-        "items_discovered": count,
+        "items_discovered": total_discovered,
+        "items_probed": probed_count,
+        "items_quarantined": quarantine_count,
         "target_path": payload.path,
         "force_rescan": payload.force_rescan,
-        "message": format!("Media indexing scan completed successfully. Discovered {count} items.")
+        "message": format!("Media indexing scan completed successfully. Discovered {total_discovered} files ({probed_count} probed, {quarantine_count} quarantined).")
     });
 
     Ok((StatusCode::ACCEPTED, Json(res)).into_response())
@@ -454,7 +770,7 @@ pub async fn trigger_scan(
 /// Handler to retrieve scanner progress: `GET /api/v1/media/scan/status` (`FR-MED-001`, `FR-MED-005`).
 pub async fn get_scan_status(
     State(state): State<AppState>,
-    _session: OptionalSession,
+    _session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
     let progress = state
         .scanner_progress

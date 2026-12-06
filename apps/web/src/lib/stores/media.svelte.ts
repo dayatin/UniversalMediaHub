@@ -151,17 +151,28 @@ export class MediaStore {
 	async loadDashboard(): Promise<void> {
 		this.isLoading = true;
 		try {
-			const [movies, series, continueWatching, nextUp] = await Promise.all([
+			const [movies, series, tracks, photos, continueWatching, nextUp] = await Promise.all([
 				mediaApi.listMovies().catch(() => []),
 				mediaApi.listSeries().catch(() => []),
+				mediaApi.listTracks().catch(() => []),
+				mediaApi.listPhotos().catch(() => []),
 				mediaApi.getContinueWatching().catch(() => []),
 				mediaApi.getNextUp().catch(() => [])
 			]);
 
 			this.movies = movies;
 			this.series = series;
+			this.tracks = tracks;
+			this.photos = photos;
 			this.continueWatching = continueWatching;
 			this.nextUp = nextUp;
+
+			// Automatically switch to the first populated media domain when Movies is empty
+			if (this.activeDomain === 'movies' && movies.length === 0) {
+				if (series.length > 0) this.activeDomain = 'series';
+				else if (tracks.length > 0) this.activeDomain = 'music';
+				else if (photos.length > 0) this.activeDomain = 'photos';
+			}
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
 			toast.error('Failed to load media catalog: ' + msg);

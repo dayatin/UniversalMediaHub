@@ -64,7 +64,7 @@ pub fn record_admin_audit(
     let mut lock = state
         .audit_chain
         .write()
-        .expect("audit chain lock poisoned");
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     lock.append(
         now_ms,
         actor,

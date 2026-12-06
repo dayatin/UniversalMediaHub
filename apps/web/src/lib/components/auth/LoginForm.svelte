@@ -89,7 +89,7 @@
 	</form>
 
 	<!-- Footer / Switch to Bootstrap -->
-	{#if onSwitchToBootstrap}
+	{#if onSwitchToBootstrap && auth.bootstrapPending}
 		<div class="text-center pt-2 border-t border-gray-800">
 			<button
 				type="button"

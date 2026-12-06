@@ -202,13 +202,17 @@ podman run -d -p 8080:8080 -v "/mnt/media:/storage:ro" universalmediahub/host:la
 						<div>
 							<strong class="text-white">Administrator Access Required:</strong>
 							<span class="text-amber-200/90 ml-1">
-								Enrolling storage roots requires host administrator permissions. Redeem your setup token (found in <code class="bg-amber-950 px-1 rounded text-amber-300">data/setup_token.txt</code> or generated via <code class="bg-amber-950 px-1 rounded text-amber-300">umh-cli token generate</code>) or sign in to enroll devices.
+								{#if auth.bootstrapPending}
+									Enrolling storage roots requires host administrator permissions. Redeem your first-time setup token (found in <code class="bg-amber-950 px-1 rounded text-amber-300">data/setup_token.txt</code>) or sign in to enroll devices.
+								{:else}
+									Enrolling storage roots requires host administrator permissions. Sign in with your administrator account to enroll devices.
+								{/if}
 							</span>
 						</div>
 					</div>
 
 					<div class="flex items-center gap-2 self-end sm:self-auto flex-shrink-0">
-						{#if onOpenBootstrap}
+						{#if auth.bootstrapPending && onOpenBootstrap}
 							<Button variant="primary" size="sm" onclick={onOpenBootstrap}>
 								Redeem Setup Token
 							</Button>

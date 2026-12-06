@@ -3,6 +3,7 @@
  * Conforms to FR-STR-001, FR-STR-002, FR-STR-005, FR-STR-007, NFR-SEC-001, NFR-SEC-004.
  */
 
+import { api } from '$lib/api/client';
 import { storageApi } from '$lib/api/storage';
 import { wsClient } from '$lib/api/ws';
 import { toast } from '$lib/stores/toast.svelte';
@@ -92,6 +93,12 @@ class StorageStore {
 	}
 
 	public async refresh(): Promise<void> {
+		if (!api.getAccessToken()) {
+			this.roots = [];
+			this.telemetry = null;
+			this.error = null;
+			return;
+		}
 		this.isLoading = true;
 		this.error = null;
 		try {
@@ -104,6 +111,11 @@ class StorageStore {
 				this.telemetry = telemetry;
 			}
 		} catch (err: any) {
+			if (err?.status === 401) {
+				this.roots = [];
+				this.telemetry = null;
+				return;
+			}
 			this.error = err.message || 'Failed to load storage studio data';
 			throw err;
 		} finally {

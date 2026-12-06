@@ -79,6 +79,33 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
               child: ListView(
                 padding: const EdgeInsets.only(bottom: 60),
                 children: [
+                  // Top D-Pad Quick Actions Bar
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(32, 20, 32, 12),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.live_tv, color: TvTheme.accent, size: 24),
+                        const SizedBox(width: 10),
+                        const Text(
+                          'Universal Media Hub TV',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: TvTheme.textPrimary,
+                          ),
+                        ),
+                        const Spacer(),
+                        OutlinedButton.icon(
+                          onPressed: () {
+                            ref.read(mediaNotifierProvider.notifier).loadAll();
+                          },
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('Refresh Library'),
+                        ),
+                      ],
+                    ),
+                  ),
+
                   // TV Hero Spotlight
                   TvHeroSpotlight(
                     movie: spotlightMovie,

@@ -15,14 +15,30 @@
 	let isSubtitlesOpen = $state<boolean>(false);
 	let isAudioOpen = $state<boolean>(false);
 
+	let initializedSessionId: string | null = null;
+
 	onMount(() => {
-		setupPlayer();
 		window.addEventListener('keydown', handleKeydown);
 	});
 
 	onDestroy(() => {
 		window.removeEventListener('keydown', handleKeydown);
 		cleanupPlayer();
+	});
+
+	$effect(() => {
+		const sessionId = playerStore.activeSession?.id ?? null;
+		const el = videoElement;
+		if (sessionId && el) {
+			if (initializedSessionId !== sessionId) {
+				initializedSessionId = sessionId;
+				cleanupPlayer();
+				setupPlayer();
+			}
+		} else if (!sessionId && initializedSessionId !== null) {
+			initializedSessionId = null;
+			cleanupPlayer();
+		}
 	});
 
 	function setupPlayer() {

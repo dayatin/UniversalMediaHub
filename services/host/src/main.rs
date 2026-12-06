@@ -3,11 +3,13 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::path::Path;
 use std::process;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use umh_api::{default_shutdown_signal, ApiServer, ApiServerConfig, AppState, NodeRole};
 use umh_core::logging::{init_tracing, LoggingConfig};
 use umh_crypto::identity::DeviceIdentityKeypair;
+use umh_storage::db::SqliteDb;
 
 /// Parsed CLI configuration options.
 #[derive(Debug)]
@@ -96,18 +98,89 @@ async fn main() {
     info!("Target OS: {} ({})", env::consts::OS, env::consts::ARCH);
     info!("Operating Node Role: {}", cli.node_role.as_str());
 
-    // 2. Initialize device identity keypair
-    let keypair = DeviceIdentityKeypair::generate();
+    // 2. Load or initialize persistent 32-byte host identity master seed
+    let data_host_dir = Path::new("data/host");
+    let _ = std::fs::create_dir_all(data_host_dir);
+    let seed_path = data_host_dir.join("identity.seed");
+    let master_seed: [u8; 32] = match std::fs::read(&seed_path) {
+        Ok(bytes) if bytes.len() == 32 => {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&bytes);
+            arr
+        }
+        _ => {
+            let ephemeral = DeviceIdentityKeypair::generate();
+            let (signing_raw, _) = ephemeral.export_private_keys();
+            let generated = *signing_raw;
+            if let Err(e) = std::fs::write(&seed_path, generated) {
+                warn!(
+                    "Could not persist host identity seed to {}: {e}",
+                    seed_path.display()
+                );
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(
+                        &seed_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }
+            generated
+        }
+    };
+
+    let keypair = DeviceIdentityKeypair::from_seed(&master_seed);
+    let session_signing_key =
+        umh_crypto::hash::derive_key("umh:session:hmac-blake3-signing-key", &master_seed);
     info!("Device Fingerprint: {}", keypair.visual_fingerprint());
 
-    // 3. Configure API server
-    let config = ApiServerConfig {
+    // 3. Configure API server & remote CORS origins
+    let mut config = ApiServerConfig {
         bind_addr: cli.bind_addr.clone(),
         node_role: cli.node_role,
         ..Default::default()
     };
+    if let Ok(extra_origins) = env::var("UMH_CORS_ORIGINS") {
+        for origin in extra_origins
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !config.cors_allowed_origins.iter().any(|o| o == origin) {
+                config.cors_allowed_origins.push(origin.to_string());
+            }
+        }
+    }
 
-    let state = AppState::new(config, keypair, None);
+    // 4. Initialize SQLite dual-pool database & restore enrolled storage roots
+    let db_path = data_host_dir.join("umh.db");
+    let db = match SqliteDb::open_and_migrate(&db_path).await {
+        Ok(db) => {
+            info!(
+                "SQLite persistence database connected at {}",
+                db_path.display()
+            );
+            Some(db)
+        }
+        Err(e) => {
+            warn!(
+                "Failed to open SQLite database at {} ({e}); running in-memory",
+                db_path.display()
+            );
+            None
+        }
+    };
+
+    let state = AppState::new(config, keypair, db).with_session_signing_key(session_signing_key);
+    if let Err(e) = state
+        .storage_manager
+        .load_persisted_roots(&state.device_id())
+        .await
+    {
+        warn!("Failed to restore persisted storage roots: {e}");
+    }
 
     // Write setup bootstrap token for first-run zero-cloud administration (FR-IAM-001)
     if let Some(token) = state.bootstrap_manager.get_token() {

@@ -3081,3 +3081,19 @@
     - `cargo fmt --check`: 100% compliant.
     - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings, 0 errors.
     - Full integration test suites passing in `umh-api` (`media_tests`, `storage_tests`, `streaming_tests`).
+
+---
+
+## [2026-12-06T14:10:00+05:30] — Stages 5–7: Real FFprobe/FFmpeg MKV Playback, Security Hardening & Persistence
+- **Completed & Verified:**
+  - **Stage 5 (Playback, Probing & Multi-Domain Scanner):**
+    - Replaced hardcoded `15s`/`h264` scanner mock in `crates/umh-api/src/routes/media.rs` with 4-worker concurrent `MediaProber` (`ffprobe`) extraction, `parse_episode_numbers` TV Series/Season/Episode grouping, `MediaCatalog::all_tracks()`, Photo indexing, and cross-domain search.
+    - Scoped browser `supports_hevc` detection in `apps/web/src/lib/stores/player.svelte.ts` to native Apple HLS players so Chromium/Edge MSE transcodes x265/MKV cleanly, and added reactive auth catalog loading (`MediaDashboard.svelte`, `media.svelte.ts`).
+    - Wired real background `ffmpeg` HLS workers (`TranscodeProcessGuard`) in `crates/umh-api/src/routes/streaming.rs` (`libx264 yuv420p` + `aac` or remux), removed dummy TS fallbacks on physical media, and replaced full-file RAM reads in `direct_stream` and `files.rs` `download_file` with O(1) 256 KB async streaming.
+  - **Stage 6 (Security Hardening, Headers & Persistence):**
+    - Restored `AuthenticatedSession` on `/api/v1/storage/*`, `/api/v1/media/*`, and all `/api/v1/streaming/*` routes (with Bearer / `?token=` auth propagation, session ownership checks, `session_id` + `segment_\d+\.ts` traversal validation, and upload ownership enforcement).
+    - Added `Content-Security-Policy` headers and streaming-safe `TimeoutLayer` routing in `crates/umh-api/src/router.rs`; eliminated `.expect("audit chain lock poisoned")` panic in `admin.rs`.
+    - Added persistent host `data/host/identity.seed`, derived session HMAC signing key, `UMH_CORS_ORIGINS`, and SQLite `data/host/umh.db` storage root restoration (`load_persisted_roots`).
+  - **Stage 7 (Verification & Documentation):**
+    - Verified `D:\video` (`Ben 10` Season 4 x265 10-bit MKVs + 1 PNG) scan (`11 probed`), live Edge `<video>` HLS playback (`1920x1080`, `readyState: 4`), HTTP 206 streamed downloads, `401`/`400` security guards, `svelte-check` (`0` errors), Vitest (`73/73`), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and full `cargo test --workspace`.
+    - Published [docs/GAP_AND_SECURITY_REPORT.md](file:///g:/universalMediaHub/docs/GAP_AND_SECURITY_REPORT.md) (including open `wasmtime v29.0.1` advisories from `cargo deny check`) and updated [docs/WALKTHROUGH.md](file:///g:/universalMediaHub/docs/WALKTHROUGH.md) with zero-cost open-source remote access guides.

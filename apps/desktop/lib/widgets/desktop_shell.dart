@@ -4,6 +4,7 @@ import 'package:client_core/client_core.dart';
 import '../screens/desktop_media_view.dart';
 import '../screens/desktop_files_view.dart';
 import '../screens/desktop_storage_view.dart';
+import '../screens/desktop_hub_view.dart';
 import '../screens/desktop_settings_view.dart';
 import 'custom_titlebar.dart';
 import 'desktop_sidebar.dart';
@@ -19,13 +20,15 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
   int _selectedIndex = 0;
   bool _isSidebarExpanded = true;
 
-  final List<Widget> _views = const [
-    DesktopMediaView(),
-    DesktopFilesView(),
-    DesktopStorageView(),
-    DesktopStorageView(), // Diagnostics / cluster telemetry view
-    DesktopSettingsView(),
-  ];
+  List<Widget> get _views => [
+        const DesktopMediaView(),
+        const DesktopFilesView(),
+        const DesktopStorageView(),
+        DesktopHubView(
+          onNavigate: (idx) => setState(() => _selectedIndex = idx),
+        ),
+        const DesktopSettingsView(),
+      ];
 
   @override
   void initState() {

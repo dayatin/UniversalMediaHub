@@ -362,6 +362,20 @@ impl MediaCatalog {
         list
     }
 
+    /// All indexed music tracks sorted by artist, album, disc, and track number.
+    pub fn all_tracks(&self) -> Vec<&Track> {
+        let mut list: Vec<&Track> = self.tracks.values().collect();
+        list.sort_by(|a, b| {
+            a.artist
+                .to_lowercase()
+                .cmp(&b.artist.to_lowercase())
+                .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
+                .then_with(|| a.disc_number.cmp(&b.disc_number))
+                .then_with(|| a.track_number.cmp(&b.track_number))
+        });
+        list
+    }
+
     // --- Photos ---
 
     /// Inserts a photograph.

@@ -3321,3 +3321,18 @@
   - Verified RFC 8216 HLS Master Playlist generation via `GET /api/v1/streaming/hls/{id}/master.m3u8` with 720p, 480p, 360p adaptive bitrate ladder.
   - Verified HLS Media Playlist generation (`stream_0/index.m3u8`) with 4-second target durations.
   - Verified MPEG-TS segment delivery via `GET /api/v1/streaming/hls/{id}/stream_0/segment_0.ts` (`HTTP 200 OK`, `Content-Type: video/mp2t`).
+
+---
+
+## [2026-12-06T14:10:00+05:30] — Stages 5–7: Real FFprobe/FFmpeg HLS Playback, Security Hardening & SQLite Persistence
+### Added
+- **Concurrent FFprobe & Multi-Domain Scanner ([crates/umh-api/src/routes/media.rs](file:///g:/universalMediaHub/crates/umh-api/src/routes/media.rs), [crates/umh-media/src/catalog.rs](file:///g:/universalMediaHub/crates/umh-media/src/catalog.rs)):** Added real `MediaProber` extraction (duration, resolution, codecs, HDR, audio/subtitle tracks), TV Series/Season/Episode grouping, `MediaCatalog::all_tracks()`, and track/photo cross-domain search.
+- **Live FFmpeg HLS Transcode/Remux Pipeline ([crates/umh-api/src/routes/streaming.rs](file:///g:/universalMediaHub/crates/umh-api/src/routes/streaming.rs), [crates/umh-api/src/state.rs](file:///g:/universalMediaHub/crates/umh-api/src/state.rs)):** Added managed background `ffmpeg` HLS worker lifecycle (`TranscodeProcessGuard` registry in `AppState`), segment readiness polling, and process cleanup on session termination/pruning.
+- **Persistent Host Seed, SQLite Root Restore & `UMH_CORS_ORIGINS` ([services/host/src/main.rs](file:///g:/universalMediaHub/services/host/src/main.rs), [crates/umh-storage/src/manager.rs](file:///g:/universalMediaHub/crates/umh-storage/src/manager.rs)):** Persisted 32-byte host identity seed (`data/host/identity.seed`), connected `data/host/umh.db`, added `StorageStudioManager::load_persisted_roots()`, and added `UMH_CORS_ORIGINS` env parsing.
+- **Gap & Security Report + Open-Source Remote Access Blueprint ([docs/GAP_AND_SECURITY_REPORT.md](file:///g:/universalMediaHub/docs/GAP_AND_SECURITY_REPORT.md), [docs/WALKTHROUGH.md](file:///g:/universalMediaHub/docs/WALKTHROUGH.md)).**
+
+### Fixed & Security Hardened
+- Fixed Chromium/Edge infinite buffering on HEVC/x265 10-bit `.mkv` files by scoping `supports_hevc` in [apps/web/src/lib/stores/player.svelte.ts](file:///g:/universalMediaHub/apps/web/src/lib/stores/player.svelte.ts) to native Apple HLS players and reloading catalogs reactively on authentication in [MediaDashboard.svelte](file:///g:/universalMediaHub/apps/web/src/lib/components/media/MediaDashboard.svelte) and [storage.svelte.ts](file:///g:/universalMediaHub/apps/web/src/lib/stores/storage.svelte.ts).
+- Replaced full-file in-memory reads in `direct_stream` and `files.rs` `download_file` with O(1) 256 KB async chunked streams (`Body::from_stream`).
+- Enforced mandatory authentication (`AuthenticatedSession` / Bearer or `?token=`) on `/api/v1/storage/*`, `/api/v1/media/*`, and `/api/v1/streaming/*`, HLS `session_id`/`segment_<N>.ts` traversal validation, and upload ownership checks (`upload_owners`).
+- Added `Content-Security-Policy` headers, detached the short RPC `TimeoutLayer` from `/streaming/*` and `/files/*` transfers in [crates/umh-api/src/router.rs](file:///g:/universalMediaHub/crates/umh-api/src/router.rs), and eliminated `.expect()` lock-poison panic in [admin.rs](file:///g:/universalMediaHub/crates/umh-api/src/routes/admin.rs).

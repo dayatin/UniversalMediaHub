@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { files } from '$lib/stores/files.svelte';
 	import { storage, formatBytes } from '$lib/stores/storage.svelte';
 	import { auth } from '$lib/stores/auth.svelte';
@@ -21,6 +22,12 @@
 	let isCreateFolderModalOpen = $state(false);
 	let isRenameModalOpen = $state(false);
 	let selectedItem = $state<FileItemView | null>(null);
+
+	onMount(() => {
+		if (storage.roots.length === 0) {
+			void storage.refresh().catch(() => {});
+		}
+	});
 
 	// Synchronize with active storage roots
 	$effect(() => {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { auth } from '../../stores/auth.svelte';
 	import { mediaStore } from '../../stores/media.svelte';
 	import PosterCard from './PosterCard.svelte';
 	import MediaScannerModal from './MediaScannerModal.svelte';
@@ -13,8 +14,22 @@
 
 	let { onPlayMedia }: Props = $props();
 
+	let lastAuthLoaded = false;
+
 	onMount(() => {
-		void mediaStore.loadDashboard();
+		if (auth.isAuthenticated) {
+			lastAuthLoaded = true;
+			void mediaStore.loadDashboard();
+		}
+	});
+
+	$effect(() => {
+		if (auth.isAuthenticated && !lastAuthLoaded) {
+			lastAuthLoaded = true;
+			void mediaStore.loadDashboard();
+		} else if (!auth.isAuthenticated) {
+			lastAuthLoaded = false;
+		}
 	});
 
 	function handlePlay(mediaId: string, versionId?: string) {

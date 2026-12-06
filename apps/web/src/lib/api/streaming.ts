@@ -23,7 +23,65 @@ export class StreamingApi {
 	 * Creates a new streaming session on the host daemon (`FR-STM-002`, `FR-STM-005`).
 	 */
 	async startSession(req: StartSessionRequest): Promise<StreamingSession> {
-		return api.post<StreamingSession>('/api/v1/streaming/sessions', req);
+		const cp = req.client_profile as unknown as Record<string, unknown>;
+		const payload =
+			cp && typeof cp.platform === 'string'
+				? req
+				: {
+						media_id: req.media_id,
+						version_id: req.version_id,
+						client_profile: {
+							client_id: 'web-browser',
+							platform: 'WebChrome',
+							supported_containers: ['mp4', 'webm'],
+							supported_video_codecs: [
+								...(req.client_profile.supports_h264 ? ['h264'] : []),
+								...(req.client_profile.supports_vp9 ? ['vp9'] : []),
+								...(req.client_profile.supports_av1 ? ['av1'] : []),
+								...(req.client_profile.supports_hevc ? ['hevc'] : [])
+							],
+							supported_audio_codecs: req.client_profile.audio_codecs?.length
+								? req.client_profile.audio_codecs
+								: ['Aac', 'Opus', 'Mp3'],
+							supported_subtitle_codecs: ['WebVtt'],
+							supported_hdr_formats: [],
+							max_resolution: 'Res2160p_4K',
+							max_bitrate_kbps: req.options?.max_bitrate_kbps ?? null,
+							max_audio_channels: 'Stereo'
+						},
+						options: {
+							selected_audio_index: null,
+							selected_subtitle_index: null,
+							bandwidth_limit_kbps: req.options?.max_bitrate_kbps ?? null,
+							has_gpu_accel: false,
+							force_transcode: req.options?.force_transcode ?? false
+						},
+						duration_secs: req.duration_secs ?? null
+					};
+
+		const raw = (await api.post<Record<string, any>>('/api/v1/streaming/sessions', payload)) ?? {};
+		const decision = raw.decision as Record<string, unknown> | undefined;
+		let category: StreamingSession['category'] = raw.category ?? 'DirectPlay';
+		if (!raw.category && decision && typeof decision === 'object') {
+			if ('DirectPlay' in decision) category = 'DirectPlay';
+			else if ('DirectStream' in decision) category = 'Remux';
+			else if ('AudioTranscode' in decision) category = 'AudioTranscode';
+			else if ('FullTranscode' in decision) category = 'FullTranscode';
+			else if ('Prohibited' in decision) category = 'Prohibited';
+		}
+
+		return {
+			id: raw.id ?? raw.session_id,
+			media_id: raw.media_id ?? req.media_id,
+			version_id: raw.version_id ?? req.version_id,
+			category,
+			effective_bitrate_kbps: raw.effective_bitrate_kbps ?? raw.bitrate_kbps ?? 0,
+			duration_secs: raw.duration_secs ?? req.duration_secs ?? 0,
+			current_position_secs: raw.current_position_secs ?? 0,
+			started_at: raw.started_at ?? new Date().toISOString(),
+			last_heartbeat_at: raw.last_heartbeat_at ?? new Date().toISOString(),
+			master_playlist_url: raw.master_playlist_url ?? ''
+		};
 	}
 
 	/**
@@ -59,7 +117,7 @@ export class StreamingApi {
 			`/api/v1/streaming/sessions/${encodeURIComponent(sessionId)}/heartbeat`,
 			{
 				position_secs: Math.round(positionSecs),
-				buffering
+				is_paused: buffering
 			}
 		);
 	}

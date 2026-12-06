@@ -1,16 +1,26 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { adminStore } from '../../stores/admin.svelte';
+	import { auth } from '../../stores/auth.svelte';
 	import Button from '../Button.svelte';
 	import Badge from '../Badge.svelte';
 	import Card from '../Card.svelte';
 	import { formatBytes } from '../../stores/storage.svelte';
 
+	interface Props {
+		onOpenLogin?: () => void;
+		onOpenBootstrap?: () => void;
+	}
+
+	let { onOpenLogin, onOpenBootstrap }: Props = $props();
+
 	let isRestartConfirmOpen = $state<boolean>(false);
 	let isClearCacheConfirmOpen = $state<boolean>(false);
 
 	onMount(() => {
-		void adminStore.loadAll();
+		if (auth.isAdmin) {
+			void adminStore.loadAll();
+		}
 	});
 
 	function formatUptime(secs: number): string {
@@ -46,16 +56,17 @@
 					</svg>
 				</div>
 				<h1 class="text-2xl font-extrabold text-white tracking-tight">System Administration Console</h1>
-				<Badge variant="info">Subphase 2.2.8</Badge>
+				<Badge variant="info">Host Control</Badge>
 			</div>
 			<p class="text-xs text-slate-400">
 				Live transcode supervisor, dynamic concurrency limits, and cryptographic BLAKE3 tamper-evident audit logging.
 			</p>
 		</div>
 
-		<!-- Global Maintenance Actions -->
+	<!-- Global Maintenance Actions -->
 		<div class="flex items-center space-x-2.5">
-			<Button variant="secondary" size="sm" onclick={() => (isClearCacheConfirmOpen = true)}>
+			{#if auth.isAdmin}
+				<Button variant="secondary" size="sm" onclick={() => (isClearCacheConfirmOpen = true)}>
 				<svg class="w-3.5 h-3.5 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
 				</svg>
@@ -74,8 +85,37 @@
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
 				</svg>
 			</Button>
+			{/if}
 		</div>
 	</div>
+
+	{#if !auth.isAdmin}
+		<Card class="p-8 flex flex-col items-center text-center gap-4 border-amber-500/30 bg-amber-500/5">
+			<div class="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+				<svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+				</svg>
+			</div>
+			<div class="space-y-1 max-w-md">
+				<h2 class="text-lg font-bold text-white">Administrator Authorization Required</h2>
+				<p class="text-xs text-slate-400 leading-relaxed">
+					Sign in with a HostAdmin or SuperAdmin account to view live system telemetry, manage transcode workers, and verify cryptographic BLAKE3 audit chains.
+				</p>
+			</div>
+			<div class="flex flex-wrap items-center justify-center gap-3">
+				{#if onOpenLogin}
+					<Button variant="primary" onclick={onOpenLogin}>
+						Sign In as Administrator
+					</Button>
+				{/if}
+				{#if auth.bootstrapPending && onOpenBootstrap}
+					<Button variant="outline" onclick={onOpenBootstrap}>
+						Complete First-Time Setup
+					</Button>
+				{/if}
+			</div>
+		</Card>
+	{/if}
 
 	<!-- System Telemetry Overview Cards -->
 	{#if adminStore.dashboard}

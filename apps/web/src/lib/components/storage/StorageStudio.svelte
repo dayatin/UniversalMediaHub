@@ -11,6 +11,13 @@
 	import EditRootModal from './EditRootModal.svelte';
 	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
 
+	interface Props {
+		onOpenLogin?: () => void;
+		onOpenBootstrap?: () => void;
+	}
+
+	let { onOpenLogin, onOpenBootstrap }: Props = $props();
+
 	let searchQuery = $state('');
 	let statusFilter = $state<string>('ALL');
 	let isEnrollModalOpen = $state(false);
@@ -113,6 +120,8 @@
 	{#if storage.roots.length === 0 || showGuide}
 		<StorageOnboardingGuide
 			onOpenEnroll={() => (isEnrollModalOpen = true)}
+			{onOpenLogin}
+			{onOpenBootstrap}
 		/>
 	{/if}
 
@@ -340,6 +349,7 @@
 	isOpen={isEnrollModalOpen}
 	onClose={() => (isEnrollModalOpen = false)}
 	onSuccess={() => storage.refresh()}
+	{onOpenLogin}
 />
 
 <EditRootModal

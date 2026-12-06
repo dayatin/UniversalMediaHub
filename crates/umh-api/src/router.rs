@@ -50,6 +50,12 @@ async fn security_headers_middleware(
         header::HeaderName::from_static("strict-transport-security"),
         header::HeaderValue::from_static("max-age=63072000; includeSubDomains; preload"),
     );
+    headers.insert(
+        header::HeaderName::from_static("content-security-policy"),
+        header::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: http: https:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'",
+        ),
+    );
 
     response
 }
@@ -95,18 +101,29 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     // 2. Build API v1 sub-router
-    let api_v1 = Router::new()
+    // Streaming and large file transfer routes are kept free of the short RPC timeout layer
+    // so multi-gigabyte downloads and feature-length streams are not aborted mid-playback.
+    let timeout_layer = TimeoutLayer::with_status_code(
+        axum::http::StatusCode::REQUEST_TIMEOUT,
+        Duration::from_secs(state.config.request_timeout_secs),
+    );
+
+    let standard_api = Router::new()
         .merge(health::router())
         .merge(system::router())
         .merge(auth::router())
         .merge(storage::router())
         .merge(media::router())
-        .merge(streaming::router())
-        .merge(files::router())
         .merge(pairing::router())
         .merge(metrics::router())
-        .merge(crate::ws::router())
         .nest("/admin", admin::router())
+        .layer(timeout_layer);
+
+    let api_v1 = Router::new()
+        .merge(standard_api)
+        .merge(streaming::router())
+        .merge(files::router())
+        .merge(crate::ws::router())
         .fallback(not_found_handler);
 
     // 3. Assemble root router
@@ -123,10 +140,6 @@ pub fn build_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
-        .layer(TimeoutLayer::with_status_code(
-            axum::http::StatusCode::REQUEST_TIMEOUT,
-            Duration::from_secs(state.config.request_timeout_secs),
-        ))
         .layer(RequestBodyLimitLayer::new(
             state.config.max_request_body_bytes,
         ))

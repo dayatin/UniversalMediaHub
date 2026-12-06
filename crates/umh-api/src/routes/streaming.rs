@@ -13,17 +13,25 @@
 #![forbid(unsafe_code)]
 
 use axum::{
-    body::Body,
-    extract::{Path, State},
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::debug;
+use std::{
+    io::SeekFrom,
+    path::Path as FsPath,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tracing::{debug, warn};
+use umh_identity::SessionClaims;
 use umh_media::{catalog::MediaCatalog, models::MediaVersion, taxonomy::ResolutionLabel};
 use umh_streaming::{
     abr::{
@@ -34,11 +42,12 @@ use umh_streaming::{
         evaluate_playback_decision, ClientDeviceProfile, PlaybackRequestOptions, StreamingDecision,
     },
     session::{CreateSessionParams, StreamingSession},
+    supervisor::TranscodeProcessGuard,
 };
 
 use crate::{
     middleware::{
-        auth::{OptionalSession, RequireAdmin},
+        auth::{AuthenticatedSession, RequireAdmin},
         error::ApiErrorResponse,
     },
     state::AppState,
@@ -116,8 +125,107 @@ pub struct EvaluateDecisionResponse {
     pub effective_bitrate_kbps: u32,
 }
 
+/// Optional query token parameter for `<video src>` and `hls.js` playback requests.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct StreamAuthQuery {
+    /// Bearer access token passed via URL query string when custom headers cannot be attached.
+    pub token: Option<String>,
+}
+
+/// Validates and extracts `TokenClaims` from either `Authorization: Bearer <token>` or `?token=`.
+fn authenticate_stream_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<SessionClaims, ApiErrorResponse> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(str::trim);
+
+    let token = bearer
+        .or_else(|| query_token.map(str::trim).filter(|t| !t.is_empty()))
+        .ok_or_else(|| {
+            ApiErrorResponse::unauthorized(
+                "MISSING_AUTH_TOKEN",
+                "Streaming endpoint requires Authorization Bearer header or ?token= query parameter",
+            )
+        })?;
+
+    state
+        .session_token_manager
+        .verify_access_token(token)
+        .map_err(|_| {
+            ApiErrorResponse::unauthorized(
+                "INVALID_AUTH_TOKEN",
+                "Streaming access token is invalid, expired, or revoked",
+            )
+        })
+}
+
+/// Builds `?token=<token>` suffix for sub-playlist and segment URI propagation.
+fn token_query_suffix(query_token: Option<&str>) -> String {
+    match query_token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("?token={t}"),
+        None => String::new(),
+    }
+}
+
+/// Validates that a streaming session ID contains only safe `[A-Za-z0-9_-]` characters.
+fn validate_session_id(session_id: &str) -> Result<(), ApiErrorResponse> {
+    if session_id.is_empty()
+        || session_id.len() > 128
+        || !session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(ApiErrorResponse::bad_request(
+            "Invalid streaming session ID",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates that an HLS segment filename strictly matches `segment_<digits>.ts`.
+fn validate_hls_segment_name(filename: &str) -> Result<(), ApiErrorResponse> {
+    if let Some(rest) = filename
+        .strip_prefix("segment_")
+        .and_then(|s| s.strip_suffix(".ts"))
+    {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(());
+        }
+    }
+    Err(ApiErrorResponse::bad_request(
+        "Invalid HLS segment filename; expected segment_<index>.ts",
+    ))
+}
+
+/// Verifies caller owns the streaming session profile or holds Administrator privileges.
+fn ensure_session_access(
+    session: &StreamingSession,
+    auth: &AuthenticatedSession,
+) -> Result<(), ApiErrorResponse> {
+    if auth.is_admin() {
+        return Ok(());
+    }
+    let caller_profile = auth.profile_id().unwrap_or_else(|| auth.account_id());
+    if session.profile_id != caller_profile && session.profile_id != auth.account_id() {
+        return Err(ApiErrorResponse::forbidden(
+            "SESSION_FORBIDDEN",
+            "You do not have permission to access another user's streaming session",
+        ));
+    }
+    Ok(())
+}
+
 /// Evaluates 4-stage playback decision cascade without creating an active session.
 pub async fn evaluate_decision(
+    _auth: AuthenticatedSession,
     Json(req): Json<EvaluateDecisionRequest>,
 ) -> Json<EvaluateDecisionResponse> {
     let decision =
@@ -210,7 +318,7 @@ fn find_catalog_version(
 /// Establishes a new media streaming session (`FR-STM-001`, `FR-STM-005`).
 pub async fn start_session(
     State(state): State<AppState>,
-    session: OptionalSession,
+    session: AuthenticatedSession,
     Json(req): Json<StartSessionRequest>,
 ) -> Result<Json<StartSessionResponse>, ApiErrorResponse> {
     let (version, duration) = {
@@ -233,16 +341,10 @@ pub async fn start_session(
     };
 
     let profile_id = session
-        .0
-        .as_ref()
-        .and_then(|s| s.claims.profile_id.clone())
-        .unwrap_or_else(|| "default_profile".to_string());
-
-    let device_id = session
-        .0
-        .as_ref()
-        .map(|s| s.device_id().to_string())
-        .unwrap_or_else(|| "web_browser_device".to_string());
+        .profile_id()
+        .unwrap_or_else(|| session.account_id())
+        .to_string();
+    let device_id = session.device_id().to_string();
 
     let params = CreateSessionParams::new(req.media_id.clone(), profile_id, device_id, duration)
         .with_options(req.options);
@@ -256,6 +358,112 @@ pub async fn start_session(
     let _ = state
         .scratch_manager
         .create_session_scratch(&sess.session_id);
+
+    // For physical files requiring HLS remuxing/transcoding, spawn background FFmpeg HLS pipeline
+    if !sess.decision.is_direct_play() && tokio::fs::metadata(&version.file_id).await.is_ok() {
+        let session_dir = state.scratch_manager.session_dir(&sess.session_id);
+        let stream_0_dir = session_dir.join("stream_0");
+        if let Err(e) = tokio::fs::create_dir_all(&stream_0_dir).await {
+            warn!(session_id = %sess.session_id, error = %e, "Failed to create HLS output directory");
+        } else {
+            let playlist_out = stream_0_dir.join("index.m3u8");
+            let segment_pattern = stream_0_dir.join("segment_%d.ts");
+
+            let needs_video_transcode =
+                matches!(sess.decision, StreamingDecision::FullTranscode { .. })
+                    || version.video_codec.to_lowercase() != "h264"
+                    || version.hdr.is_hdr();
+
+            let mut cmd = tokio::process::Command::new("ffmpeg");
+            cmd.arg("-hide_banner")
+                .arg("-loglevel")
+                .arg("warning")
+                .arg("-y")
+                .arg("-i")
+                .arg(&version.file_id)
+                .arg("-map")
+                .arg("0:v:0")
+                .arg("-map")
+                .arg("0:a:0?");
+
+            if needs_video_transcode {
+                cmd.arg("-c:v")
+                    .arg("libx264")
+                    .arg("-pix_fmt")
+                    .arg("yuv420p")
+                    .arg("-preset")
+                    .arg("veryfast")
+                    .arg("-crf")
+                    .arg("23")
+                    .arg("-g")
+                    .arg("48")
+                    .arg("-keyint_min")
+                    .arg("48")
+                    .arg("-sc_threshold")
+                    .arg("0");
+            } else {
+                cmd.arg("-c:v").arg("copy");
+            }
+
+            let can_copy_audio = sess.decision.is_direct_stream()
+                && version.audio_streams.first().is_some_and(|a| {
+                    matches!(a.codec, umh_media::taxonomy::AudioCodec::Aac)
+                        && a.channels <= umh_media::taxonomy::AudioChannels::Stereo
+                });
+            if can_copy_audio {
+                cmd.arg("-c:a").arg("copy");
+            } else {
+                cmd.arg("-c:a")
+                    .arg("aac")
+                    .arg("-ac")
+                    .arg("2")
+                    .arg("-b:a")
+                    .arg("192k");
+            }
+
+            cmd.arg("-sn")
+                .arg("-f")
+                .arg("hls")
+                .arg("-hls_time")
+                .arg("4")
+                .arg("-hls_list_size")
+                .arg("0")
+                .arg("-hls_playlist_type")
+                .arg("event")
+                .arg("-hls_segment_filename")
+                .arg(&segment_pattern)
+                .arg(&playlist_out)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+
+            match cmd.spawn() {
+                Ok(child) => {
+                    let guard =
+                        TranscodeProcessGuard::new(child, &sess.session_id, Some(session_dir));
+                    state
+                        .hls_processes
+                        .lock()
+                        .await
+                        .insert(sess.session_id.clone(), guard);
+                    debug!(
+                        session_id = %sess.session_id,
+                        file = %version.file_id,
+                        transcode_video = needs_video_transcode,
+                        "Spawned background FFmpeg HLS worker"
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        session_id = %sess.session_id,
+                        error = %e,
+                        "Failed to spawn FFmpeg binary for HLS playback"
+                    );
+                }
+            }
+        }
+    }
 
     let (master_url, direct_url) = if sess.decision.is_direct_play() {
         (
@@ -334,8 +542,10 @@ pub async fn list_active_sessions(
 /// Fetches detailed metrics and status for a specific streaming session.
 pub async fn get_session_details(
     State(state): State<AppState>,
+    auth: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Json<StreamingSession>, ApiErrorResponse> {
+    validate_session_id(&id)?;
     let session = state
         .streaming_sessions
         .get_session(&id)
@@ -343,6 +553,7 @@ pub async fn get_session_details(
         .ok_or_else(|| {
             ApiErrorResponse::not_found(format!("Streaming session '{id}' not found"))
         })?;
+    ensure_session_access(&session, &auth)?;
 
     Ok(Json(session))
 }
@@ -360,9 +571,19 @@ pub struct HeartbeatRequest {
 /// Records periodic client telemetry heartbeat and updates watch history (`FR-STM-007`, `FR-MED-007`).
 pub async fn record_session_heartbeat(
     State(state): State<AppState>,
+    auth: AuthenticatedSession,
     Path(id): Path<String>,
     Json(req): Json<HeartbeatRequest>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    validate_session_id(&id)?;
+    if let Some(existing) = state
+        .streaming_sessions
+        .get_session(&id)
+        .map_err(ApiErrorResponse::from)?
+    {
+        ensure_session_access(&existing, &auth)?;
+    }
+
     state
         .streaming_sessions
         .record_heartbeat(&id, req.position_secs, req.is_paused)
@@ -399,13 +620,26 @@ pub async fn record_session_heartbeat(
 /// Explicitly terminates a streaming session, reclaiming transcode capacity and scratch storage.
 pub async fn terminate_session(
     State(state): State<AppState>,
+    auth: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    validate_session_id(&id)?;
+    if let Some(existing) = state
+        .streaming_sessions
+        .get_session(&id)
+        .map_err(ApiErrorResponse::from)?
+    {
+        ensure_session_access(&existing, &auth)?;
+    }
+
     let session = state
         .streaming_sessions
         .terminate_session(&id)
         .map_err(ApiErrorResponse::from)?;
 
+    if let Some(mut guard) = state.hls_processes.lock().await.remove(&id) {
+        let _ = guard.kill();
+    }
     let _ = state.scratch_manager.clean_session_scratch(&id);
 
     Ok(Json(json!({
@@ -430,10 +664,16 @@ pub async fn prune_idle_sessions(
         .prune_idle_sessions(now)
         .map_err(ApiErrorResponse::from)?;
 
-    for sess in &pruned {
-        let _ = state
-            .scratch_manager
-            .clean_session_scratch(&sess.session_id);
+    {
+        let mut procs = state.hls_processes.lock().await;
+        for sess in &pruned {
+            if let Some(mut guard) = procs.remove(&sess.session_id) {
+                let _ = guard.kill();
+            }
+            let _ = state
+                .scratch_manager
+                .clean_session_scratch(&sess.session_id);
+        }
     }
 
     Ok(Json(json!({
@@ -445,8 +685,13 @@ pub async fn prune_idle_sessions(
 /// Serves RFC 8216 compliant HLS Master Playlist (`FR-STM-002`, `FR-STM-003`).
 pub async fn get_master_playlist(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
     Path(session_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    validate_session_id(&session_id)?;
+
     let session = state
         .streaming_sessions
         .get_session(&session_id)
@@ -463,16 +708,49 @@ pub async fn get_master_playlist(
         ));
     }
 
-    let source_resolution = match session.bitrate_kbps {
-        b if b >= 8000 => ResolutionLabel::Res2160p_4K,
-        b if b >= 4000 => ResolutionLabel::Res1080p,
-        b if b >= 2000 => ResolutionLabel::Res720p,
-        _ => ResolutionLabel::Res480p,
-    };
+    let token_qs = token_query_suffix(query.token.as_deref());
+    let has_worker = state.hls_processes.lock().await.contains_key(&session_id)
+        || state
+            .scratch_manager
+            .session_dir(&session_id)
+            .join("stream_0")
+            .exists();
 
-    let ladder = AbrLadder::generate(source_resolution, session.bitrate_kbps, None);
-    let playlist_str =
-        generate_master_playlist(&ladder, &format!("/api/v1/streaming/hls/{session_id}"));
+    let playlist_str = if has_worker {
+        let bandwidth = session.bitrate_kbps.max(1500) * 1000;
+        let res_str = match session.bitrate_kbps {
+            b if b >= 8000 => "3840x2160",
+            b if b >= 2500 => "1920x1080",
+            _ => "1280x720",
+        };
+        format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={res_str},CODECS=\"avc1.640028,mp4a.40.2\"\n/api/v1/streaming/hls/{session_id}/stream_0/index.m3u8{token_qs}\n"
+        )
+    } else {
+        let source_resolution = match session.bitrate_kbps {
+            b if b >= 8000 => ResolutionLabel::Res2160p_4K,
+            b if b >= 4000 => ResolutionLabel::Res1080p,
+            b if b >= 2000 => ResolutionLabel::Res720p,
+            _ => ResolutionLabel::Res480p,
+        };
+        let ladder = AbrLadder::generate(source_resolution, session.bitrate_kbps, None);
+        let raw = generate_master_playlist(&ladder, &format!("/api/v1/streaming/hls/{session_id}"));
+        if token_qs.is_empty() {
+            raw
+        } else {
+            raw.lines()
+                .map(|line| {
+                    if line.ends_with(".m3u8") {
+                        format!("{line}{token_qs}")
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        }
+    };
 
     Ok((
         StatusCode::OK,
@@ -488,8 +766,13 @@ pub async fn get_master_playlist(
 /// Serves RFC 8216 compliant HLS Media Variant Playlist (`FR-STM-003`).
 pub async fn get_variant_playlist(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
     Path((session_id, _tier_idx)): Path<(String, usize)>,
 ) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    validate_session_id(&session_id)?;
+
     let session = state
         .streaming_sessions
         .get_session(&session_id)
@@ -506,34 +789,86 @@ pub async fn get_variant_playlist(
         ));
     }
 
-    let duration = session.duration_secs.max(12);
-    let seg_dur = DEFAULT_HLS_SEGMENT_DURATION_SECS;
-    let seg_count = ((duration as f64) / seg_dur).ceil() as u64;
+    let token_qs = token_query_suffix(query.token.as_deref());
+    let stream_0_dir = state
+        .scratch_manager
+        .session_dir(&session_id)
+        .join("stream_0");
+    let has_worker =
+        state.hls_processes.lock().await.contains_key(&session_id) || stream_0_dir.exists();
 
-    let mut segments = Vec::with_capacity(seg_count as usize);
-    for seq in 0..seg_count {
-        let dur = if seq + 1 == seg_count {
-            let rem = (duration as f64) - (seq as f64 * seg_dur);
-            if rem > 0.0 {
-                rem
+    let playlist_str = if has_worker {
+        let playlist_path = stream_0_dir.join("index.m3u8");
+        let first_seg_path = stream_0_dir.join("segment_0.ts");
+
+        // Wait up to 10s for FFmpeg to produce index.m3u8 and the first TS segment
+        for _ in 0..100 {
+            if playlist_path.is_file() && first_seg_path.is_file() {
+                if let Ok(content) = tokio::fs::read_to_string(&playlist_path).await {
+                    if content.contains("segment_") {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let raw = tokio::fs::read_to_string(&playlist_path)
+            .await
+            .map_err(|_| {
+                ApiErrorResponse::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "HLS_TRANSCODE_WARMING_UP",
+                    "FFmpeg HLS pipeline has not produced segments yet",
+                )
+            })?;
+
+        if token_qs.is_empty() {
+            raw
+        } else {
+            raw.lines()
+                .map(|line| {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed.ends_with(".ts")
+                    {
+                        format!("{trimmed}{token_qs}")
+                    } else {
+                        line.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n"
+        }
+    } else {
+        let duration = session.duration_secs.max(12);
+        let seg_dur = DEFAULT_HLS_SEGMENT_DURATION_SECS;
+        let seg_count = ((duration as f64) / seg_dur).ceil() as u64;
+
+        let mut segments = Vec::with_capacity(seg_count as usize);
+        for seq in 0..seg_count {
+            let dur = if seq + 1 == seg_count {
+                let rem = (duration as f64) - (seq as f64 * seg_dur);
+                if rem > 0.0 {
+                    rem
+                } else {
+                    seg_dur
+                }
             } else {
                 seg_dur
-            }
-        } else {
-            seg_dur
-        };
+            };
 
-        segments.push(HlsSegment {
-            sequence: seq,
-            filename: format!("segment_{seq}.ts"),
-            duration_secs: dur,
-            size_bytes: 188 * 1024,
-            timestamp_secs: session.start_time_secs + (seq * 4),
-        });
-    }
+            segments.push(HlsSegment {
+                sequence: seq,
+                filename: format!("segment_{seq}.ts{token_qs}"),
+                duration_secs: dur,
+                size_bytes: 188 * 1024,
+                timestamp_secs: session.start_time_secs + (seq * 4),
+            });
+        }
 
-    let playlist_str =
-        generate_media_playlist(&segments, DEFAULT_HLS_TARGET_DURATION_SECS, true, 0);
+        generate_media_playlist(&segments, DEFAULT_HLS_TARGET_DURATION_SECS, true, 0)
+    };
 
     Ok((
         StatusCode::OK,
@@ -549,8 +884,14 @@ pub async fn get_variant_playlist(
 /// Serves HLS MPEG-TS segment data (`FR-STM-003`).
 pub async fn get_hls_segment(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
     Path((session_id, _tier_idx, filename)): Path<(String, usize, String)>,
 ) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    validate_session_id(&session_id)?;
+    validate_hls_segment_name(&filename)?;
+
     let session = state
         .streaming_sessions
         .get_session(&session_id)
@@ -559,23 +900,41 @@ pub async fn get_hls_segment(
             ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
         })?;
 
-    let disk_path = state
-        .scratch_manager
-        .session_dir(&session_id)
-        .join(&filename);
+    let session_dir = state.scratch_manager.session_dir(&session_id);
+    let stream_0_dir = session_dir.join("stream_0");
+    let worker_mode =
+        state.hls_processes.lock().await.contains_key(&session_id) || stream_0_dir.exists();
+    let seg_path = if worker_mode {
+        stream_0_dir.join(&filename)
+    } else {
+        session_dir.join(&filename)
+    };
 
-    let bytes = if disk_path.is_file() {
-        tokio::fs::read(&disk_path)
+    if worker_mode && !seg_path.is_file() {
+        for _ in 0..100 {
+            if seg_path.is_file() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    let bytes = if seg_path.is_file() {
+        tokio::fs::read(&seg_path)
             .await
             .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to read segment: {e}")))?
+    } else if worker_mode {
+        return Err(ApiErrorResponse::not_found(format!(
+            "HLS segment '{filename}' is not available"
+        )));
     } else {
-        // Generate compliant dummy MPEG-TS payload (10 packets x 188 bytes = 1880 bytes)
+        // Synthetic MPEG-TS fallback for in-memory test sessions without backing files
         let mut mock_ts = Vec::with_capacity(1880);
         for _ in 0..10 {
-            mock_ts.push(0x47); // Sync byte
-            mock_ts.push(0x1F); // Payload unit start + PID high (null packet 0x1FFF)
-            mock_ts.push(0xFF); // PID low
-            mock_ts.push(0x10); // Adaptation field control + continuity counter
+            mock_ts.push(0x47);
+            mock_ts.push(0x1F);
+            mock_ts.push(0xFF);
+            mock_ts.push(0x10);
             mock_ts.resize(mock_ts.len() + 184, 0x00);
         }
         mock_ts
@@ -599,12 +958,54 @@ pub async fn get_hls_segment(
         .into_response())
 }
 
+/// Streams a bounded byte slice from a physical OS file in 256 KB chunks.
+fn stream_os_file_range(file: tokio::fs::File, length: u64) -> Body {
+    const CHUNK_SIZE: usize = 256 * 1024;
+    let byte_stream = stream::try_unfold((file, length), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return Ok::<_, std::io::Error>(None);
+        }
+        let to_read = remaining.min(CHUNK_SIZE as u64) as usize;
+        let mut buf = vec![0u8; to_read];
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        buf.truncate(n);
+        Ok(Some((
+            Bytes::from(buf),
+            (file, remaining.saturating_sub(n as u64)),
+        )))
+    });
+    Body::from_stream(byte_stream)
+}
+
+fn infer_video_mime(file_path: &str) -> &'static str {
+    match FsPath::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .as_deref()
+    {
+        Some("mp4") | Some("m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
+        Some("avi") => "video/x-msvideo",
+        Some("ts") | Some("m2ts") => "video/mp2t",
+        _ => "video/mp4",
+    }
+}
+
 /// Serves byte-range progressive stream with HTTP 206 Partial Content (`FR-STM-001`).
 pub async fn direct_stream(
     State(state): State<AppState>,
     Path((media_id, version_id)): Path<(String, String)>,
+    Query(query): Query<StreamAuthQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+
     let (_version, file_id) = {
         let catalog = state
             .media_catalog
@@ -621,25 +1022,85 @@ pub async fn direct_stream(
         }
     };
 
-    // Determine payload source: physical file or deterministic in-memory buffer
-    let (data, total_size) = if let Ok(metadata) = tokio::fs::metadata(&file_id).await {
-        let size = metadata.len();
-        let bytes = tokio::fs::read(&file_id)
-            .await
-            .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to read file: {e}")))?;
-        (bytes, size)
-    } else {
-        // Fallback synthetic buffer for testing
-        let size = 1024 * 1024; // 1 MB
-        let mut buf = vec![0u8; size];
-        // Populate recognizable signature
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = (i % 256) as u8;
-        }
-        (buf, size as u64)
-    };
-
+    let mime = infer_video_mime(&file_id);
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+
+    if let Ok(metadata) = tokio::fs::metadata(&file_id).await {
+        let total_size = metadata.len();
+        let mut file = tokio::fs::File::open(&file_id)
+            .await
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to open file: {e}")))?;
+
+        if let Some(range_str) = range_header {
+            if let Some(spec) = range_str.strip_prefix("bytes=") {
+                let parts: Vec<&str> = spec.split('-').collect();
+                if parts.len() == 2 {
+                    let start: u64 = parts[0].parse().unwrap_or(0);
+                    let end: u64 = if parts[1].is_empty() {
+                        total_size.saturating_sub(1)
+                    } else {
+                        parts[1]
+                            .parse()
+                            .unwrap_or(total_size.saturating_sub(1))
+                            .min(total_size.saturating_sub(1))
+                    };
+
+                    if start <= end && start < total_size {
+                        let length = end - start + 1;
+                        file.seek(SeekFrom::Start(start)).await.map_err(|e| {
+                            ApiErrorResponse::internal_error(format!("Failed to seek file: {e}"))
+                        })?;
+                        let body = stream_os_file_range(file, length);
+
+                        return Ok((
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                (header::CONTENT_TYPE, mime),
+                                (header::ACCEPT_RANGES, "bytes"),
+                                (
+                                    header::CONTENT_RANGE,
+                                    &format!("bytes {start}-{end}/{total_size}")[..],
+                                ),
+                                (header::CONTENT_LENGTH, &length.to_string()[..]),
+                            ],
+                            body,
+                        )
+                            .into_response());
+                    } else {
+                        return Ok((
+                            StatusCode::RANGE_NOT_SATISFIABLE,
+                            [
+                                (header::ACCEPT_RANGES, "bytes"),
+                                (header::CONTENT_RANGE, &format!("bytes */{total_size}")[..]),
+                            ],
+                            Body::empty(),
+                        )
+                            .into_response());
+                    }
+                }
+            }
+        }
+
+        let body = stream_os_file_range(file, total_size);
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::ACCEPT_RANGES, "bytes"),
+                (header::CONTENT_LENGTH, &total_size.to_string()[..]),
+            ],
+            body,
+        )
+            .into_response());
+    }
+
+    // Fallback synthetic buffer when file_id does not exist on disk (e.g. unit tests)
+    let size = 1024 * 1024;
+    let total_size = size as u64;
+    let mut data = vec![0u8; size];
+    for (i, b) in data.iter_mut().enumerate() {
+        *b = (i % 256) as u8;
+    }
 
     if let Some(range_str) = range_header {
         if let Some(spec) = range_str.strip_prefix("bytes=") {
@@ -688,7 +1149,6 @@ pub async fn direct_stream(
         }
     }
 
-    // Full 200 OK stream when Range header omitted
     Ok((
         StatusCode::OK,
         [
@@ -702,12 +1162,19 @@ pub async fn direct_stream(
 }
 
 /// Delivers WebVTT subtitle tracks (`FR-STM-006`).
-pub async fn get_subtitles(Path((media_id, stream_index)): Path<(String, u32)>) -> Response {
+pub async fn get_subtitles(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
+    Path((media_id, stream_index)): Path<(String, u32)>,
+) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+
     let vtt = format!(
         "WEBVTT\n\n1\n00:00:01.000 --> 00:00:05.000\n[Universal Media Hub Subtitle Stream {stream_index} for {media_id}]\n"
     );
 
-    (
+    Ok((
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
@@ -715,5 +1182,5 @@ pub async fn get_subtitles(Path((media_id, stream_index)): Path<(String, u32)>) 
         ],
         vtt,
     )
-        .into_response()
+        .into_response())
 }

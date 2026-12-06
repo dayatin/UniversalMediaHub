@@ -14,6 +14,13 @@ import type {
 
 export const authApi = {
 	/**
+	 * Queries whether first-run setup bootstrap is still pending on the host.
+	 */
+	getBootstrapStatus(): Promise<{ bootstrap_pending: boolean }> {
+		return api.get<{ bootstrap_pending: boolean }>('/api/v1/auth/bootstrap/status');
+	},
+
+	/**
 	 * Redeems a single-use bootstrap token to create the primary SuperAdmin account and master profile.
 	 */
 	bootstrap(data: BootstrapRequest): Promise<AuthSession> {

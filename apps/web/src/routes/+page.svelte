@@ -9,6 +9,7 @@
 	import MediaDashboard from '$lib/components/media/MediaDashboard.svelte';
 	import VideoPlayer from '$lib/components/player/VideoPlayer.svelte';
 	import AdminConsole from '$lib/components/admin/AdminConsole.svelte';
+	import PlatformHub from '$lib/components/platform/PlatformHub.svelte';
 	import PairingModal from '$lib/components/pairing/PairingModal.svelte';
 	import LoginForm from '$lib/components/auth/LoginForm.svelte';
 	import BootstrapWizard from '$lib/components/auth/BootstrapWizard.svelte';
@@ -33,7 +34,7 @@
 	$effect(() => {
 		auth.init();
 
-		const validTabs = ['media', 'storage', 'files', 'admin'];
+		const validTabs = ['media', 'storage', 'files', 'platform', 'admin'];
 		const syncTabFromHash = () => {
 			if (typeof window !== 'undefined') {
 				const hash = window.location.hash.replace(/^#/, '');
@@ -126,9 +127,15 @@
 						<Button variant="primary" onclick={() => (isLoginOpen = true)}>
 							Sign In
 						</Button>
-						<Button variant="outline" onclick={() => (isBootstrapOpen = true)}>
-							Redeem Setup Token
-						</Button>
+						{#if auth.bootstrapPending}
+							<Button variant="outline" onclick={() => (isBootstrapOpen = true)}>
+								Redeem Setup Token
+							</Button>
+						{:else}
+							<Button variant="outline" onclick={() => (activeTab = 'platform')}>
+								Apps & Architecture
+							</Button>
+						{/if}
 					{/if}
 
 					<Button variant="ghost" onclick={testHostPing} loading={isPinging}>
@@ -157,11 +164,23 @@
 				}}
 			/>
 		{:else if activeTab === 'storage'}
-			<StorageStudio />
+			<StorageStudio
+				onOpenLogin={() => (isLoginOpen = true)}
+				onOpenBootstrap={() => (isBootstrapOpen = true)}
+			/>
 		{:else if activeTab === 'files'}
 			<FileExplorer />
+		{:else if activeTab === 'platform'}
+			<PlatformHub
+				onNavigate={(tab) => (activeTab = tab)}
+				onOpenLogin={() => (isLoginOpen = true)}
+				onOpenBootstrap={() => (isBootstrapOpen = true)}
+			/>
 		{:else if activeTab === 'admin'}
-			<AdminConsole />
+			<AdminConsole
+				onOpenLogin={() => (isLoginOpen = true)}
+				onOpenBootstrap={() => (isBootstrapOpen = true)}
+			/>
 		{/if}
 	</main>
 </Shell>
@@ -207,6 +226,10 @@
 			<BootstrapWizard
 				onSuccess={() => (isBootstrapOpen = false)}
 				onCancel={() => (isBootstrapOpen = false)}
+				onSwitchToLogin={() => {
+					isBootstrapOpen = false;
+					isLoginOpen = true;
+				}}
 			/>
 		</div>
 	</div>

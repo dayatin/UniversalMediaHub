@@ -174,6 +174,10 @@
 				<BootstrapWizard
 					onSuccess={() => (isBootstrapOpen = false)}
 					onCancel={() => (isBootstrapOpen = false)}
+					onSwitchToLogin={() => {
+						isBootstrapOpen = false;
+						isLoginOpen = true;
+					}}
 				/>
 			</div>
 		</div>

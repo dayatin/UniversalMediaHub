@@ -3,8 +3,10 @@
 #![forbid(unsafe_code)]
 
 use crate::config::{ApiServerConfig, NodeRole};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
+use tokio::sync::Mutex as AsyncMutex;
 use umh_ai::engine::AiManager;
 use umh_crypto::{
     audit::AuditChainBuilder, identity::DeviceIdentityKeypair, pairing::PairingSessionManager,
@@ -12,7 +14,9 @@ use umh_crypto::{
 use umh_identity::{AccountManager, BootstrapManager, EnrolledDeviceManager, SessionTokenManager};
 use umh_media::{MediaCatalog, ScannerProgress, WatchHistoryManager};
 use umh_storage::{db::SqliteDb, StorageStudioManager, UploadManager};
-use umh_streaming::{scratch::ScratchManager, session::StreamingSessionManager};
+use umh_streaming::{
+    scratch::ScratchManager, session::StreamingSessionManager, supervisor::TranscodeProcessGuard,
+};
 
 /// Thread-safe application state shared across Axum request handlers via Axum's `State` extractor.
 #[derive(Clone)]
@@ -59,6 +63,10 @@ pub struct AppState {
     pub storage_governance: Arc<umh_storage::governance::StorageGovernanceCoordinator>,
     /// Central system administration and diagnostics coordinator (`FR-ADM-001`, `FR-HOST-002`, `FR-HOST-003`).
     pub diagnostics: Arc<umh_core::diagnostics::DiagnosticsCoordinator>,
+    /// Active FFmpeg HLS remux/transcode workers keyed by streaming session ID.
+    pub hls_processes: Arc<AsyncMutex<HashMap<String, TranscodeProcessGuard>>>,
+    /// Upload session ownership tracking (`upload_id` -> `account_id`).
+    pub upload_owners: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl AppState {
@@ -104,12 +112,20 @@ impl AppState {
                 umh_storage::governance::StorageGovernanceCoordinator::default(),
             ),
             diagnostics,
+            hls_processes: Arc::new(AsyncMutex::new(HashMap::new())),
+            upload_owners: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
     /// Attaches an initialized AI manager to the application state.
     pub fn with_ai_manager(mut self, ai_manager: AiManager) -> Self {
         self.ai_manager = Some(Arc::new(ai_manager));
+        self
+    }
+
+    /// Configures the session token manager with a persistent 256-bit HMAC-BLAKE3 signing key.
+    pub fn with_session_signing_key(mut self, signing_key: [u8; 32]) -> Self {
+        self.session_token_manager = Arc::new(SessionTokenManager::with_key(signing_key));
         self
     }
 

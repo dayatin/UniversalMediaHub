@@ -158,6 +158,7 @@ fn sample_movie(id: &str, title: &str, versions: Vec<MediaVersion>) -> Movie {
 #[tokio::test]
 async fn test_playback_decision_evaluation() {
     let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "decision_user", AccountRole::StandardUser);
     let app = build_router(state);
 
     // 1. DirectPlay candidate: Chrome + H.264 / AAC
@@ -179,7 +180,7 @@ async fn test_playback_decision_evaluation() {
             "media_version": version_h264,
             "options": PlaybackRequestOptions::default(),
         })),
-        None,
+        Some(&user_token),
     )
     .await;
 
@@ -206,7 +207,7 @@ async fn test_playback_decision_evaluation() {
             "client_profile": chrome,
             "media_version": version_mkv,
         })),
-        None,
+        Some(&user_token),
     )
     .await;
 
@@ -231,7 +232,7 @@ async fn test_playback_decision_evaluation() {
             "client_profile": chrome,
             "media_version": version_truehd,
         })),
-        None,
+        Some(&user_token),
     )
     .await;
 
@@ -263,7 +264,7 @@ async fn test_playback_decision_evaluation() {
             "media_version": version_4k,
             "options": options,
         })),
-        None,
+        Some(&user_token),
     )
     .await;
 
@@ -474,10 +475,16 @@ async fn test_playback_heartbeat_and_watch_history_synchronization() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(hb["status"], "ok");
 
-    // Verify watch history was updated automatically
+    // Verify watch history was updated automatically under the authenticated profile/account ID
+    let session_profile_id = state
+        .streaming_sessions
+        .get_session(&session_id)
+        .unwrap()
+        .unwrap()
+        .profile_id;
     let progress = state
         .watch_history
-        .get_progress("default_profile", "mov_inception")
+        .get_progress(&session_profile_id, "mov_inception")
         .expect("watch progress updated");
     assert_eq!(progress.position_secs, 1500);
     assert_eq!(progress.state, PlaybackState::InProgress);
@@ -498,7 +505,7 @@ async fn test_playback_heartbeat_and_watch_history_synchronization() {
 
     let progress = state
         .watch_history
-        .get_progress("default_profile", "mov_inception")
+        .get_progress(&session_profile_id, "mov_inception")
         .expect("watch progress updated");
     assert_eq!(progress.state, PlaybackState::Completed);
     assert_eq!(progress.play_count, 1);
@@ -537,11 +544,22 @@ async fn test_hls_master_and_variant_playlists_and_ts_segments() {
     assert_eq!(status, StatusCode::OK);
     let session_id = body["session_id"].as_str().unwrap().to_string();
 
-    // 1. Fetch HLS Master Playlist
-    let (status, headers, bytes) = send_raw_request(
+    // 0. Unauthenticated HLS request -> 401 Unauthorized
+    let (status, _, _) = send_raw_request(
         &app,
         "GET",
         &format!("/api/v1/streaming/hls/{session_id}/master.m3u8"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 1. Fetch HLS Master Playlist using ?token= query authentication
+    let (status, headers, bytes) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/hls/{session_id}/master.m3u8?token={user_token}"),
         vec![],
         None,
     )
@@ -561,7 +579,7 @@ async fn test_hls_master_and_variant_playlists_and_ts_segments() {
     let (status, headers, bytes) = send_raw_request(
         &app,
         "GET",
-        &format!("/api/v1/streaming/hls/{session_id}/stream_0/index.m3u8"),
+        &format!("/api/v1/streaming/hls/{session_id}/stream_0/index.m3u8?token={user_token}"),
         vec![],
         None,
     )
@@ -581,7 +599,7 @@ async fn test_hls_master_and_variant_playlists_and_ts_segments() {
     let (status, headers, bytes) = send_raw_request(
         &app,
         "GET",
-        &format!("/api/v1/streaming/hls/{session_id}/stream_0/segment_0.ts"),
+        &format!("/api/v1/streaming/hls/{session_id}/stream_0/segment_0.ts?token={user_token}"),
         vec![],
         None,
     )
@@ -591,11 +609,23 @@ async fn test_hls_master_and_variant_playlists_and_ts_segments() {
     assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "video/mp2t");
     assert!(!bytes.is_empty());
     assert_eq!(bytes[0], 0x47); // Standard MPEG-TS sync byte
+
+    // 4. Reject invalid/traversal segment filename -> 400 Bad Request
+    let (status, _, _) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/hls/{session_id}/stream_0/evil.txt?token={user_token}"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
 async fn test_direct_stream_byte_range_serving_http_206() {
     let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "direct_user", AccountRole::StandardUser);
 
     let v1 = sample_version(
         "v1",
@@ -609,12 +639,23 @@ async fn test_direct_stream_byte_range_serving_http_206() {
 
     let app = build_router(state);
 
+    // 0. Unauthenticated direct stream -> 401 Unauthorized
+    let (status, _, _) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/direct/mov_interstellar/v1",
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     // 1. Full stream request without Range header -> 200 OK
     let (status, headers, bytes) = send_raw_request(
         &app,
         "GET",
         "/api/v1/streaming/direct/mov_interstellar/v1",
-        vec![],
+        vec![("Authorization", format!("Bearer {user_token}"))],
         None,
     )
     .await;
@@ -628,7 +669,10 @@ async fn test_direct_stream_byte_range_serving_http_206() {
         &app,
         "GET",
         "/api/v1/streaming/direct/mov_interstellar/v1",
-        vec![("Range", "bytes=0-1023".to_string())],
+        vec![
+            ("Range", "bytes=0-1023".to_string()),
+            ("Authorization", format!("Bearer {user_token}")),
+        ],
         None,
     )
     .await;
@@ -646,7 +690,10 @@ async fn test_direct_stream_byte_range_serving_http_206() {
         &app,
         "GET",
         "/api/v1/streaming/direct/mov_interstellar/v1",
-        vec![("Range", "bytes=5000-9999".to_string())],
+        vec![
+            ("Range", "bytes=5000-9999".to_string()),
+            ("Authorization", format!("Bearer {user_token}")),
+        ],
         None,
     )
     .await;
@@ -664,7 +711,10 @@ async fn test_direct_stream_byte_range_serving_http_206() {
         &app,
         "GET",
         "/api/v1/streaming/direct/mov_interstellar/v1",
-        vec![("Range", "bytes=99999999-99999999".to_string())],
+        vec![
+            ("Range", "bytes=99999999-99999999".to_string()),
+            ("Authorization", format!("Bearer {user_token}")),
+        ],
         None,
     )
     .await;
@@ -701,7 +751,7 @@ async fn test_idle_session_pruning_and_subtitles() {
         &app,
         "GET",
         "/api/v1/streaming/subtitles/mov_test/0",
-        vec![],
+        vec![("Authorization", format!("Bearer {admin_token}"))],
         None,
     )
     .await;

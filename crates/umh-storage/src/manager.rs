@@ -196,6 +196,80 @@ impl StorageStudioManager {
         self
     }
 
+    /// Loads persisted storage roots from SQLite into the active runtime registry.
+    pub async fn load_persisted_roots(&self, host_device_id: &str) -> Result<usize, UMHError> {
+        let Some(ref db) = self.db else {
+            return Ok(0);
+        };
+        let repo = StorageRootRepository::new(db.clone());
+        let records = repo.list_all().await?;
+        let mut loaded = 0usize;
+
+        for rec in records {
+            let Ok(root_id) = StorageRootId::new(&rec.root_id) else {
+                continue;
+            };
+            let storage_class = match rec.storage_class.as_str() {
+                "FastNvme" => StorageClass::FastNvme,
+                "RemovableUsb" => StorageClass::RemovableUsb,
+                "NetworkShare" => StorageClass::NetworkShare,
+                "OpticalMedia" => StorageClass::OpticalMedia,
+                "EphemeralScratch" => StorageClass::EphemeralScratch,
+                _ => StorageClass::LocalDisk,
+            };
+            let access_mode = match rec.access_mode.as_str() {
+                "ReadOnly" => StorageAccessMode::ReadOnly,
+                _ => StorageAccessMode::ReadWrite,
+            };
+            let total_bytes = rec.total_bytes.unwrap_or(1_000_000_000_000).max(0) as u64;
+            let used_bytes = rec.used_bytes.unwrap_or(0).max(0) as u64;
+            let created_at = rec
+                .created_at
+                .parse::<u64>()
+                .unwrap_or_else(|_| Self::now_secs());
+            let updated_at = rec.updated_at.parse::<u64>().unwrap_or(created_at);
+            let status = if Path::new(&rec.path).exists() {
+                StorageRootStatus::Active
+            } else {
+                StorageRootStatus::Offline
+            };
+
+            let descriptor = StorageRootDescriptor {
+                id: root_id,
+                name: rec.name,
+                canonical_host_path: rec.path,
+                storage_class,
+                access_mode,
+                status,
+                quota_bytes: None,
+                used_bytes,
+                available_bytes: total_bytes.saturating_sub(used_bytes),
+                created_at_epoch_secs: created_at,
+                last_health_check_epoch_secs: Self::now_secs(),
+            };
+
+            let internal = EnrolledRootInternal {
+                descriptor,
+                host_device_id: host_device_id.to_string(),
+                versioning_enabled: false,
+                updated_at,
+            };
+
+            if let Ok(mut lock) = self.roots.write() {
+                lock.insert(rec.root_id, internal);
+                loaded += 1;
+            }
+        }
+
+        if loaded > 0 {
+            info!(
+                count = loaded,
+                "Restored persisted storage roots from SQLite"
+            );
+        }
+        Ok(loaded)
+    }
+
     fn now_secs() -> u64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

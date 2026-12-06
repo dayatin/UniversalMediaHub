@@ -26,6 +26,13 @@ pub struct BootstrapRequest {
     pub password: String,
 }
 
+/// First-run setup bootstrap status response payload (`FR-IAM-001`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapStatusResponse {
+    /// True if initial setup bootstrap has not yet been completed.
+    pub bootstrap_pending: bool,
+}
+
 /// First-run setup bootstrap response payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapResponse {
@@ -138,6 +145,11 @@ pub async fn bootstrap(
         .redeem(&payload.token, &payload.username, &account.password_hash)
         .map_err(ApiErrorResponse::from)?;
 
+    // Remove on-disk setup token file so spent tokens cannot mislead subsequent users
+    if std::path::Path::new("data/setup_token.txt").exists() {
+        let _ = std::fs::remove_file("data/setup_token.txt");
+    }
+
     let response = BootstrapResponse {
         account: account.to_public_view(),
         message: "SuperAdmin account created successfully. Bootstrap endpoint is now disabled."
@@ -145,6 +157,14 @@ pub async fn bootstrap(
     };
 
     Ok((StatusCode::CREATED, Json(response)).into_response())
+}
+
+/// Handler checking whether initial setup bootstrap is still pending: `GET /api/v1/auth/bootstrap/status`.
+pub async fn bootstrap_status(State(state): State<AppState>) -> impl IntoResponse {
+    let response = BootstrapStatusResponse {
+        bootstrap_pending: state.bootstrap_manager.is_pending(),
+    };
+    (StatusCode::OK, Json(response))
 }
 
 /// Handler for user login: `POST /api/v1/auth/login` (`FR-IAM-001`, `FR-IAM-009`).
@@ -358,6 +378,7 @@ pub async fn change_password(
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/auth/bootstrap", post(bootstrap))
+        .route("/auth/bootstrap/status", get(bootstrap_status))
         .route("/auth/login", post(login))
         .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))

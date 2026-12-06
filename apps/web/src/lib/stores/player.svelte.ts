@@ -57,9 +57,14 @@ export class PlayerStore {
 		if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 			const v = document.createElement('video');
 			supportsH264 = !!v.canPlayType('video/mp4; codecs="avc1.640028"');
+			// Chromium/Edge MSE via hls.js cannot reliably play 10-bit/8-bit HEVC inside MPEG-TS
+			// segments; restrict advertised HEVC direct-stream support to native Apple HLS players.
+			const isNativeAppleHls =
+				!!v.canPlayType('application/vnd.apple.mpegurl') && !('MediaSource' in window);
 			supportsHevc =
-				!!v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-				!!v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"');
+				isNativeAppleHls &&
+				(!!v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+					!!v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'));
 			supportsAv1 = !!v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
 			supportsVp9 = !!v.canPlayType('video/webm; codecs="vp09.00.10.08"');
 		}
