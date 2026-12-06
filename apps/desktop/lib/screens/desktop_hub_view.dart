@@ -30,39 +30,55 @@ class DesktopHubView extends ConsumerWidget {
           ),
           const SizedBox(height: 20),
 
-          // Live Summary Cards
-          Row(
-            children: [
-              Expanded(
-                child: _MetricCard(
+          // Live Summary Cards (adaptive Row on wide windows, stacked vertically when docked narrow)
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final cards = [
+                _MetricCard(
                   title: 'Indexed Titles',
                   value: '${mediaState.movies.length} Movies • ${mediaState.series.length} Series',
                   icon: Icons.movie_filter,
                   accent: DesktopTheme.accent,
-                  onTap: () => onNavigate?.(0),
+                  onTap: () => onNavigate?.call(0),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _MetricCard(
+                _MetricCard(
                   title: 'Enrolled Volumes',
                   value: '${storageState.roots.length} Root(s)',
                   icon: Icons.dns,
                   accent: DesktopTheme.success,
-                  onTap: () => onNavigate?.(2),
+                  onTap: () => onNavigate?.call(2),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _MetricCard(
+                _MetricCard(
                   title: 'Session Identity',
                   value: authState.account?.username ?? 'Guest',
                   icon: Icons.verified_user,
                   accent: DesktopTheme.accentPurple,
-                  onTap: () => onNavigate?.(4),
+                  onTap: () => onNavigate?.call(4),
                 ),
-              ),
-            ],
+              ];
+
+              if (constraints.maxWidth < 700) {
+                return Column(
+                  children: [
+                    cards[0],
+                    const SizedBox(height: 12),
+                    cards[1],
+                    const SizedBox(height: 12),
+                    cards[2],
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: cards[0]),
+                  const SizedBox(width: 12),
+                  Expanded(child: cards[1]),
+                  const SizedBox(width: 12),
+                  Expanded(child: cards[2]),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 24),
 
@@ -80,25 +96,25 @@ class DesktopHubView extends ConsumerWidget {
                 label: 'Streaming & Catalog',
                 subtitle: 'Open media spotlight & playback',
                 icon: Icons.play_circle_outline,
-                onTap: () => onNavigate?.(0),
+                onTap: () => onNavigate?.call(0),
               ),
               _ActionChipCard(
                 label: 'Virtual File Browser',
                 subtitle: 'Browse folders, upload & download',
                 icon: Icons.folder_open,
-                onTap: () => onNavigate?.(1),
+                onTap: () => onNavigate?.call(1),
               ),
               _ActionChipCard(
                 label: 'Volumes & Onboarding',
                 subtitle: 'Inspect disks, USB & NAS mounts',
                 icon: Icons.storage,
-                onTap: () => onNavigate?.(2),
+                onTap: () => onNavigate?.call(2),
               ),
               _ActionChipCard(
                 label: 'Network & Preferences',
                 subtitle: 'Probe LAN / VPN / Relay tiers',
                 icon: Icons.tune,
-                onTap: () => onNavigate?.(4),
+                onTap: () => onNavigate?.call(4),
               ),
             ],
           ),

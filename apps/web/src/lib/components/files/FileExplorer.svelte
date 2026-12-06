@@ -83,10 +83,16 @@
 	function handleFileInput(e: Event) {
 		const target = e.target as HTMLInputElement;
 		if (target.files && target.files.length > 0) {
-			for (const file of Array.from(target.files)) {
-				files.uploadFile(file).catch(() => {});
-			}
+			void files.uploadFiles(target.files);
 			target.value = '';
+		}
+	}
+
+	async function handleBatchDelete() {
+		const count = files.selectedPaths.length;
+		if (count === 0) return;
+		if (confirm(`Delete ${count} selected item${count > 1 ? 's' : ''}?`)) {
+			await files.deleteSelected();
 		}
 	}
 
@@ -124,30 +130,30 @@
 	<!-- Section Header -->
 	<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 		<div class="flex items-center gap-2.5">
-			<div class="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+			<div class="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-status-warning">
 				<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
 				</svg>
 			</div>
 			<div>
-				<h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+				<h2 class="text-xl sm:text-2xl font-bold tracking-tight text-ink flex flex-wrap items-center gap-2">
 					Universal Remote Files
 					<Badge variant="warning">Virtual Filesystem</Badge>
 				</h2>
-				<p class="text-xs text-gray-400">
+				<p class="text-xs text-ink-muted">
 					Virtual directory tree explorer, chunked resumable upload staging in .umh-staging, and line-rate downloads
 				</p>
 			</div>
 		</div>
 
 		<!-- Root Selector Dropdown -->
-		<div class="flex items-center gap-2 w-full sm:w-auto">
-			<label for="root-select" class="text-xs text-gray-400 whitespace-nowrap">Storage Root:</label>
+		<div class="flex items-center gap-2 w-full sm:w-auto min-w-0">
+			<label for="root-select" class="text-xs text-ink-muted whitespace-nowrap shrink-0">Storage Root:</label>
 			<select
 				id="root-select"
 				value={files.currentRootId || ''}
 				onchange={handleRootChange}
-				class="px-3 py-1.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 max-w-xs truncate"
+				class="px-3 py-1.5 rounded-xl bg-surface-elevated border border-edge text-xs text-ink focus:outline-none focus:border-accent w-full sm:w-auto sm:max-w-xs truncate min-w-0"
 			>
 				{#if storage.roots.length === 0}
 					<option value="">No roots available (Enroll in Storage Studio)</option>
@@ -166,7 +172,7 @@
 	<UploadDropzone />
 
 	<!-- Breadcrumb Navigation Bar & Actions Toolbar -->
-	<Card class="flex flex-col gap-3 p-3 bg-gray-900/60">
+	<Card class="flex flex-col gap-3 p-3 bg-surface/80">
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<!-- Breadcrumb trail -->
 			<nav class="flex items-center gap-1.5 text-xs overflow-x-auto py-1 max-w-full" aria-label="Breadcrumb">
@@ -184,14 +190,14 @@
 
 				{#each files.breadcrumbs as b, idx}
 					{#if idx > 0}
-						<span class="text-gray-600">/</span>
+						<span class="text-ink-muted">/</span>
 					{/if}
 					<button
 						type="button"
 						onclick={() => files.currentRootId && files.navigateTo(files.currentRootId, b.path)}
 						class="px-2 py-1 rounded-lg text-xs font-medium transition-colors {idx === files.breadcrumbs.length - 1
-							? 'text-white bg-gray-800/80 font-bold'
-							: 'text-gray-400 hover:text-white hover:bg-gray-800/40'}"
+							? 'text-ink bg-surface-elevated font-bold'
+							: 'text-ink-muted hover:text-ink hover:bg-surface-elevated'}"
 					>
 						{b.name}
 					</button>
@@ -223,12 +229,12 @@
 				</Button>
 
 				<!-- View Mode Toggle -->
-				<div class="flex items-center rounded-lg bg-gray-800/80 border border-gray-700/80 p-0.5">
+				<div class="flex items-center rounded-lg bg-surface-elevated border border-edge p-0.5">
 					<button
 						type="button"
 						onclick={() => (files.viewMode = 'table')}
 						aria-label="Table View"
-						class="p-1 rounded text-xs transition-colors {files.viewMode === 'table' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}"
+						class="p-1 rounded text-xs transition-colors {files.viewMode === 'table' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
 					>
 						<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16" />
@@ -238,7 +244,7 @@
 						type="button"
 						onclick={() => (files.viewMode = 'grid')}
 						aria-label="Grid View"
-						class="p-1 rounded text-xs transition-colors {files.viewMode === 'grid' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}"
+						class="p-1 rounded text-xs transition-colors {files.viewMode === 'grid' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
 					>
 						<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
@@ -250,34 +256,67 @@
 
 		<!-- Search filter -->
 		<div class="relative w-full pt-1">
-			<svg class="w-3.5 h-3.5 text-gray-500 absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<svg class="w-3.5 h-3.5 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 			</svg>
 			<input
 				type="text"
 				bind:value={files.searchFilter}
 				placeholder="Filter items in current folder..."
-				class="w-full pl-9 pr-4 py-1.5 rounded-lg bg-gray-800/40 border border-gray-700/60 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-blue-500"
+				class="w-full pl-9 pr-4 py-1.5 rounded-lg bg-surface-elevated border border-edge text-xs text-ink placeholder-ink-muted focus:outline-none focus:border-accent"
 			/>
 		</div>
 	</Card>
 
+	<!-- Batch Selection Action Bar -->
+	{#if files.selectedPaths.length > 0}
+		<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-accent/40 bg-accent/10 text-xs">
+			<div class="flex items-center gap-2 font-semibold text-ink">
+				<span class="px-2 py-0.5 rounded bg-accent text-accent-ink font-bold">{files.selectedPaths.length}</span>
+				<span>selected in folder</span>
+			</div>
+			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					variant="secondary"
+					size="sm"
+					loading={files.isBatchOperating}
+					onclick={() => { void files.downloadSelected(); }}
+				>
+					Download Selected
+				</Button>
+				{#if auth.isAuthenticated}
+					<Button
+						variant="danger"
+						size="sm"
+						loading={files.isBatchOperating}
+						onclick={handleBatchDelete}
+					>
+						Delete Selected
+					</Button>
+				{/if}
+				<Button variant="ghost" size="sm" onclick={() => files.clearSelection()}>
+					Clear
+				</Button>
+			</div>
+		</div>
+	{/if}
+
 	<!-- Main Directory Content Presentation -->
 	{#if files.isLoading && files.entries.length === 0}
-		<div class="py-20 flex flex-col items-center justify-center gap-3 text-gray-400">
-			<div class="w-8 h-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin"></div>
+		<div class="py-20 flex flex-col items-center justify-center gap-3 text-ink-muted">
+			<div class="w-8 h-8 rounded-full border-2 border-status-warning border-t-transparent animate-spin"></div>
 			<span class="text-xs">Reading virtual directory tree...</span>
 		</div>
 	{:else if storage.roots.length === 0}
 		<Card class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-			<div class="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
+			<div class="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-status-warning">
 				<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
 				</svg>
 			</div>
 			<div class="flex flex-col gap-1 max-w-sm">
-				<h3 class="text-lg font-bold text-white">No Storage Volumes Mounted</h3>
-				<p class="text-xs text-gray-400 leading-relaxed">
+				<h3 class="text-lg font-bold text-ink">No Storage Volumes Mounted</h3>
+				<p class="text-xs text-ink-muted leading-relaxed">
 					No host storage roots have been enrolled yet. Enroll a storage volume in Storage Studio to start uploading, browsing, and managing files.
 				</p>
 			</div>
@@ -287,14 +326,14 @@
 		</Card>
 	{:else if files.filteredEntries.length === 0}
 		<Card class="flex flex-col items-center justify-center gap-4 py-20 text-center">
-			<div class="w-16 h-16 rounded-2xl bg-gray-800 border border-gray-700 flex items-center justify-center text-gray-500">
+			<div class="w-16 h-16 rounded-2xl bg-surface-elevated border border-edge flex items-center justify-center text-ink-muted">
 				<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
 				</svg>
 			</div>
 			<div class="flex flex-col gap-1 max-w-sm">
-				<h3 class="text-lg font-bold text-white">This Folder is Empty</h3>
-				<p class="text-xs text-gray-400 leading-relaxed">
+				<h3 class="text-lg font-bold text-ink">This Folder is Empty</h3>
+				<p class="text-xs text-ink-muted leading-relaxed">
 					{#if files.searchFilter}
 						No items matched "{files.searchFilter}". Try clearing your search query.
 					{:else}
@@ -311,35 +350,53 @@
 		</Card>
 	{:else if files.viewMode === 'table'}
 		<!-- Table View -->
-		<Card class="p-0 overflow-hidden border-gray-800">
+		<Card class="p-0 overflow-hidden border-edge">
 			<div class="overflow-x-auto">
-				<table class="w-full text-left text-xs text-gray-300">
-					<thead class="bg-gray-950/80 border-b border-gray-800 text-[11px] uppercase tracking-wider text-gray-400">
+				<table class="w-full text-left text-xs text-ink-secondary">
+					<thead class="bg-surface-inset border-b border-edge text-[11px] uppercase tracking-wider text-ink-muted">
 						<tr>
-							<th class="py-3 px-4 font-semibold cursor-pointer select-none hover:text-white" onclick={() => files.setSort('name')}>
+							<th class="py-3 pl-3 sm:pl-4 pr-1 w-8">
+								<input
+									type="checkbox"
+									checked={files.isAllSelected}
+									onchange={() => files.toggleSelectAll()}
+									aria-label="Select all entries"
+									class="rounded border-edge accent-blue-500 cursor-pointer"
+								/>
+							</th>
+							<th class="py-3 px-3 sm:px-4 font-semibold cursor-pointer select-none hover:text-ink" onclick={() => files.setSort('name')}>
 								Name {files.sortBy === 'name' ? (files.sortAscending ? '↑' : '↓') : ''}
 							</th>
-							<th class="py-3 px-4 font-semibold cursor-pointer select-none hover:text-white" onclick={() => files.setSort('size')}>
+							<th class="py-3 px-3 sm:px-4 font-semibold cursor-pointer select-none hover:text-ink whitespace-nowrap" onclick={() => files.setSort('size')}>
 								Size {files.sortBy === 'size' ? (files.sortAscending ? '↑' : '↓') : ''}
 							</th>
-							<th class="py-3 px-4 font-semibold cursor-pointer select-none hover:text-white" onclick={() => files.setSort('modified')}>
+							<th class="hidden md:table-cell py-3 px-4 font-semibold cursor-pointer select-none hover:text-ink" onclick={() => files.setSort('modified')}>
 								Modified {files.sortBy === 'modified' ? (files.sortAscending ? '↑' : '↓') : ''}
 							</th>
-							<th class="py-3 px-4 font-semibold">Type</th>
-							<th class="py-3 px-4 text-right font-semibold">Actions</th>
+							<th class="hidden sm:table-cell py-3 px-4 font-semibold">Type</th>
+							<th class="py-3 px-3 sm:px-4 text-right font-semibold">Actions</th>
 						</tr>
 					</thead>
-					<tbody class="divide-y divide-gray-800/60">
+					<tbody class="divide-y divide-edge">
 						{#each files.filteredEntries as item (item.path)}
-							<tr class="hover:bg-gray-800/40 transition-colors group">
+							<tr class="hover:bg-surface-elevated transition-colors group {files.selectedSet.has(item.path) ? 'bg-accent/5' : ''}">
+								<td class="py-3 pl-3 sm:pl-4 pr-1 w-8">
+									<input
+										type="checkbox"
+										checked={files.selectedSet.has(item.path)}
+										onchange={() => files.toggleSelection(item.path)}
+										aria-label="Select {item.name}"
+										class="rounded border-edge accent-blue-500 cursor-pointer"
+									/>
+								</td>
 								<!-- Name -->
-								<td class="py-3 px-4">
+								<td class="py-3 px-3 sm:px-4 max-w-[180px] sm:max-w-md">
 									<button
 										type="button"
 										onclick={() => handleItemClick(item)}
-										class="flex items-center gap-2.5 text-left font-medium text-white hover:text-blue-400 transition-colors max-w-md truncate"
+										class="flex items-center gap-2 text-left font-medium text-ink hover:text-accent transition-colors w-full truncate"
 									>
-										<svg class="w-4 h-4 flex-shrink-0 {item.file_type === 'directory' ? 'text-amber-400' : 'text-blue-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+										<svg class="w-4 h-4 flex-shrink-0 {item.file_type === 'directory' ? 'text-status-warning' : 'text-accent'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 											<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={getFileIcon(item)} />
 										</svg>
 										<span class="truncate">{item.name}</span>
@@ -347,31 +404,31 @@
 								</td>
 
 								<!-- Size -->
-								<td class="py-3 px-4 text-gray-400 font-mono">
+								<td class="py-3 px-3 sm:px-4 text-ink-muted font-mono whitespace-nowrap">
 									{item.file_type === 'directory' ? '—' : formatBytes(item.size_bytes)}
 								</td>
 
 								<!-- Modified -->
-								<td class="py-3 px-4 text-gray-400 whitespace-nowrap">
+								<td class="hidden md:table-cell py-3 px-4 text-ink-muted whitespace-nowrap">
 									{item.modified_epoch_secs > 0 ? new Date(item.modified_epoch_secs * 1000).toLocaleDateString() : '—'}
 								</td>
 
 								<!-- Type -->
-								<td class="py-3 px-4">
+								<td class="hidden sm:table-cell py-3 px-4">
 									<Badge variant={item.file_type === 'directory' ? 'warning' : 'neutral'} size="sm">
 										{item.file_type === 'directory' ? 'Folder' : item.mime_type?.split('/')[1] || 'File'}
 									</Badge>
 								</td>
 
 								<!-- Actions -->
-								<td class="py-3 px-4 text-right whitespace-nowrap">
+								<td class="py-3 px-3 sm:px-4 text-right whitespace-nowrap">
 									<div class="flex items-center justify-end gap-1">
 										{#if item.file_type === 'file'}
 											<!-- Download Action -->
 											<a
 												href={files.currentRootId ? filesApi.getDownloadUrl(files.currentRootId, item.path) : '#'}
 												download={item.name}
-												class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+												class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 												title="Download File"
 											>
 												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -383,10 +440,10 @@
 											<button
 												type="button"
 												onclick={() => openVersions(item)}
-												class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+												class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 												title="Historical Revisions (.umh-versions)"
 											>
-												<svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+												<svg class="w-4 h-4 text-status-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 													<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
 												</svg>
 											</button>
@@ -396,7 +453,7 @@
 										<button
 											type="button"
 											onclick={() => openMetadata(item)}
-											class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+											class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 											title="Inspect Metadata & BLAKE3 Hash"
 										>
 											<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -409,7 +466,7 @@
 											<button
 												type="button"
 												onclick={() => openRename(item)}
-												class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+												class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 												title="Rename"
 											>
 												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -421,7 +478,7 @@
 											<button
 												type="button"
 												onclick={() => handleDelete(item)}
-												class="p-1.5 rounded-lg text-gray-400 hover:text-red-400 hover:bg-gray-800 transition-colors"
+												class="p-1.5 rounded-lg text-ink-muted hover:text-status-danger hover:bg-surface-elevated transition-colors"
 												title="Delete"
 											>
 												<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -443,35 +500,35 @@
 			{#each files.filteredEntries as item (item.path)}
 				<Card
 					hover={true}
-					class="p-4 flex flex-col justify-between gap-3 text-center group cursor-pointer border-gray-800/80 bg-gray-900/60"
+					class="p-4 flex flex-col justify-between gap-3 text-center group cursor-pointer border-edge bg-surface"
 				>
 					<button
 						type="button"
 						onclick={() => handleItemClick(item)}
 						class="flex flex-col items-center gap-2 w-full text-left"
 					>
-						<div class="w-12 h-12 rounded-xl {item.file_type === 'directory' ? 'bg-amber-500/10 text-amber-400' : 'bg-blue-500/10 text-blue-400'} flex items-center justify-center transition-transform group-hover:scale-105">
+						<div class="w-12 h-12 rounded-xl {item.file_type === 'directory' ? 'bg-amber-500/10 text-status-warning' : 'bg-accent/10 text-accent'} flex items-center justify-center transition-transform group-hover:scale-105">
 							<svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={getFileIcon(item)} />
 							</svg>
 						</div>
 
-						<span class="text-xs font-semibold text-white tracking-tight truncate w-full group-hover:text-blue-400 transition-colors" title={item.name}>
+						<span class="text-xs font-semibold text-ink tracking-tight truncate w-full group-hover:text-accent transition-colors" title={item.name}>
 							{item.name}
 						</span>
 
-						<span class="text-[11px] text-gray-400">
+						<span class="text-[11px] text-ink-muted">
 							{item.file_type === 'directory' ? 'Folder' : formatBytes(item.size_bytes)}
 						</span>
 					</button>
 
 					<!-- Quick actions bottom bar -->
-					<div class="flex items-center justify-center gap-1 pt-2 border-t border-gray-800 opacity-80 group-hover:opacity-100 transition-opacity">
+					<div class="flex items-center justify-center gap-1 pt-2 border-t border-edge opacity-80 group-hover:opacity-100 transition-opacity">
 						{#if item.file_type === 'file'}
 							<a
 								href={files.currentRootId ? filesApi.getDownloadUrl(files.currentRootId, item.path) : '#'}
 								download={item.name}
-								class="p-1 text-gray-400 hover:text-white"
+								class="p-1 text-ink-muted hover:text-ink"
 								title="Download"
 							>
 								<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -482,7 +539,7 @@
 						<button
 							type="button"
 							onclick={() => openMetadata(item)}
-							class="p-1 text-gray-400 hover:text-white"
+							class="p-1 text-ink-muted hover:text-ink"
 							title="Metadata"
 						>
 							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -493,7 +550,7 @@
 							<button
 								type="button"
 								onclick={() => handleDelete(item)}
-								class="p-1 text-gray-400 hover:text-red-400"
+								class="p-1 text-ink-muted hover:text-status-danger"
 								title="Delete"
 							>
 								<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -508,7 +565,7 @@
 	{/if}
 
 	<!-- Directory Summary Footer -->
-	<div class="flex items-center justify-between text-xs text-gray-500 px-1">
+	<div class="flex items-center justify-between text-xs text-ink-muted px-1">
 		<span>{files.directoryCount} folders, {files.fileCount} files</span>
 		<span>Total: {formatBytes(files.totalDirectorySizeBytes)}</span>
 	</div>

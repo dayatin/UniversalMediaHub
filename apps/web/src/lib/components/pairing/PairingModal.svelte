@@ -38,28 +38,28 @@
 		aria-labelledby="pairing-modal-title"
 	>
 		<div
-			class="relative w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 overflow-hidden flex flex-col max-h-[90vh]"
+			class="relative w-full max-w-xl bg-surface border border-edge rounded-2xl shadow-2xl p-4 sm:p-6 overflow-hidden flex flex-col max-h-[90dvh]"
 		>
 			<!-- Header -->
-			<div class="flex items-center justify-between pb-4 border-b border-slate-800">
+			<div class="flex items-center justify-between pb-4 border-b border-edge">
 				<div class="flex items-center space-x-3">
-					<div class="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+					<div class="w-10 h-10 rounded-xl bg-accent/10 border border-accent/25 flex items-center justify-center text-accent">
 						<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
 						</svg>
 					</div>
 					<div>
-						<h2 id="pairing-modal-title" class="text-lg font-bold text-slate-100">
+						<h2 id="pairing-modal-title" class="text-lg font-bold text-ink">
 							Zero-Trust Device Pairing
 						</h2>
-						<p class="text-xs text-slate-400">
+						<p class="text-xs text-ink-muted">
 							Cryptographic ECDH pairing, QR protocol & enrolled devices (FR-IAM-005, ADR-011)
 						</p>
 					</div>
 				</div>
 				<button
 					type="button"
-					class="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800 transition-colors"
+					class="text-ink-muted hover:text-ink p-1.5 rounded-lg hover:bg-surface-elevated transition-colors"
 					onclick={() => pairingStore.closeModal()}
 					aria-label="Close modal"
 				>
@@ -70,24 +70,24 @@
 			</div>
 
 			<!-- Navigation Tabs -->
-			<div class="flex items-center space-x-2 pt-4 pb-2 border-b border-slate-800/80">
+			<div class="flex items-center space-x-2 pt-4 pb-2 border-b border-edge">
 				<button
 					type="button"
-					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'qr' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'}"
+					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'qr' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
 					onclick={() => { pairingStore.activeTab = 'qr'; }}
 				>
 					Pair New Device
 				</button>
 				<button
 					type="button"
-					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'code' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'}"
+					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'code' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
 					onclick={() => { pairingStore.activeTab = 'code'; }}
 				>
 					Enter Short-Code
 				</button>
 				<button
 					type="button"
-					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'devices' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'}"
+					class="px-3 py-1.5 rounded-lg text-xs font-semibold transition-all {pairingStore.activeTab === 'devices' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
 					onclick={() => { pairingStore.activeTab = 'devices'; void pairingStore.listDevices(); }}
 				>
 					Enrolled Devices ({pairingStore.enrolledDevices.length})
@@ -144,9 +144,9 @@
 
 						<!-- 8-Character Short Code -->
 						<div class="space-y-1">
-							<div class="text-xs text-slate-400">Or enter 8-character pairing code:</div>
+							<div class="text-xs text-ink-muted">Or enter 8-character pairing code:</div>
 							<div class="flex items-center justify-center space-x-2">
-								<span class="text-3xl font-extrabold tracking-widest font-mono text-white bg-slate-950 px-4 py-2 rounded-xl border border-slate-800">
+								<span class="text-3xl font-extrabold tracking-widest font-mono text-ink bg-surface-inset px-4 py-2 rounded-xl border border-edge">
 									{ch.short_code}
 								</span>
 								<Button variant="secondary" size="sm" onclick={() => copyToClipboard(ch.short_code)}>
@@ -157,23 +157,23 @@
 
 						<!-- Visual Fingerprint -->
 						<div class="flex items-center space-x-2 text-xs">
-							<span class="text-slate-500">Device Fingerprint:</span>
-							<span class="px-2 py-0.5 rounded font-mono font-bold bg-slate-950 text-blue-400 border border-slate-800">
+							<span class="text-ink-muted">Device Fingerprint:</span>
+							<span class="px-2 py-0.5 rounded font-mono font-bold bg-surface-inset text-accent border border-edge">
 								{ch.device_fingerprint}
 							</span>
 						</div>
 
 						<!-- Countdown Timer & Status -->
 						<div class="w-full max-w-xs space-y-2 pt-2">
-							<div class="flex justify-between text-xs text-slate-400 font-medium">
+							<div class="flex justify-between text-xs text-ink-muted font-medium">
 								<span>Expires in:</span>
-								<span class="font-mono {pairingStore.countdownSecs < 60 ? 'text-rose-400 font-bold' : 'text-blue-400'}">
+								<span class="font-mono {pairingStore.countdownSecs < 60 ? 'text-status-danger font-bold' : 'text-accent'}">
 									{formatRemainingTime(pairingStore.countdownSecs)}
 								</span>
 							</div>
-							<div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+							<div class="w-full h-1.5 bg-surface-elevated rounded-full overflow-hidden">
 								<div
-									class="h-full bg-blue-500 transition-all duration-1000"
+									class="h-full bg-accent transition-all duration-1000"
 									style="width: {(pairingStore.countdownSecs / 300) * 100}%"
 								></div>
 							</div>
@@ -191,7 +191,7 @@
 						</div>
 					{:else}
 						<div class="py-12 space-y-3">
-							<p class="text-sm text-slate-400">No active pairing challenge.</p>
+							<p class="text-sm text-ink-muted">No active pairing challenge.</p>
 							<Button variant="primary" onclick={() => void pairingStore.startNewChallenge()}>
 								Start Pairing Challenge
 							</Button>
@@ -203,10 +203,10 @@
 			{:else if pairingStore.activeTab === 'code'}
 				<div class="py-6 space-y-5 overflow-y-auto">
 					<div class="space-y-1">
-						<label for="pairing-code-input" class="block text-xs font-semibold text-slate-300">
+						<label for="pairing-code-input" class="block text-xs font-semibold text-ink-secondary">
 							Enter 8-Character Pairing Code (XXXX-XXXX)
 						</label>
-						<p class="text-xs text-slate-500">
+						<p class="text-xs text-ink-muted">
 							Enter the code shown on the TV, mobile device, or remote storage node to authorize access.
 						</p>
 					</div>
@@ -219,7 +219,7 @@
 							value={shortCodeValue}
 							oninput={handleCodeInput}
 							placeholder="XXXX-XXXX"
-							class="w-48 px-4 py-2 bg-slate-950 border border-slate-700 rounded-xl text-lg font-mono font-bold tracking-widest text-white text-center focus:outline-none focus:border-blue-500"
+							class="w-48 px-4 py-2 bg-surface-inset border border-edge rounded-xl text-lg font-mono font-bold tracking-widest text-ink text-center focus:outline-none focus:border-accent"
 						/>
 						<Button
 							variant="primary"
@@ -233,9 +233,9 @@
 
 					{#if pairingStore.verifiedChallenge}
 						{@const v = pairingStore.verifiedChallenge}
-						<div class="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3 animate-fade-in">
+						<div class="p-4 rounded-xl bg-surface-elevated border border-edge space-y-3 animate-fade-in">
 							<div class="flex items-center justify-between">
-								<span class="text-xs font-semibold text-emerald-400 flex items-center space-x-1.5">
+								<span class="text-xs font-semibold text-status-success flex items-center space-x-1.5">
 									<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
 									</svg>
@@ -246,21 +246,21 @@
 
 							<div class="grid grid-cols-2 gap-2 text-xs">
 								<div>
-									<span class="text-slate-500">Device Name:</span>
-									<div class="font-bold text-white mt-0.5">{v.device_name}</div>
+									<span class="text-ink-muted">Device Name:</span>
+									<div class="font-bold text-ink mt-0.5">{v.device_name}</div>
 								</div>
 								<div>
-									<span class="text-slate-500">Fingerprint:</span>
-									<div class="font-mono text-blue-400 mt-0.5">{v.device_fingerprint}</div>
+									<span class="text-ink-muted">Fingerprint:</span>
+									<div class="font-mono text-accent mt-0.5">{v.device_fingerprint}</div>
 								</div>
 							</div>
 
-							<div class="space-y-1 pt-2 border-t border-slate-800">
-								<label for="assign-role-select" class="block text-xs text-slate-400">Assigned Role</label>
+							<div class="space-y-1 pt-2 border-t border-edge">
+								<label for="assign-role-select" class="block text-xs text-ink-muted">Assigned Role</label>
 								<select
 									id="assign-role-select"
 									bind:value={selectedRole}
-									class="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white focus:outline-none focus:border-blue-500"
+									class="w-full px-3 py-1.5 bg-surface border border-edge rounded-lg text-xs text-ink focus:outline-none focus:border-accent"
 								>
 									<option value="MediaConsumer">Media Consumer (Streaming client)</option>
 									<option value="StorageNode">Storage Node (External disk contributor)</option>
@@ -288,18 +288,18 @@
 					{#if pairingStore.enrolledDevices.length > 0}
 						<div class="space-y-2">
 							{#each pairingStore.enrolledDevices as dev}
-								<div class="flex items-center justify-between p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 hover:border-slate-700 transition-colors">
+								<div class="flex items-center justify-between p-3 rounded-xl bg-surface-elevated border border-edge hover:border-edge-strong transition-colors">
 									<div class="space-y-0.5">
 										<div class="flex items-center space-x-2">
-											<span class="font-bold text-sm text-white">{dev.device_name}</span>
+											<span class="font-bold text-sm text-ink">{dev.device_name}</span>
 											<Badge variant={dev.role === 'AdminClient' ? 'danger' : dev.role === 'StorageNode' ? 'warning' : 'info'}>
 												{dev.role}
 											</Badge>
 										</div>
-										<div class="text-[11px] font-mono text-slate-400">
+										<div class="text-[11px] font-mono text-ink-muted">
 											{dev.visual_fingerprint}
 										</div>
-										<div class="text-[10px] text-slate-500">
+										<div class="text-[10px] text-ink-muted">
 											Enrolled {new Date(dev.enrolled_at_epoch_secs * 1000).toLocaleDateString()}
 										</div>
 									</div>
@@ -318,7 +318,7 @@
 							{/each}
 						</div>
 					{:else}
-						<div class="text-center py-12 text-slate-500 text-xs">
+						<div class="text-center py-12 text-ink-muted text-xs">
 							No enrolled devices found. Pair a mobile, desktop, or TV client to get started.
 						</div>
 					{/if}
@@ -326,7 +326,7 @@
 			{/if}
 
 			<!-- Footer -->
-			<div class="flex items-center justify-end pt-4 border-t border-slate-800">
+			<div class="flex items-center justify-end pt-4 border-t border-edge">
 				<Button variant="ghost" onclick={() => pairingStore.closeModal()}>
 					Close
 				</Button>

@@ -3,6 +3,7 @@
 	import { toast } from '$lib/stores/toast.svelte';
 	import { storage } from '$lib/stores/storage.svelte';
 	import { pairingStore } from '$lib/stores/pairing.svelte';
+	import { themeStore } from '$lib/stores/theme.svelte';
 	import Badge from '$lib/components/Badge.svelte';
 
 	interface CommandAction {
@@ -148,6 +149,18 @@
 			}
 		},
 		{
+			id: 'act-theme-cycle',
+			title: 'Cycle UI Theme (Daylight / Warm / Midnight / High Contrast)',
+			category: 'Actions',
+			shortcut: 'T',
+			icon: 'M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z',
+			perform: () => {
+				themeStore.cycleTheme();
+				toast.info('Theme Updated', `Active theme: ${themeStore.activeOption.label}`);
+				onClose();
+			}
+		},
+		{
 			id: 'acc-profile',
 			title: 'Switch Active Viewer Profile',
 			category: 'Account',
@@ -217,10 +230,10 @@
 		aria-modal="true"
 		aria-label="Command Palette"
 	>
-		<div class="w-full max-w-xl rounded-2xl border border-gray-800 bg-gray-900/95 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+		<div class="w-full max-w-xl rounded-2xl border border-edge bg-surface/95 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
 			<!-- Search Bar -->
-			<div class="flex items-center gap-3 px-4 py-3.5 border-b border-gray-800">
-				<svg class="w-5 h-5 text-gray-400 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<div class="flex items-center gap-3 px-4 py-3.5 border-b border-edge">
+				<svg class="w-5 h-5 text-ink-muted flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 				</svg>
 				<input
@@ -228,7 +241,7 @@
 					bind:value={searchQuery}
 					aria-label="Command search query"
 					placeholder="Type a command, module, or search query... (Esc to close)"
-					class="w-full bg-transparent text-sm text-gray-100 placeholder-gray-500 focus:outline-none"
+					class="w-full bg-transparent text-sm text-ink placeholder-ink-muted focus:outline-none"
 				/>
 				<Badge variant="neutral" size="sm">
 					<kbd class="font-mono text-[10px]">ESC</kbd>
@@ -238,7 +251,7 @@
 			<!-- Results List -->
 			<div class="max-h-80 overflow-y-auto p-2 flex flex-col gap-1">
 				{#if filteredActions.length === 0}
-					<div class="py-8 text-center text-xs text-gray-500">
+					<div class="py-8 text-center text-xs text-ink-muted">
 						No matching commands or actions found for "{searchQuery}"
 					</div>
 				{:else}
@@ -248,22 +261,22 @@
 							type="button"
 							onclick={() => action.perform()}
 							class="flex items-center justify-between p-2.5 rounded-xl text-left transition-colors group {isSelected
-								? 'bg-blue-600/15 text-white border border-blue-500/30'
-								: 'text-gray-300 hover:bg-gray-800/60'}"
+								? 'bg-accent/15 text-ink border border-accent/35'
+								: 'text-ink-secondary hover:bg-surface-elevated'}"
 						>
 							<div class="flex items-center gap-3 min-w-0">
 								<div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 {isSelected
-									? 'bg-blue-600 text-white'
-									: 'bg-gray-800 text-gray-400 group-hover:text-white group-hover:bg-gray-700'}">
+									? 'bg-accent text-accent-ink'
+									: 'bg-surface-elevated text-ink-muted group-hover:text-ink group-hover:bg-surface-inset'}">
 									<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={action.icon} />
 									</svg>
 								</div>
 								<div class="flex flex-col min-w-0">
-									<span class="text-xs font-semibold tracking-tight truncate group-hover:text-white">
+									<span class="text-xs font-semibold tracking-tight truncate group-hover:text-ink">
 										{action.title}
 									</span>
-									<span class="text-[10px] text-gray-500">{action.category}</span>
+									<span class="text-[10px] text-ink-muted">{action.category}</span>
 								</div>
 							</div>
 
@@ -278,9 +291,9 @@
 			</div>
 
 			<!-- Footer Tips -->
-			<div class="px-4 py-2 border-t border-gray-800/80 bg-gray-950/60 flex items-center justify-between text-[11px] text-gray-500">
-				<span>Use <kbd class="px-1 py-0.5 rounded bg-gray-800 font-mono text-gray-300">↑</kbd> <kbd class="px-1 py-0.5 rounded bg-gray-800 font-mono text-gray-300">↓</kbd> to navigate</span>
-				<span>Press <kbd class="px-1 py-0.5 rounded bg-gray-800 font-mono text-gray-300">↵</kbd> to select</span>
+			<div class="px-4 py-2 border-t border-edge bg-surface-inset flex items-center justify-between text-[11px] text-ink-muted">
+				<span>Use <kbd class="px-1 py-0.5 rounded bg-surface-elevated font-mono text-ink-secondary">↑</kbd> <kbd class="px-1 py-0.5 rounded bg-surface-elevated font-mono text-ink-secondary">↓</kbd> to navigate</span>
+				<span>Press <kbd class="px-1 py-0.5 rounded bg-surface-elevated font-mono text-ink-secondary">↵</kbd> to select</span>
 			</div>
 		</div>
 	</div>

@@ -316,4 +316,41 @@ describe('Media REST API Client (Subphase 2.2.6)', () => {
 
 		getSpy.mockRestore();
 	});
+
+	it('marks media played/unplayed, updates watch history state, and constructs photo preview URLs', async () => {
+		const completedRecord: WatchProgress = {
+			media_id: 'mov-1',
+			profile_id: 'prof-1',
+			position_secs: 7200,
+			duration_secs: 7200,
+			state: 'Completed',
+			progress_ratio: 1.0,
+			play_count: 1,
+			last_played_at: '2026-12-06T16:00:00Z',
+			subtitle_enabled: false
+		};
+
+		vi.spyOn(mediaApi, 'markCompleted').mockResolvedValue(completedRecord);
+		vi.spyOn(mediaApi, 'markUnplayed').mockResolvedValue({ reset: true, media_id: 'mov-1' });
+		vi.spyOn(mediaApi, 'getContinueWatching').mockResolvedValue([]);
+		vi.spyOn(mediaApi, 'getNextUp').mockResolvedValue([]);
+		const historySpy = vi
+			.spyOn(mediaApi, 'getWatchHistory')
+			.mockResolvedValueOnce([completedRecord])
+			.mockResolvedValueOnce([]);
+
+		await mediaStore.markPlayed('mov-1', 7200);
+		expect(mediaStore.isCompleted('mov-1')).toBe(true);
+		expect(mediaStore.getProgressRatio('mov-1')).toBe(1.0);
+
+		await mediaStore.markUnplayed('mov-1');
+		expect(mediaStore.isCompleted('mov-1')).toBe(false);
+		expect(historySpy).toHaveBeenCalledTimes(2);
+
+		vi.spyOn(api, 'getBaseUrl').mockReturnValue('http://127.0.0.1:8080');
+		vi.spyOn(api, 'getAccessToken').mockReturnValue('tok123');
+		expect(mediaApi.getPhotoUrl('photo-abc')).toBe(
+			'http://127.0.0.1:8080/api/v1/media/photos/photo-abc/file?token=tok123'
+		);
+	});
 });

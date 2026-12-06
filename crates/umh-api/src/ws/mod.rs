@@ -7,9 +7,9 @@ pub mod handler;
 pub mod hub;
 
 pub use events::{
-    ClientMessage, PlaybackHeartbeatPayload, RevocationPayload, ScannerProgressPayload,
-    ServerMessage, StorageStatusPayload, SyncEventPayload, SystemTelemetryPayload,
-    TranscodeProgressPayload, WsEvent, WsEventPayload,
+    CastSessionStatePayload, ClientMessage, PlaybackHeartbeatPayload, RevocationPayload,
+    ScannerProgressPayload, ServerMessage, StorageStatusPayload, SyncEventPayload,
+    SystemTelemetryPayload, TranscodeProgressPayload, WsEvent, WsEventPayload,
 };
 pub use handler::router;
 pub use hub::{WsClientSession, WsConnectionView, WsHub, DEFAULT_WS_BUS_CAPACITY};

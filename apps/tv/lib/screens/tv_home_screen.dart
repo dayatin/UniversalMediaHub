@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
 import '../theme/tv_theme.dart';
+import '../widgets/dpad_focus_builder.dart';
 import '../widgets/tv_hero_spotlight.dart';
 import '../widgets/tv_swimlane.dart';
 import 'tv_player_screen.dart';
@@ -38,6 +39,9 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final mediaState = ref.watch(mediaNotifierProvider);
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final tvScale = UmhResponsive.tvScaleForWidth(screenWidth);
+    final hPadding = UmhResponsive.tvHorizontalOverscan(screenWidth);
 
     final spotlightMovie = mediaState.movies.isNotEmpty ? mediaState.movies.first : null;
 
@@ -79,28 +83,42 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
               child: ListView(
                 padding: const EdgeInsets.only(bottom: 60),
                 children: [
-                  // Top D-Pad Quick Actions Bar
+                  // Top D-Pad Quick Actions Bar (respects overscan margins)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(32, 20, 32, 12),
+                    padding: EdgeInsets.fromLTRB(hPadding, 20, hPadding, 12),
                     child: Row(
                       children: [
                         const Icon(Icons.live_tv, color: TvTheme.accent, size: 24),
                         const SizedBox(width: 10),
-                        const Text(
-                          'Universal Media Hub TV',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: TvTheme.textPrimary,
+                        const Expanded(
+                          child: Text(
+                            'Universal Media Hub TV',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: TvTheme.textPrimary,
+                            ),
                           ),
                         ),
-                        const Spacer(),
-                        OutlinedButton.icon(
-                          onPressed: () {
+                        DPadFocusBuilder(
+                          onSelect: () {
                             ref.read(mediaNotifierProvider.notifier).loadAll();
                           },
-                          icon: const Icon(Icons.refresh, size: 16),
-                          label: const Text('Refresh Library'),
+                          borderRadius: BorderRadius.circular(8),
+                          builder: (context, isFocused) => OutlinedButton.icon(
+                            onPressed: () {
+                              ref.read(mediaNotifierProvider.notifier).loadAll();
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: isFocused ? TvTheme.accent : TvTheme.textPrimary,
+                              side: BorderSide(
+                                color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
+                              ),
+                            ),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: const Text('Refresh Library'),
+                          ),
                         ),
                       ],
                     ),
@@ -123,24 +141,24 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                     TvSwimlane(
                       title: 'Continue Watching',
                       items: continueWatchingItems,
-                      cardWidth: 260,
-                      cardHeight: 200,
+                      cardWidth: (260 * tvScale).roundToDouble(),
+                      cardHeight: (200 * tvScale).roundToDouble(),
                     ),
 
                   // Movies Swimlane
                   TvSwimlane(
                     title: 'Featured Movies',
                     items: moviesItems,
-                    cardWidth: 190,
-                    cardHeight: 270,
+                    cardWidth: (190 * tvScale).roundToDouble(),
+                    cardHeight: (270 * tvScale).roundToDouble(),
                   ),
 
                   // Series Swimlane
                   TvSwimlane(
                     title: 'Popular TV Series',
                     items: seriesItems,
-                    cardWidth: 190,
-                    cardHeight: 270,
+                    cardWidth: (190 * tvScale).roundToDouble(),
+                    cardHeight: (270 * tvScale).roundToDouble(),
                   ),
                 ],
               ),

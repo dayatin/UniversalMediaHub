@@ -36,68 +36,81 @@ class _MobileShellState extends ConsumerState<MobileShell> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isTablet = constraints.maxWidth >= 600;
+    return FocusTraversalGroup(
+      policy: ReadingOrderTraversalPolicy(),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final tier = UmhResponsive.tierForWidth(constraints.maxWidth);
+          final isTabletOrWide = tier != UmhLayoutTier.compact;
+          final isExtended =
+              tier == UmhLayoutTier.expanded || tier == UmhLayoutTier.wide;
 
-        if (isTablet) {
-          return Scaffold(
-            body: Row(
-              children: [
-                NavigationRail(
-                  backgroundColor: AppTheme.surface,
-                  selectedIndex: _currentIndex,
-                  onDestinationSelected: (index) {
-                    setState(() {
-                      _currentIndex = index;
-                    });
-                  },
-                  selectedIconTheme: const IconThemeData(color: AppTheme.accent),
-                  unselectedIconTheme: const IconThemeData(color: AppTheme.textSecondary),
-                  selectedLabelTextStyle: const TextStyle(color: AppTheme.accent, fontWeight: FontWeight.bold),
-                  unselectedLabelTextStyle: const TextStyle(color: AppTheme.textSecondary),
-                  labelType: NavigationRailLabelType.all,
-                  destinations: const [
-                    NavigationRailDestination(
-                      icon: Icon(Icons.movie_outlined),
-                      selectedIcon: Icon(Icons.movie),
-                      label: Text('Media'),
+          if (isTabletOrWide) {
+            return Scaffold(
+              body: SafeArea(
+                child: Row(
+                  children: [
+                    NavigationRail(
+                      extended: isExtended,
+                      backgroundColor: AppTheme.surface,
+                      selectedIndex: _currentIndex,
+                      onDestinationSelected: (index) {
+                        setState(() {
+                          _currentIndex = index;
+                        });
+                      },
+                      selectedIconTheme: const IconThemeData(color: AppTheme.accent),
+                      unselectedIconTheme: const IconThemeData(color: AppTheme.textSecondary),
+                      selectedLabelTextStyle: const TextStyle(
+                        color: AppTheme.accent,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      unselectedLabelTextStyle: const TextStyle(color: AppTheme.textSecondary),
+                      labelType: isExtended
+                          ? NavigationRailLabelType.none
+                          : NavigationRailLabelType.all,
+                      destinations: const [
+                        NavigationRailDestination(
+                          icon: Icon(Icons.movie_outlined),
+                          selectedIcon: Icon(Icons.movie),
+                          label: Text('Media'),
+                        ),
+                        NavigationRailDestination(
+                          icon: Icon(Icons.folder_outlined),
+                          selectedIcon: Icon(Icons.folder),
+                          label: Text('Files'),
+                        ),
+                        NavigationRailDestination(
+                          icon: Icon(Icons.storage_outlined),
+                          selectedIcon: Icon(Icons.storage),
+                          label: Text('Storage'),
+                        ),
+                        NavigationRailDestination(
+                          icon: Icon(Icons.person_outline),
+                          selectedIcon: Icon(Icons.person),
+                          label: Text('Profile'),
+                        ),
+                      ],
                     ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.folder_outlined),
-                      selectedIcon: Icon(Icons.folder),
-                      label: Text('Files'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.storage_outlined),
-                      selectedIcon: Icon(Icons.storage),
-                      label: Text('Storage'),
-                    ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.person_outline),
-                      selectedIcon: Icon(Icons.person),
-                      label: Text('Profile'),
+                    const VerticalDivider(thickness: 1, width: 1, color: AppTheme.surfaceLight),
+                    Expanded(
+                      child: IndexedStack(
+                        index: _currentIndex,
+                        children: _screens,
+                      ),
                     ),
                   ],
                 ),
-                const VerticalDivider(thickness: 1, width: 1, color: AppTheme.surfaceLight),
-                Expanded(
-                  child: IndexedStack(
-                    index: _currentIndex,
-                    children: _screens,
-                  ),
-                ),
-              ],
-            ),
-          );
-        }
+              ),
+            );
+          }
 
-        return Scaffold(
-          body: IndexedStack(
-            index: _currentIndex,
-            children: _screens,
-          ),
-          bottomNavigationBar: BottomNavigationBar(
+          return Scaffold(
+            body: IndexedStack(
+              index: _currentIndex,
+              children: _screens,
+            ),
+            bottomNavigationBar: BottomNavigationBar(
             currentIndex: _currentIndex,
             onTap: (index) {
               setState(() {
@@ -128,7 +141,8 @@ class _MobileShellState extends ConsumerState<MobileShell> {
             ],
           ),
         );
-      },
+        },
+      ),
     );
   }
 }

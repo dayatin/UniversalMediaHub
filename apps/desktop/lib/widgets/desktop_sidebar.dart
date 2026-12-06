@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:client_core/client_core.dart';
 import '../theme/desktop_theme.dart';
 
 class DesktopSidebar extends StatelessWidget {
@@ -18,7 +19,7 @@ class DesktopSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
+      duration: UmhResponsive.animationDuration(context, const Duration(milliseconds: 200)),
       width: isExpanded ? 220 : 64,
       color: DesktopTheme.surface,
       child: Column(
@@ -101,43 +102,52 @@ class _SidebarItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: isSelected ? DesktopTheme.surfaceLight : Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        border: isSelected
-            ? Border.all(color: DesktopTheme.accent.withAlpha(80), width: 1)
-            : null,
-      ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Icon(
-                isSelected ? selectedIcon : icon,
-                color: isSelected ? DesktopTheme.accent : DesktopTheme.textSecondary,
-                size: 20,
-              ),
-              if (isExpanded) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      color: isSelected ? DesktopTheme.textPrimary : DesktopTheme.textSecondary,
-                      fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                      fontSize: 13,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: label,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        decoration: BoxDecoration(
+          color: isSelected ? DesktopTheme.surfaceLight : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: isSelected
+              ? Border.all(color: DesktopTheme.accent.withAlpha(80), width: 1)
+              : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            focusColor: DesktopTheme.accent.withAlpha(45),
+            borderRadius: BorderRadius.circular(8),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    isSelected ? selectedIcon : icon,
+                    color: isSelected ? DesktopTheme.accent : DesktopTheme.textSecondary,
+                    size: 20,
                   ),
-                ),
-              ],
-            ],
+                  if (isExpanded) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          color: isSelected ? DesktopTheme.textPrimary : DesktopTheme.textSecondary,
+                          fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                          fontSize: 13,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),

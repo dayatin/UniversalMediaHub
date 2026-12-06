@@ -40,42 +40,52 @@ class CustomTitlebar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
-          const Icon(Icons.hub, color: DesktopTheme.accent, size: 18),
-          const SizedBox(width: 8),
-          const Text(
-            'Universal Media Hub',
-            style: TextStyle(
-              color: DesktopTheme.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 0.3,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: tierColor.withAlpha(30),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: tierColor.withAlpha(100), width: 0.8),
-            ),
+          Expanded(
             child: Row(
-              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(color: tierColor, shape: BoxShape.circle),
+                const Icon(Icons.hub, color: DesktopTheme.accent, size: 18),
+                const SizedBox(width: 8),
+                const Flexible(
+                  child: Text(
+                    'Universal Media Hub',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: DesktopTheme.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 0.3,
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  currentTier.label,
-                  style: TextStyle(color: tierColor, fontSize: 10, fontWeight: FontWeight.bold),
+                const SizedBox(width: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: tierColor.withAlpha(30),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: tierColor.withAlpha(100), width: 0.8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(color: tierColor, shape: BoxShape.circle),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        currentTier.label,
+                        style: TextStyle(color: tierColor, fontSize: 10, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           // Window Control Buttons
           _WindowButton(
             icon: Icons.minimize,

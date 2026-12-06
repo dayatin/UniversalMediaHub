@@ -12,14 +12,21 @@ void main() {
 }
 
 class UmhDesktopApp extends StatelessWidget {
-  const UmhDesktopApp({super.key});
+  final ThemeMode themeMode;
+
+  const UmhDesktopApp({
+    super.key,
+    this.themeMode = ThemeMode.dark,
+  });
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Universal Media Hub',
       debugShowCheckedModeBanner: false,
-      theme: DesktopTheme.darkTheme,
+      theme: DesktopTheme.lightTheme,
+      darkTheme: DesktopTheme.darkTheme,
+      themeMode: themeMode,
       home: const DesktopShell(),
     );
   }

@@ -4,6 +4,7 @@
  */
 
 import { filesApi } from '$lib/api/files';
+import { api } from '$lib/api/client';
 import { toast } from '$lib/stores/toast.svelte';
 import type {
 	ActiveUploadProgress,
@@ -23,6 +24,18 @@ class FilesStore {
 	sortBy = $state<'name' | 'size' | 'modified'>('name');
 	sortAscending = $state<boolean>(true);
 	activeUploads = $state<ActiveUploadProgress[]>([]);
+	selectedPaths = $state<string[]>([]);
+	isBatchOperating = $state<boolean>(false);
+
+	selectedSet = $derived.by(() => new Set(this.selectedPaths));
+	selectedEntries = $derived.by(() =>
+		this.filteredEntries.filter((e) => this.selectedSet.has(e.path))
+	);
+	isAllSelected = $derived.by(
+		() =>
+			this.filteredEntries.length > 0 &&
+			this.filteredEntries.every((e) => this.selectedSet.has(e.path))
+	);
 
 	// Derived breadcrumbs navigation segments
 	breadcrumbs = $derived.by<BreadcrumbItem[]>(() => {
@@ -84,6 +97,7 @@ class FilesStore {
 	public async navigateTo(rootId: string, path = '/'): Promise<void> {
 		this.currentRootId = rootId;
 		this.currentPath = path;
+		this.selectedPaths = [];
 		this.isLoading = true;
 		this.error = null;
 
@@ -256,6 +270,132 @@ class FilesStore {
 
 	public dismissUpload(uploadId: string) {
 		this.activeUploads = this.activeUploads.filter((u) => u.upload_id !== uploadId);
+	}
+
+	public toggleSelection(entryPath: string): void {
+		if (this.selectedSet.has(entryPath)) {
+			this.selectedPaths = this.selectedPaths.filter((p) => p !== entryPath);
+		} else {
+			this.selectedPaths = [...this.selectedPaths, entryPath];
+		}
+	}
+
+	public toggleSelectAll(): void {
+		if (this.isAllSelected) {
+			this.selectedPaths = [];
+		} else {
+			this.selectedPaths = this.filteredEntries.map((e) => e.path);
+		}
+	}
+
+	public clearSelection(): void {
+		this.selectedPaths = [];
+	}
+
+	/**
+	 * Executes bounded concurrent batch chunked uploads (`FR-FIL-004`).
+	 */
+	public async uploadFiles(fileList: FileList | File[], concurrency = 2): Promise<void> {
+		const queue = Array.from(fileList);
+		if (queue.length === 0) return;
+		let index = 0;
+		let failed = 0;
+		const workerCount = Math.max(1, Math.min(concurrency, queue.length));
+
+		const workers = Array.from({ length: workerCount }, async () => {
+			while (index < queue.length) {
+				const current = queue[index++];
+				if (!current) continue;
+				try {
+					await this.uploadFile(current);
+				} catch {
+					failed++;
+				}
+			}
+		});
+
+		await Promise.all(workers);
+		if (queue.length > 1) {
+			const succeeded = queue.length - failed;
+			if (failed === 0) {
+				toast.success('Batch Upload Complete', `Uploaded ${succeeded} files cleanly`);
+			} else {
+				toast.warning('Batch Upload Finished', `${succeeded} succeeded, ${failed} failed`);
+			}
+		}
+	}
+
+	/**
+	 * Downloads all selected regular files sequentially using bearer auth.
+	 */
+	public async downloadSelected(): Promise<void> {
+		if (!this.currentRootId) return;
+		const targets = this.selectedEntries.filter((e) => e.file_type === 'file');
+		if (targets.length === 0) {
+			toast.info('No Files Selected', 'Batch download supports files (folders skipped)');
+			return;
+		}
+
+		this.isBatchOperating = true;
+		let downloaded = 0;
+		const token = api.getAccessToken();
+
+		try {
+			for (const item of targets) {
+				const url = `${api.getBaseUrl()}${filesApi.getDownloadUrl(this.currentRootId, item.path)}`;
+				const resp = await fetch(url, {
+					headers: token ? { Authorization: `Bearer ${token}` } : {}
+				});
+				if (!resp.ok) continue;
+				const blob = await resp.blob();
+				if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
+					const objUrl = URL.createObjectURL(blob);
+					const a = document.createElement('a');
+					a.href = objUrl;
+					a.download = item.name;
+					document.body.appendChild(a);
+					a.click();
+					a.remove();
+					URL.revokeObjectURL(objUrl);
+				}
+				downloaded++;
+			}
+			toast.success('Batch Download Complete', `Downloaded ${downloaded}/${targets.length} file(s)`);
+		} catch (err: any) {
+			toast.danger('Batch Download Error', err?.message || 'Failed to download selected files');
+		} finally {
+			this.isBatchOperating = false;
+		}
+	}
+
+	/**
+	 * Deletes all selected entries in batch and refreshes the current folder once.
+	 */
+	public async deleteSelected(): Promise<void> {
+		if (!this.currentRootId || this.selectedPaths.length === 0) return;
+		this.isBatchOperating = true;
+		const targets = [...this.selectedPaths];
+		let deleted = 0;
+
+		try {
+			for (const entryPath of targets) {
+				try {
+					await filesApi.deleteEntry({
+						root_id: this.currentRootId,
+						path: entryPath,
+						recursive: true
+					});
+					deleted++;
+				} catch {
+					// Continue deleting remaining selected entries
+				}
+			}
+			this.selectedPaths = [];
+			toast.info('Batch Delete Complete', `Removed ${deleted}/${targets.length} item(s)`);
+			await this.refresh();
+		} finally {
+			this.isBatchOperating = false;
+		}
 	}
 }
 

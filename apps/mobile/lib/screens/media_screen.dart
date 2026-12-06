@@ -119,20 +119,22 @@ class _DomainChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? AppTheme.accent : AppTheme.surfaceLight,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.black : AppTheme.textPrimary,
-            fontWeight: FontWeight.w600,
-            fontSize: 13,
+    return Material(
+      color: isSelected ? AppTheme.accent : AppTheme.surfaceLight,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        focusColor: AppTheme.accent.withAlpha(65),
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: isSelected ? Colors.black : AppTheme.textPrimary,
+              fontWeight: FontWeight.w600,
+              fontSize: 13,
+            ),
           ),
         ),
       ),
@@ -237,11 +239,12 @@ class _MovieGrid extends StatelessWidget {
       );
     }
 
+    final maxExtent = UmhResponsive.gridMaxExtent(MediaQuery.sizeOf(context).width);
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       sliver: SliverGrid(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: maxExtent,
           childAspectRatio: 0.65,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
@@ -361,11 +364,12 @@ class _SeriesGrid extends StatelessWidget {
       );
     }
 
+    final maxExtent = UmhResponsive.gridMaxExtent(MediaQuery.sizeOf(context).width);
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       sliver: SliverGrid(
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: maxExtent,
           childAspectRatio: 0.65,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,

@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     path::Path,
+    process::Command,
     sync::{Arc, RwLock},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -221,14 +222,19 @@ impl StorageStudioManager {
                 "ReadOnly" => StorageAccessMode::ReadOnly,
                 _ => StorageAccessMode::ReadWrite,
             };
-            let total_bytes = rec.total_bytes.unwrap_or(1_000_000_000_000).max(0) as u64;
-            let used_bytes = rec.used_bytes.unwrap_or(0).max(0) as u64;
+            let mut total_bytes = rec.total_bytes.unwrap_or(1_000_000_000_000).max(0) as u64;
+            let mut used_bytes = rec.used_bytes.unwrap_or(0).max(0) as u64;
             let created_at = rec
                 .created_at
                 .parse::<u64>()
                 .unwrap_or_else(|_| Self::now_secs());
             let updated_at = rec.updated_at.parse::<u64>().unwrap_or(created_at);
-            let status = if Path::new(&rec.path).exists() {
+            let rec_path = Path::new(&rec.path);
+            let status = if rec_path.exists() {
+                if let Some((os_total, os_avail)) = Self::probe_os_disk_capacity(rec_path) {
+                    total_bytes = os_total;
+                    used_bytes = os_total.saturating_sub(os_avail);
+                }
                 StorageRootStatus::Active
             } else {
                 StorageRootStatus::Offline
@@ -318,9 +324,25 @@ impl StorageStudioManager {
         let root_id_str = format!("root_{}", &id_hash[..12]);
         let root_id = StorageRootId::new(&root_id_str)?;
 
-        // 4. Initial disk capacity estimate (default 1 TB virtual space for test / fallback)
-        let default_capacity = 1_000_000_000_000u64; // 1 TB
-        let default_used = 0u64;
+        // 4. Probe real OS disk capacity telemetry (`statvfs`/df on Unix, DriveInfo on Windows),
+        // falling back to 1 TB virtual estimate only when OS probe is unavailable.
+        let default_capacity = 1_000_000_000_000u64;
+        let (effective_total, used_bytes, available_bytes) =
+            match Self::probe_os_disk_capacity(Path::new(&canonical_str)) {
+                Some((os_total, os_avail)) if os_total > 0 => {
+                    if let Some(quota) = req.quota_bytes {
+                        let avail = quota.min(os_avail);
+                        (quota, quota.saturating_sub(avail), avail)
+                    } else {
+                        let os_used = os_total.saturating_sub(os_avail);
+                        (os_total, os_used, os_avail)
+                    }
+                }
+                _ => {
+                    let total = req.quota_bytes.unwrap_or(default_capacity);
+                    (total, 0u64, total)
+                }
+            };
 
         let descriptor = StorageRootDescriptor {
             id: root_id,
@@ -330,8 +352,8 @@ impl StorageStudioManager {
             access_mode: req.access_mode.unwrap_or(StorageAccessMode::ReadWrite),
             status: StorageRootStatus::Active,
             quota_bytes: req.quota_bytes,
-            used_bytes: default_used,
-            available_bytes: req.quota_bytes.unwrap_or(default_capacity) - default_used,
+            used_bytes,
+            available_bytes,
             created_at_epoch_secs: now,
             last_health_check_epoch_secs: now,
         };
@@ -364,8 +386,8 @@ impl StorageStudioManager {
                 storage_class: format!("{:?}", descriptor.storage_class),
                 access_mode: format!("{:?}", descriptor.access_mode),
                 status: format!("{:?}", descriptor.status),
-                total_bytes: Some(default_capacity as i64),
-                used_bytes: Some(default_used as i64),
+                total_bytes: Some(effective_total as i64),
+                used_bytes: Some(used_bytes as i64),
                 created_at: now.to_string(),
                 updated_at: now.to_string(),
             };
@@ -513,6 +535,20 @@ impl StorageStudioManager {
             root.descriptor.status = StorageRootStatus::Active;
         }
 
+        if let Some((os_total, os_avail)) = Self::probe_os_disk_capacity(path) {
+            if os_total > 0 {
+                if let Some(quota) = root.descriptor.quota_bytes {
+                    let avail = quota.min(os_avail);
+                    root.descriptor.available_bytes = avail;
+                    root.descriptor.used_bytes = quota.saturating_sub(avail);
+                } else {
+                    let os_used = os_total.saturating_sub(os_avail);
+                    root.descriptor.used_bytes = os_used;
+                    root.descriptor.available_bytes = os_avail;
+                }
+            }
+        }
+
         Ok(StorageRootProbeResult {
             root_id: root_id.to_string(),
             accessible: true,
@@ -523,6 +559,74 @@ impl StorageStudioManager {
             latency_ms: elapsed,
             message: "Storage volume online and healthy".to_string(),
         })
+    }
+
+    /// Queries real OS volume capacity `(total_bytes, available_bytes)` safely (`#[forbid(unsafe_code)]`).
+    ///
+    /// Uses `.NET DriveInfo` on Windows and POSIX `df -k -P` (`statvfs`) on Unix platforms.
+    pub fn probe_os_disk_capacity(path: &Path) -> Option<(u64, u64)> {
+        if !path.exists() {
+            return None;
+        }
+
+        #[cfg(windows)]
+        {
+            let output = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$d=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:UMH_PROBE_PATH)); $d.TotalSize; $d.AvailableFreeSpace",
+                ])
+                .env("UMH_PROBE_PATH", path)
+                .output()
+                .ok()?;
+
+            if !output.status.success() {
+                return None;
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut nums = stdout.lines().filter_map(|l| l.trim().parse::<u64>().ok());
+            let total = nums.next()?;
+            let avail = nums.next()?;
+            if total > 0 {
+                return Some((total, avail.min(total)));
+            }
+            None
+        }
+
+        #[cfg(unix)]
+        {
+            let output = Command::new("df")
+                .arg("-k")
+                .arg("-P")
+                .arg(path)
+                .output()
+                .ok()?;
+
+            if !output.status.success() {
+                return None;
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let data_line = stdout.lines().nth(1)?;
+            let cols: Vec<&str> = data_line.split_whitespace().collect();
+            if cols.len() >= 4 {
+                let total_kb = cols[1].parse::<u64>().ok()?;
+                let avail_kb = cols[3].parse::<u64>().ok()?;
+                let total = total_kb.saturating_mul(1024);
+                let avail = avail_kb.saturating_mul(1024).min(total);
+                if total > 0 {
+                    return Some((total, avail));
+                }
+            }
+            None
+        }
+
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = path;
+            None
+        }
     }
 
     /// Computes aggregated storage telemetry across all enrolled storage roots (`FR-STR-002`, `FR-ADM-002`).

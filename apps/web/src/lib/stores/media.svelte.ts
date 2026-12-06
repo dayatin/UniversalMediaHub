@@ -33,6 +33,8 @@ export class MediaStore {
 	selectedGenre = $state<string>('');
 	selectedMovie = $state<Movie | null>(null);
 	selectedSeries = $state<Series | null>(null);
+	selectedPhoto = $state<Photo | null>(null);
+	watchHistory = $state<WatchProgress[]>([]);
 	isScannerModalOpen = $state<boolean>(false);
 
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -151,13 +153,14 @@ export class MediaStore {
 	async loadDashboard(): Promise<void> {
 		this.isLoading = true;
 		try {
-			const [movies, series, tracks, photos, continueWatching, nextUp] = await Promise.all([
+			const [movies, series, tracks, photos, continueWatching, nextUp, history] = await Promise.all([
 				mediaApi.listMovies().catch(() => []),
 				mediaApi.listSeries().catch(() => []),
 				mediaApi.listTracks().catch(() => []),
 				mediaApi.listPhotos().catch(() => []),
 				mediaApi.getContinueWatching().catch(() => []),
-				mediaApi.getNextUp().catch(() => [])
+				mediaApi.getNextUp().catch(() => []),
+				mediaApi.getWatchHistory().catch(() => [])
 			]);
 
 			this.movies = movies;
@@ -166,6 +169,7 @@ export class MediaStore {
 			this.photos = photos;
 			this.continueWatching = continueWatching;
 			this.nextUp = nextUp;
+			this.watchHistory = history;
 
 			// Automatically switch to the first populated media domain when Movies is empty
 			if (this.activeDomain === 'movies' && movies.length === 0) {
@@ -291,6 +295,58 @@ export class MediaStore {
 
 	selectSeries(series: Series | null): void {
 		this.selectedSeries = series;
+	}
+
+	selectPhoto(photo: Photo | null): void {
+		this.selectedPhoto = photo;
+	}
+
+	getProgressRecord(mediaId: string): WatchProgress | undefined {
+		return this.watchHistory.find((w) => w.media_id === mediaId);
+	}
+
+	isCompleted(mediaId: string): boolean {
+		return this.getProgressRecord(mediaId)?.state === 'Completed';
+	}
+
+	getProgressRatio(mediaId: string): number {
+		return this.getProgressRecord(mediaId)?.progress_ratio ?? 0;
+	}
+
+	async refreshWatchState(): Promise<void> {
+		const [continueWatching, nextUp, history] = await Promise.all([
+			mediaApi.getContinueWatching().catch(() => this.continueWatching),
+			mediaApi.getNextUp().catch(() => this.nextUp),
+			mediaApi.getWatchHistory().catch(() => this.watchHistory)
+		]);
+		this.continueWatching = continueWatching;
+		this.nextUp = nextUp;
+		this.watchHistory = history;
+	}
+
+	async markPlayed(mediaId: string, durationSecs = 1): Promise<void> {
+		try {
+			await mediaApi.markCompleted({
+				media_id: mediaId,
+				duration_secs: Math.max(1, Math.round(durationSecs))
+			});
+			await this.refreshWatchState();
+			toast.success('Marked as Played', 'Updated watch history status');
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to mark as played: ' + msg);
+		}
+	}
+
+	async markUnplayed(mediaId: string): Promise<void> {
+		try {
+			await mediaApi.markUnplayed(mediaId);
+			await this.refreshWatchState();
+			toast.info('Marked as Unplayed', 'Watch progress has been reset');
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to reset watch status: ' + msg);
+		}
 	}
 
 	openScannerModal(): void {

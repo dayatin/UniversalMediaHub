@@ -56,4 +56,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(selected, isTrue);
   });
+
+  testWidgets('UmhTvApp scales cleanly on 720p displays and honors reduced-motion preference', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MediaQuery(
+          data: MediaQueryData(disableAnimations: true),
+          child: UmhTvApp(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TvHomeScreen), findsOneWidget);
+    expect(find.text('Refresh Library'), findsOneWidget);
+  });
 }

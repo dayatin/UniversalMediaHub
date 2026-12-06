@@ -764,3 +764,130 @@ async fn test_idle_session_pruning_and_subtitles() {
     let vtt_text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(vtt_text.starts_with("WEBVTT"));
 }
+
+#[tokio::test]
+async fn test_streaming_capabilities_endpoint_and_gpu_concurrency() {
+    use umh_streaming::hwaccel::{HwAccelCapabilities, HwAccelType};
+
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "caps_user", AccountRole::StandardUser);
+    let app = build_router(state.clone());
+
+    // 1. Default test state reports CPU fallback and 2 max concurrent transcodes
+    let (status, body) = send_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/capabilities",
+        None,
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["h264_encoder"], "libx264");
+    assert_eq!(body["has_gpu_acceleration"], false);
+    assert_eq!(body["max_concurrent_transcodes"], 2);
+    assert_eq!(body["upscaling"]["client_shader_supported"], true);
+
+    // 2. Updating hardware capabilities (e.g. verified Intel QSV) elevates ceiling to 6
+    let qsv_caps = HwAccelCapabilities {
+        preferred: HwAccelType::IntelQsv,
+        available_engines: vec![HwAccelType::IntelQsv, HwAccelType::CpuFallback],
+        has_gpu_acceleration: true,
+        max_concurrency: HwAccelType::IntelQsv.recommended_concurrency_ceiling(),
+    };
+    *state.hwaccel_capabilities.write().unwrap() = qsv_caps.clone();
+    state
+        .streaming_sessions
+        .set_max_concurrent_transcodes(qsv_caps.max_concurrency);
+
+    let (status, body) = send_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/capabilities",
+        None,
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["preferred_engine"], "Intel QSV");
+    assert_eq!(body["h264_encoder"], "h264_qsv");
+    assert_eq!(body["has_gpu_acceleration"], true);
+    assert_eq!(body["max_concurrent_transcodes"], 6);
+}
+
+#[tokio::test]
+async fn test_session_returns_track_lists_and_sidecar_vtt_subtitles() {
+    use umh_media::models::SubtitleStreamSummary;
+    use umh_media::taxonomy::SubtitleCodec;
+
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "track_user", AccountRole::StandardUser);
+
+    let temp_dir = std::env::temp_dir().join("umh_sub_track_test");
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let vtt_path = temp_dir.join("test.en.vtt");
+    let vtt_content = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\nHello Universal Media Hub!\n";
+    std::fs::write(&vtt_path, vtt_content).unwrap();
+
+    let mut v1 = sample_version(
+        "v_tracks",
+        "h264",
+        ResolutionLabel::Res1080p,
+        4500,
+        AudioCodec::Aac,
+    );
+    v1.subtitle_streams.push(SubtitleStreamSummary {
+        stream_index: 5,
+        codec: SubtitleCodec::WebVtt,
+        language: Some("eng".into()),
+        title: Some("English CC".into()),
+        is_default: true,
+        is_forced: false,
+        is_sdh: false,
+        is_external: true,
+        external_path: Some(vtt_path.to_string_lossy().to_string()),
+    });
+    let movie = sample_movie("mov_subs", "Subtitle Movie", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state);
+    let chrome = ClientDeviceProfile::web_chrome();
+
+    let (status, body) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_subs",
+            "version_id": "v_tracks",
+            "client_profile": chrome,
+            "options": {
+                "selected_audio_index": 1,
+                "selected_subtitle_index": 5
+            }
+        })),
+        Some(&user_token),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["audio_streams"].as_array().unwrap().len(), 1);
+    assert_eq!(body["subtitle_streams"].as_array().unwrap().len(), 2);
+    assert_eq!(body["selected_audio_index"], 1);
+    assert_eq!(body["selected_subtitle_index"], 5);
+
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/v1/streaming/subtitles/mov_subs/5?token={user_token}"
+        ))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw_vtt = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let text = String::from_utf8_lossy(&raw_vtt);
+    assert!(text.contains("Hello Universal Media Hub!"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

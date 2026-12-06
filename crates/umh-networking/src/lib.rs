@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod casting;
 pub mod discovery;
 pub mod error;
 pub mod framing;
@@ -15,6 +16,14 @@ pub mod relay;
 pub mod state;
 pub mod transport;
 
+pub use casting::{
+    build_dlna_soap_action, build_dlna_soap_set_av_transport_uri, build_ssdp_msearch_packet,
+    compute_cast_target_id, dispatch_dlna_soap_command, extract_xml_tag, format_dlna_duration_hms,
+    parse_dlna_device_xml, parse_mdns_cast_response, parse_ssdp_response, CastDiscoveryService,
+    CastProtocol, CastTarget, DiscoverCastResponse, RegisterCastTargetRequest,
+    MDNS_AIRPLAY_SERVICE, MDNS_ANDROID_TV_SERVICE, MDNS_CHROMECAST_SERVICE, MDNS_UMH_SERVICE,
+    SSDP_MULTICAST_IPV4, SSDP_PORT, SSDP_ST_ALL, SSDP_ST_DIAL, SSDP_ST_MEDIA_RENDERER,
+};
 pub use discovery::{
     build_dns_query_packet, build_dns_response_packet, compute_salted_host_id,
     extract_announcement_from_packet, hex_decode, hex_encode, matches_salted_host_id,

@@ -34,7 +34,7 @@
 	}
 </script>
 
-<Card class="w-full max-w-md mx-auto p-6 sm:p-8 flex flex-col gap-6 shadow-2xl border-gray-800 bg-gray-900/90 backdrop-blur-xl">
+<Card class="w-full max-w-md mx-auto p-6 sm:p-8 flex flex-col gap-6 shadow-2xl border-edge bg-surface/95 backdrop-blur-xl">
 	<!-- Header -->
 	<div class="flex flex-col gap-2 text-center items-center">
 		<div class="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 mb-1">
@@ -42,13 +42,13 @@
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
 			</svg>
 		</div>
-		<h2 class="text-2xl font-bold tracking-tight text-white">Sign In to UMH</h2>
-		<p class="text-xs text-gray-400">Enter your credentials to access your personal media and files</p>
+		<h2 class="text-2xl font-bold tracking-tight text-ink">Sign In to UMH</h2>
+		<p class="text-xs text-ink-muted">Enter your credentials to access your personal media and files</p>
 	</div>
 
 	<!-- Error Alert -->
 	{#if errorMessage}
-		<div class="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-xs text-red-400 flex items-center gap-2">
+		<div class="rounded-lg bg-red-500/10 border border-red-500/35 p-3 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
 			<svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
 			</svg>
@@ -90,11 +90,11 @@
 
 	<!-- Footer / Switch to Bootstrap -->
 	{#if onSwitchToBootstrap && auth.bootstrapPending}
-		<div class="text-center pt-2 border-t border-gray-800">
+		<div class="text-center pt-2 border-t border-edge">
 			<button
 				type="button"
 				onclick={onSwitchToBootstrap}
-				class="text-xs text-blue-400 hover:text-blue-300 font-medium transition-colors"
+				class="text-xs text-accent hover:text-accent-hover font-medium transition-colors"
 			>
 				First time setup? Redeem single-use bootstrap token →
 			</button>

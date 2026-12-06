@@ -211,6 +211,18 @@ impl WatchHistoryManager {
         lock.remove(&key).is_some()
     }
 
+    /// Retrieves all watch progress records for a profile, sorted by most recently played.
+    pub fn get_profile_history(&self, profile_id: &str) -> Vec<WatchProgress> {
+        let lock = self.records.read().expect("Watch history lock poisoned");
+        let mut records: Vec<WatchProgress> = lock
+            .values()
+            .filter(|p| p.profile_id == profile_id)
+            .cloned()
+            .collect();
+        records.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
+        records
+    }
+
     /// Retrieves all in-progress items for a profile, sorted by most recently played.
     pub fn get_continue_watching(&self, profile_id: &str, limit: usize) -> Vec<WatchProgress> {
         let lock = self.records.read().expect("Watch history lock poisoned");

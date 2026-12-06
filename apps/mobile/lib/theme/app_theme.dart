@@ -13,11 +13,63 @@ class AppTheme {
   static const Color warning = Color(0xFFF59E0B);
   static const Color danger = Color(0xFFEF4444);
 
+  static ThemeData get lightTheme {
+    const lightBg = Color(0xFFF8FAFC);
+    const lightSurface = Color(0xFFFFFFFF);
+    const lightBorder = Color(0xFFE2E8F0);
+    const lightAccent = Color(0xFF0284C7);
+    const lightText = Color(0xFF0F172A);
+    const lightMuted = Color(0xFF475569);
+
+    return ThemeData(
+      brightness: Brightness.light,
+      scaffoldBackgroundColor: lightBg,
+      primaryColor: lightAccent,
+      focusColor: lightAccent.withAlpha(45),
+      colorScheme: const ColorScheme.light(
+        primary: lightAccent,
+        secondary: accentPurple,
+        surface: lightSurface,
+        error: danger,
+        onPrimary: Colors.white,
+        onSurface: lightText,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: lightSurface,
+        foregroundColor: lightText,
+        elevation: 0,
+        centerTitle: false,
+        titleTextStyle: TextStyle(
+          color: lightText,
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+          letterSpacing: 0.5,
+        ),
+      ),
+      bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+        backgroundColor: lightSurface,
+        selectedItemColor: lightAccent,
+        unselectedItemColor: lightMuted,
+        type: BottomNavigationBarType.fixed,
+        elevation: 8,
+      ),
+      cardTheme: CardThemeData(
+        color: lightSurface,
+        elevation: 1,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: lightBorder, width: 1),
+        ),
+      ),
+    );
+  }
+
   static ThemeData get darkTheme {
     return ThemeData(
       brightness: Brightness.dark,
       scaffoldBackgroundColor: background,
       primaryColor: accent,
+      focusColor: accent.withAlpha(45),
       colorScheme: const ColorScheme.dark(
         primary: accent,
         secondary: accentPurple,

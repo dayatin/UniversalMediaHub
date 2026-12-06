@@ -179,11 +179,15 @@ class WebSocketClient {
 				}
 				break;
 
-			case 'Event':
-				if (message.topic) {
-					this.dispatch(message.topic, message.payload, message);
+			case 'Event': {
+				const envelope = message.data;
+				const topic = envelope?.topic ?? message.topic;
+				const payload = envelope ? envelope.payload : message.payload;
+				if (topic) {
+					this.dispatch(topic, payload, message);
 				}
 				break;
+			}
 		}
 	}
 
@@ -237,9 +241,42 @@ class WebSocketClient {
 	}
 
 	public send(message: ClientMessage) {
-		if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-			this.ws.send(JSON.stringify(message));
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+		// Translate UI client message into Rust server `ClientMessage` schema (`action` + `data`)
+		let wirePayload: Record<string, unknown>;
+		switch (message.type) {
+			case 'Authenticate':
+				wirePayload = { action: 'Authenticate', data: { token: message.token ?? '' } };
+				break;
+			case 'Subscribe':
+				wirePayload = {
+					action: 'Subscribe',
+					data: { topics: message.topics ?? (message.topic ? [message.topic] : []) }
+				};
+				break;
+			case 'Unsubscribe':
+				wirePayload = {
+					action: 'Unsubscribe',
+					data: { topics: message.topics ?? (message.topic ? [message.topic] : []) }
+				};
+				break;
+			case 'Ping':
+				wirePayload = { action: 'Ping', data: { nonce: null } };
+				break;
+			case 'PlaybackHeartbeat':
+				wirePayload = {
+					action: 'PlaybackHeartbeat',
+					data: {
+						session_id: message.session_id ?? '',
+						position_secs: message.position_secs ?? 0,
+						duration_secs: message.duration_secs ?? 0,
+						is_paused: message.state === 'Paused'
+					}
+				};
+				break;
 		}
+		this.ws.send(JSON.stringify(wirePayload));
 	}
 
 	public sendPlaybackHeartbeat(session_id: string, position_secs: number, duration_secs: number, state = 'Playing') {

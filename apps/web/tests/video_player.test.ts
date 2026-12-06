@@ -197,4 +197,95 @@ describe('Streaming REST API Client (Subphase 2.2.7)', () => {
 
 		vi.restoreAllMocks();
 	});
+
+	it('scales initial ABR network bitrate estimate based on connection quality and saveData', () => {
+		const origNav = globalThis.navigator;
+		vi.stubGlobal('navigator', {
+			connection: { effectiveType: '2g', saveData: false, downlink: 0.3, rtt: 400 }
+		});
+		expect(playerStore.estimateInitialNetworkBps()).toBe(350_000);
+
+		vi.stubGlobal('navigator', {
+			connection: { effectiveType: '3g', saveData: false, downlink: 1.5, rtt: 150 }
+		});
+		expect(playerStore.estimateInitialNetworkBps()).toBe(900_000);
+
+		vi.stubGlobal('navigator', {
+			connection: { effectiveType: '4g', saveData: false, downlink: 10, rtt: 30 }
+		});
+		expect(playerStore.estimateInitialNetworkBps()).toBe(7_000_000);
+
+		vi.stubGlobal('navigator', origNav);
+	});
+
+	it('cycles GPU detail enhancer modes and auto-activates for 480p/360p/240p streams', () => {
+		playerStore.upscaleMode = 'auto';
+		playerStore.activeQualityLabel = '1080p';
+		expect(playerStore.isUpscaleActive).toBe(false);
+
+		playerStore.activeQualityLabel = '360p (0.6 Mbps)';
+		expect(playerStore.isUpscaleActive).toBe(true);
+
+		playerStore.activeQualityLabel = '240p (0.3 Mbps)';
+		expect(playerStore.isUpscaleActive).toBe(true);
+
+		playerStore.cycleUpscaleMode(); // -> on
+		playerStore.activeQualityLabel = '1080p';
+		expect(playerStore.upscaleMode).toBe('on');
+		expect(playerStore.isUpscaleActive).toBe(true);
+
+		playerStore.cycleUpscaleMode(); // -> off
+		playerStore.activeQualityLabel = '240p';
+		expect(playerStore.upscaleMode).toBe('off');
+		expect(playerStore.isUpscaleActive).toBe(false);
+
+		playerStore.cycleUpscaleMode(); // -> auto
+		expect(playerStore.upscaleMode).toBe('auto');
+	});
+
+	it('populates embedded audio & subtitle tracks from session and switches audio track preserving position', async () => {
+		const trackSession: StreamingSession = {
+			...mockSession,
+			id: 'sess-tracks-1',
+			audio_streams: [
+				{ stream_index: 1, codec: 'Aac', channels: 'Stereo', language: 'eng', title: 'English Stereo', is_default: true },
+				{ stream_index: 2, codec: 'Ac3', channels: 'Surround51', language: 'jpn', title: 'Japanese Original', is_default: false }
+			],
+			subtitle_streams: [
+				{ stream_index: 3, codec: 'SubRip', language: 'eng', title: 'English SDH', is_default: true, is_forced: false, is_sdh: true, is_external: false }
+			],
+			selected_audio_index: 1,
+			selected_subtitle_index: null
+		};
+		const switchedSession: StreamingSession = {
+			...trackSession,
+			id: 'sess-tracks-2',
+			selected_audio_index: 2
+		};
+
+		vi.spyOn(mediaApi, 'getWatchProgress').mockRejectedValue(new Error('not found'));
+		const startSpy = vi
+			.spyOn(streamingApi, 'startSession')
+			.mockResolvedValueOnce(trackSession)
+			.mockResolvedValueOnce(switchedSession);
+
+		await playerStore.loadAndPlay('mov-1', 'v-1080p', 'Track Test', '');
+		expect(playerStore.audioTracks.length).toBe(2);
+		expect(playerStore.audioTracks[1].label).toContain('JPN');
+		expect(playerStore.subtitleTracks.length).toBe(1);
+		expect(playerStore.subtitleTracks[0].label).toContain('SDH');
+		expect(playerStore.selectedAudioTrackId).toBe(1);
+
+		playerStore.currentTime = 42;
+		await playerStore.switchAudioTrack(2);
+
+		expect(startSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				replace_session_id: 'sess-tracks-1',
+				options: expect.objectContaining({ selected_audio_index: 2 })
+			})
+		);
+		expect(playerStore.selectedAudioTrackId).toBe(2);
+		expect(playerStore.currentTime).toBe(42);
+	});
 });

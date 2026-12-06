@@ -3,7 +3,11 @@
 	import Hls from 'hls.js';
 	import { playerStore } from '../../stores/player.svelte';
 	import { streamingApi } from '../../api/streaming';
+	import { api } from '../../api/client';
+	import { toast } from '../../stores/toast.svelte';
 	import { mediaStore } from '../../stores/media.svelte';
+	import { castStore } from '../../stores/casting.svelte';
+	import { formatCastTime } from '../../types/casting';
 	import Button from '../Button.svelte';
 
 	let videoElement = $state<HTMLVideoElement | null>(null);
@@ -11,18 +15,38 @@
 	let hlsInstance: Hls | null = null;
 	let isScrubbing = $state<boolean>(false);
 	let scrubTime = $state<number>(0);
+	let bufferedSecs = $state<number>(0);
 	let isSettingsOpen = $state<boolean>(false);
 	let isSubtitlesOpen = $state<boolean>(false);
 	let isAudioOpen = $state<boolean>(false);
+	let lastErrorRecoveryAt = 0;
 
 	let initializedSessionId: string | null = null;
 
+	function handlePageUnload() {
+		const sid = playerStore.activeSession?.id;
+		if (!sid) return;
+		const token = api.getAccessToken();
+		const url = `${api.getBaseUrl()}/api/v1/streaming/sessions/${encodeURIComponent(sid)}`;
+		try {
+			void fetch(url, {
+				method: 'DELETE',
+				headers: token ? { Authorization: `Bearer ${token}` } : {},
+				keepalive: true
+			});
+		} catch {
+			// Ignore unload cleanup errors
+		}
+	}
+
 	onMount(() => {
 		window.addEventListener('keydown', handleKeydown);
+		window.addEventListener('pagehide', handlePageUnload);
 	});
 
 	onDestroy(() => {
 		window.removeEventListener('keydown', handleKeydown);
+		window.removeEventListener('pagehide', handlePageUnload);
 		cleanupPlayer();
 	});
 
@@ -41,6 +65,35 @@
 		}
 	});
 
+	$effect(() => {
+		if (castStore.isCastingMedia(playerStore.mediaId) && videoElement && !videoElement.paused) {
+			videoElement.pause();
+			playerStore.status = 'paused';
+		}
+	});
+
+	$effect(() => {
+		const el = videoElement;
+		const subId = playerStore.selectedSubtitleTrackId;
+		if (!el || !el.textTracks) return;
+		for (let i = 0; i < el.textTracks.length; i++) {
+			el.textTracks[i].mode = subId >= 0 ? 'showing' : 'disabled';
+		}
+	});
+
+	function selectSubtitle(id: number) {
+		playerStore.setSubtitleTrack(id);
+		isSubtitlesOpen = false;
+		playerStore.resetControlsTimeout();
+		void playerStore.sendHeartbeat();
+	}
+
+	async function selectAudio(id: number) {
+		isAudioOpen = false;
+		playerStore.resetControlsTimeout();
+		await playerStore.switchAudioTrack(id);
+	}
+
 	function setupPlayer() {
 		if (!videoElement || !playerStore.activeSession) return;
 
@@ -54,11 +107,24 @@
 			videoElement.load();
 			void videoElement.play().catch(() => { playerStore.status = 'paused'; });
 		} else if (Hls.isSupported()) {
+			const estimatedBps = playerStore.estimateInitialNetworkBps();
+
 			hlsInstance = new Hls({
 				enableWorker: true,
 				lowLatencyMode: false,
 				backBufferLength: 60,
-				maxBufferLength: 30
+				maxBufferLength: 24,
+				maxMaxBufferLength: 60,
+				highBufferWatchdogPeriod: 2,
+				nudgeMaxRetry: 5,
+				startLevel: -1,
+				abrEwmaDefaultEstimate: estimatedBps,
+				abrEwmaFastLive: 3.0,
+				abrEwmaSlowLive: 9.0,
+				abrEwmaFastVoD: 3.0,
+				abrEwmaSlowVoD: 9.0,
+				abrBandWidthFactor: 0.85,
+				abrBandWidthUpFactor: 0.65
 			});
 
 			hlsInstance.loadSource(masterUrl);
@@ -67,7 +133,9 @@
 			hlsInstance.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
 				playerStore.qualityLevels = data.levels.map((lvl, idx) => ({
 					index: idx,
-					label: `${lvl.height}p`,
+					label: lvl.bitrate
+						? `${lvl.height}p (${(lvl.bitrate / 1_000_000).toFixed(1)} Mbps)`
+						: `${lvl.height}p`,
 					bitrate: lvl.bitrate,
 					width: lvl.width,
 					height: lvl.height
@@ -80,19 +148,78 @@
 				void videoElement!.play().catch(() => { playerStore.status = 'paused'; });
 			});
 
+			hlsInstance.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+				const lvl = hlsInstance?.levels[data.level];
+				if (lvl) {
+					playerStore.activeQualityLabel = `${lvl.height}p`;
+					playerStore.networkEstimateKbps = Math.round(
+						(hlsInstance?.bandwidthEstimate || lvl.bitrate || 0) / 1000
+					);
+				}
+			});
+
+			hlsInstance.on(Hls.Events.FRAG_LOADED, (_, data) => {
+				const bw = hlsInstance?.bandwidthEstimate;
+				if (bw && Number.isFinite(bw)) {
+					playerStore.networkEstimateKbps = Math.round(bw / 1000);
+				}
+				const loading = data.frag?.stats?.loading;
+				if (loading && loading.first - loading.start > 800 && hlsInstance && hlsInstance.loadLevel > 0) {
+					// High latency detected: cap upward jump conservatively on slow WAN links
+					const lower = Math.max(0, hlsInstance.loadLevel - 1);
+					hlsInstance.nextLoadLevel = lower;
+				}
+			});
+
 			hlsInstance.on(Hls.Events.ERROR, (_, data) => {
+				if (!hlsInstance) return;
+				const stepDownOrLowest = (): boolean => {
+					if (!hlsInstance || !hlsInstance.levels.length) return false;
+					const cur = hlsInstance.loadLevel >= 0 ? hlsInstance.loadLevel : hlsInstance.currentLevel;
+					if (cur > 0) {
+						const lower = Math.max(0, cur - 1);
+						hlsInstance.nextLoadLevel = lower;
+						hlsInstance.currentLevel = lower;
+						playerStore.selectedQualityIndex = -1;
+						playerStore.abrDowngradeCount += 1;
+						const label = hlsInstance.levels[lower]?.height ? `${hlsInstance.levels[lower].height}p` : 'lowest profile';
+						toast.info('Adaptive Downgrade', `Stepping down to ${label} to preserve smooth playback`);
+						return true;
+					}
+					return false;
+				};
+
+				if (
+					data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
+					data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT
+				) {
+					stepDownOrLowest();
+				}
+
 				if (data.fatal) {
+					const now = Date.now();
 					switch (data.type) {
 						case Hls.ErrorTypes.NETWORK_ERROR:
-							hlsInstance?.startLoad();
+							stepDownOrLowest();
+							if (now - lastErrorRecoveryAt > 1500) {
+								lastErrorRecoveryAt = now;
+								hlsInstance.startLoad();
+							}
 							break;
 						case Hls.ErrorTypes.MEDIA_ERROR:
-							hlsInstance?.recoverMediaError();
+							if (now - lastErrorRecoveryAt > 1500) {
+								lastErrorRecoveryAt = now;
+								hlsInstance.recoverMediaError();
+							}
 							break;
 						default:
-							playerStore.status = 'error';
-							playerStore.errorMessage = `HLS Fatal Error: ${data.details}`;
-							cleanupPlayer();
+							if (!stepDownOrLowest()) {
+								playerStore.status = 'error';
+								playerStore.errorMessage = `HLS Fatal Error: ${data.details}`;
+								cleanupPlayer();
+							} else {
+								hlsInstance.startLoad();
+							}
 							break;
 					}
 				}
@@ -121,9 +248,29 @@
 
 	function handleTimeUpdate() {
 		if (!videoElement || isScrubbing) return;
-		playerStore.currentTime = videoElement.currentTime;
-		if (videoElement.duration && !isNaN(videoElement.duration)) {
-			playerStore.duration = videoElement.duration;
+		const ct = videoElement.currentTime;
+		if (Number.isFinite(ct) && ct >= 0) {
+			playerStore.currentTime = ct;
+		}
+		if (videoElement.seekable && videoElement.seekable.length > 0) {
+			bufferedSecs = videoElement.seekable.end(videoElement.seekable.length - 1);
+		}
+		if (videoElement.buffered && videoElement.buffered.length > 0 && Number.isFinite(ct)) {
+			for (let i = 0; i < videoElement.buffered.length; i++) {
+				if (ct >= videoElement.buffered.start(i) && ct <= videoElement.buffered.end(i)) {
+					playerStore.bufferAheadSecs = Math.max(
+						0,
+						Math.round((videoElement.buffered.end(i) - ct) * 10) / 10
+					);
+					break;
+				}
+			}
+		}
+		// Keep catalog probed duration locked so progressive HLS event growth never fluctuates timeline;
+		// only adopt videoElement.duration when no probed duration exists or actual duration exceeds estimate.
+		const vd = videoElement.duration;
+		if (Number.isFinite(vd) && vd > 0 && (playerStore.duration <= 0 || vd > playerStore.duration)) {
+			playerStore.duration = Math.round(vd);
 		}
 	}
 
@@ -141,7 +288,18 @@
 
 	function seek(seconds: number) {
 		if (!videoElement) return;
-		const target = Math.max(0, Math.min(seconds, playerStore.duration || 0));
+		let target = Math.max(0, Math.min(seconds, playerStore.duration || seconds));
+		if (
+			playerStore.activeSession?.category !== 'DirectPlay' &&
+			videoElement.seekable &&
+			videoElement.seekable.length > 0
+		) {
+			const maxSeekable = videoElement.seekable.end(videoElement.seekable.length - 1);
+			if (target > maxSeekable && maxSeekable > 0) {
+				target = Math.max(0, maxSeekable - 0.5);
+				toast.info('Encoding Ahead', `Jumped to furthest transcoded position (${mediaStore.formatDuration(Math.round(target))})`);
+			}
+		}
 		videoElement.currentTime = target;
 		playerStore.currentTime = target;
 		playerStore.resetControlsTimeout();
@@ -182,6 +340,10 @@
 	function changeQuality(index: number) {
 		playerStore.setQuality(index);
 		if (hlsInstance) {
+			if (index === -1) {
+				hlsInstance.autoLevelCapping = -1;
+				hlsInstance.nextLoadLevel = -1;
+			}
 			hlsInstance.currentLevel = index;
 		}
 		isSettingsOpen = false;
@@ -250,16 +412,31 @@
 {#if playerStore.activeSession}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div
+		id="umh-player-root"
 		bind:this={containerElement}
-		class="fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden font-sans group"
+		class="umh-video-theater fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden font-sans group"
 		role="region"
 		aria-label="Media Player"
 		onmousemove={() => playerStore.resetControlsTimeout()}
 	>
+		<!-- Zero-copy compositor GPU sharpening SVG filter (Edge-Adaptive Detail Recovery for <=480p ABR) -->
+		<svg class="sr-only w-0 h-0" aria-hidden="true">
+			<defs>
+				<filter id="umh-cas-upscale" color-interpolation-filters="sRGB">
+					<feConvolveMatrix
+						order="3"
+						kernelMatrix="0 -0.22 0 -0.22 1.88 -0.22 0 -0.22 0"
+						preserveAlpha="true"
+					/>
+				</filter>
+			</defs>
+		</svg>
+
 		<!-- Native HTML5 Video Element -->
 		<video
 			bind:this={videoElement}
 			class="w-full h-full object-contain cursor-pointer"
+			style:filter={playerStore.isUpscaleActive ? 'url(#umh-cas-upscale) contrast(1.04) saturate(1.04)' : 'none'}
 			playsinline
 			ontimeupdate={handleTimeUpdate}
 			onwaiting={() => { playerStore.status = 'buffering'; }}
@@ -272,11 +449,15 @@
 			onclick={togglePlay}
 		>
 			{#if playerStore.selectedSubtitleTrackId >= 0 && playerStore.mediaId}
-				<track
-					kind="subtitles"
-					src={streamingApi.getSubtitleUrl(playerStore.mediaId, playerStore.selectedSubtitleTrackId)}
-					default
-				/>
+				{#key playerStore.selectedSubtitleTrackId}
+					<track
+						kind="subtitles"
+						srclang={playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.language || 'en'}
+						label={playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.label || 'Subtitles'}
+						src={streamingApi.getSubtitleUrl(playerStore.mediaId, playerStore.selectedSubtitleTrackId)}
+						default
+					/>
+				{/key}
 			{/if}
 		</video>
 
@@ -303,6 +484,67 @@
 			</div>
 		{/if}
 
+		<!-- Remote Cast Session Theater Controller Overlay -->
+		{#if castStore.isCastingMedia(playerStore.mediaId) && castStore.activeCastSession}
+			{@const cs = castStore.activeCastSession}
+			<div class="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/85 backdrop-blur-md p-6 text-center space-y-5 pointer-events-auto">
+				<div class="w-16 h-16 rounded-2xl bg-indigo-500/20 border border-indigo-400/40 text-indigo-300 flex items-center justify-center">
+					<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2 16.1A5 5 0 015.9 20M2 12.05A9 9 0 019.95 20M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6" />
+					</svg>
+				</div>
+				<div class="space-y-1 max-w-lg">
+					<p class="text-xs uppercase tracking-widest text-indigo-300 font-semibold">
+						Casting on {cs.target_name} ({cs.playback_state})
+					</p>
+					<h2 class="text-xl font-bold text-white">{cs.title}</h2>
+					{#if cs.subtitle}
+						<p class="text-xs text-slate-300">{cs.subtitle}</p>
+					{/if}
+					<p class="text-xs font-mono text-slate-400 pt-1">
+						{formatCastTime(cs.position_secs)} / {formatCastTime(cs.duration_secs)} · {cs.transport_status}
+					</p>
+				</div>
+				<div class="flex flex-wrap items-center justify-center gap-2">
+					<button
+						type="button"
+						class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 transition-colors"
+						onclick={() => void castStore.skipBy(-15)}
+					>
+						-15s
+					</button>
+					<Button size="sm" variant="primary" onclick={() => void castStore.togglePlayPause()}>
+						{cs.playback_state === 'Playing' ? 'Pause TV' : 'Play TV'}
+					</Button>
+					<button
+						type="button"
+						class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 transition-colors"
+						onclick={() => void castStore.skipBy(15)}
+					>
+						+15s
+					</button>
+					<button
+						type="button"
+						class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 transition-colors"
+						onclick={async () => {
+							const pos = cs.position_secs;
+							await castStore.stopSession();
+							seek(pos);
+							if (videoElement && videoElement.paused) {
+								void videoElement.play().catch(() => {});
+								playerStore.status = 'playing';
+							}
+						}}
+					>
+						Resume Here
+					</button>
+					<Button size="sm" variant="danger" onclick={() => void castStore.stopSession()}>
+						Stop Cast
+					</Button>
+				</div>
+			</div>
+		{/if}
+
 		<!-- Controls Overlay Layer (auto-hides on inactivity) -->
 		<div
 			class="absolute inset-0 flex flex-col justify-between p-6 pointer-events-none transition-opacity duration-300 {playerStore.isControlsVisible ? 'opacity-100' : 'opacity-0'}"
@@ -323,6 +565,15 @@
 				<div class="flex items-center space-x-3">
 					<div class="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
 						{playerStore.activeSession?.category || 'HLS ABR'}
+					</div>
+					<div class="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700">
+						<span>{playerStore.activeQualityLabel}</span>
+						{#if playerStore.networkEstimateKbps > 0}
+							<span>• {playerStore.networkEstimateKbps} kbps</span>
+						{/if}
+						{#if playerStore.bufferAheadSecs > 0}
+							<span>• {playerStore.bufferAheadSecs}s buf</span>
+						{/if}
 					</div>
 					<button
 						type="button"
@@ -350,31 +601,42 @@
 
 			<!-- Bottom Control Panel -->
 			<div class="pointer-events-auto bg-gradient-to-t from-black/90 via-black/50 to-transparent p-4 -m-6 mt-0 space-y-3">
-				<!-- Scrubber / Timeline -->
+				<!-- Scrubber / Timeline with live encoded frontier indicator -->
 				<div class="relative flex items-center group/scrubber cursor-pointer">
+					{#if playerStore.duration > 0 && bufferedSecs > 0}
+						<div
+							class="absolute left-0 h-1.5 bg-blue-400/35 rounded-lg pointer-events-none"
+							style="width: {Math.min(100, Math.round((bufferedSecs / playerStore.duration) * 100))}%"
+						></div>
+					{/if}
 					<input
 						type="range"
 						min="0"
 						max={playerStore.duration || 100}
 						step="0.5"
-						value={playerStore.currentTime}
+						value={isScrubbing ? scrubTime : playerStore.currentTime}
+						onmousedown={() => { isScrubbing = true; scrubTime = playerStore.currentTime; }}
+						onmouseup={() => { isScrubbing = false; }}
 						oninput={(e) => {
 							const target = e.target as HTMLInputElement;
-							seek(parseFloat(target.value));
+							const val = parseFloat(target.value);
+							scrubTime = val;
+							seek(val);
 						}}
-						class="w-full h-1.5 bg-slate-700/80 rounded-lg appearance-none cursor-pointer accent-blue-500 hover:h-2.5 transition-all duration-150 focus:outline-none"
+						onchange={() => { isScrubbing = false; }}
+						class="relative z-10 w-full h-1.5 bg-slate-700/80 rounded-lg appearance-none cursor-pointer accent-blue-500 hover:h-2.5 transition-all duration-150 focus:outline-none"
 						aria-label="Playback scrubber"
 					/>
 				</div>
 
 				<!-- Action Buttons & Badges -->
-				<div class="flex items-center justify-between text-white text-xs">
+				<div class="flex flex-wrap items-center justify-between gap-2 text-white text-xs">
 					<!-- Left Section: Play/Pause, Skips, Time -->
-					<div class="flex items-center space-x-3">
+					<div class="flex items-center gap-1 sm:gap-2.5 min-w-0">
 						<!-- Play / Pause -->
 						<button
 							type="button"
-							class="w-9 h-9 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/25 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400"
+							class="w-9 h-9 shrink-0 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/25 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400"
 							onclick={togglePlay}
 							aria-label={playerStore.status === 'playing' ? 'Pause' : 'Play'}
 						>
@@ -439,19 +701,90 @@
 								step="0.05"
 								value={playerStore.isMuted ? 0 : playerStore.volume}
 								oninput={handleVolumeChange}
-								class="w-16 h-1 bg-slate-700 rounded appearance-none accent-blue-500 cursor-pointer"
+								class="hidden sm:block w-16 h-1 bg-slate-700 rounded appearance-none accent-blue-500 cursor-pointer"
 								aria-label="Volume slider"
 							/>
 						</div>
 
 						<!-- Time Display -->
-						<div class="text-xs font-mono text-slate-300 ml-2">
+						<div class="text-[11px] sm:text-xs font-mono text-slate-300 ml-1 sm:ml-2 whitespace-nowrap">
 							{mediaStore.formatDuration(Math.round(playerStore.currentTime))} / {mediaStore.formatDuration(Math.round(playerStore.duration))}
 						</div>
 					</div>
 
-					<!-- Right Section: Quality, Subtitles, Audio, Speed, Fullscreen -->
-					<div class="flex items-center space-x-2">
+					<!-- Right Section: Quality, Subtitles, Audio, Enhance, Speed, Fullscreen -->
+					<div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+						<!-- Subtitles / CC Menu -->
+						{#if playerStore.subtitleTracks.length > 0}
+							<div class="relative">
+								<button
+									type="button"
+									class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.selectedSubtitleTrackId >= 0 ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+									onclick={() => {
+										isSubtitlesOpen = !isSubtitlesOpen;
+										isAudioOpen = false;
+										isSettingsOpen = false;
+									}}
+									aria-label="Subtitles"
+									title="Select Embedded or Sidecar Subtitle Track"
+								>
+									CC{playerStore.selectedSubtitleTrackId >= 0 ? `: ${playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.language?.toUpperCase() || 'On'}` : ''}
+								</button>
+								{#if isSubtitlesOpen}
+									<div class="absolute bottom-full right-0 mb-2 w-48 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
+										<button
+											type="button"
+											class="w-full text-left px-2 py-1 rounded text-xs {playerStore.selectedSubtitleTrackId === -1 ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+											onclick={() => selectSubtitle(-1)}
+										>
+											Off
+										</button>
+										{#each playerStore.subtitleTracks as sub}
+											<button
+												type="button"
+												class="w-full text-left px-2 py-1 rounded text-xs truncate {playerStore.selectedSubtitleTrackId === sub.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+												onclick={() => selectSubtitle(sub.id)}
+											>
+												{sub.label}
+											</button>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						<!-- Audio Track Menu -->
+						{#if playerStore.audioTracks.length > 0}
+							<div class="relative">
+								<button
+									type="button"
+									class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
+									onclick={() => {
+										isAudioOpen = !isAudioOpen;
+										isSubtitlesOpen = false;
+										isSettingsOpen = false;
+									}}
+									aria-label="Audio track"
+									title="Select Audio Stream"
+								>
+									Audio: {playerStore.audioTracks.find((t) => t.id === playerStore.selectedAudioTrackId)?.language?.toUpperCase() || `#${playerStore.selectedAudioTrackId}`}
+								</button>
+								{#if isAudioOpen}
+									<div class="absolute bottom-full right-0 mb-2 w-52 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
+										{#each playerStore.audioTracks as aud}
+											<button
+												type="button"
+												class="w-full text-left px-2 py-1 rounded text-xs truncate {playerStore.selectedAudioTrackId === aud.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+												onclick={() => { void selectAudio(aud.id); }}
+											>
+												{aud.label}
+											</button>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/if}
+
 						<!-- Quality Dropdown -->
 						{#if playerStore.qualityLevels.length > 0}
 							<div class="relative">
@@ -460,7 +793,9 @@
 									class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
 									onclick={() => { isSettingsOpen = !isSettingsOpen; }}
 								>
-									{playerStore.selectedQualityIndex === -1 ? 'Auto' : playerStore.qualityLevels[playerStore.selectedQualityIndex]?.label || 'Quality'}
+									{playerStore.selectedQualityIndex === -1
+										? `Auto (${playerStore.activeQualityLabel})`
+										: playerStore.qualityLevels[playerStore.selectedQualityIndex]?.label || 'Quality'}
 								</button>
 								{#if isSettingsOpen}
 									<div class="absolute bottom-full right-0 mb-2 w-36 bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
@@ -485,6 +820,17 @@
 							</div>
 						{/if}
 
+						<!-- GPU Detail / Sharpen Enhancer Toggle -->
+						<button
+							type="button"
+							class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.isUpscaleActive ? 'bg-indigo-600/80 text-white border border-indigo-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+							onclick={() => playerStore.cycleUpscaleMode()}
+							aria-label="Toggle GPU Detail Enhancer"
+							title="Client GPU Edge-Adaptive Sharpening (Auto enables on 240p-480p streams)"
+						>
+							Enhance: {playerStore.upscaleMode === 'auto' ? 'Auto' : playerStore.upscaleMode === 'on' ? 'On' : 'Off'}
+						</button>
+
 						<!-- Speed Selector -->
 						<button
 							type="button"
@@ -498,6 +844,24 @@
 							title="Playback Speed"
 						>
 							{playerStore.playbackRate}x
+						</button>
+
+						<!-- Cast to TV / Receiver Picker -->
+						<button
+							type="button"
+							class="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 transition-colors {castStore.selectedTarget
+								? 'bg-indigo-600/80 text-white border border-indigo-400/50'
+								: 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+							onclick={() => castStore.openPicker(true)}
+							aria-label="Cast to TV"
+							title={castStore.selectedTarget ? `Cast Target: ${castStore.selectedTarget.name}` : 'Select LAN TV or Cast Receiver'}
+						>
+							<svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2 16.1A5 5 0 015.9 20M2 12.05A9 9 0 019.95 20M2 8V6a2 2 0 012-2h16a2 2 0 012 2v12a2 2 0 01-2 2h-6" />
+							</svg>
+							<span class="hidden sm:inline max-w-[96px] truncate">
+								{castStore.selectedTarget ? castStore.selectedTarget.name : 'Cast'}
+							</span>
 						</button>
 
 						<!-- Fullscreen Toggle -->

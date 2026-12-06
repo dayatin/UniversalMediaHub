@@ -11,11 +11,11 @@
 	let { variant = 'neutral', size = 'sm', class: className = '', children }: Props = $props();
 
 	const variantClasses = {
-		success: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-		warning: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-		danger: 'bg-red-500/15 text-red-400 border-red-500/30',
-		info: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
-		neutral: 'bg-gray-800 text-gray-300 border-gray-700'
+		success: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35',
+		warning: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35',
+		danger: 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/35',
+		info: 'bg-accent/15 text-accent dark:text-blue-300 border-accent/35',
+		neutral: 'bg-surface-elevated text-ink-secondary border-edge'
 	};
 
 	const sizeClasses = {

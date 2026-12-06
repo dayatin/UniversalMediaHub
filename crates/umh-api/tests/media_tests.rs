@@ -481,3 +481,134 @@ async fn test_continue_watching_and_next_up_recommendations() {
     .await;
     assert_eq!(cw_after.as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn test_watch_history_list_and_photo_file_endpoint() {
+    use umh_media::models::Photo;
+
+    let state = AppState::test_state();
+    let token = create_auth_token(&state, "photo_user", AccountRole::StandardUser);
+
+    let temp_dir = std::env::temp_dir().join("umh_photo_preview_test");
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let img_path = temp_dir.join("sample_preview.png");
+    let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    std::fs::write(&img_path, &png_bytes).unwrap();
+
+    {
+        let mut catalog = state.media_catalog.write().unwrap();
+        catalog.insert_photo(Photo {
+            id: "photo_sample_1".into(),
+            file_id: img_path.to_string_lossy().to_string(),
+            title: "Sample Preview".into(),
+            date_taken: None,
+            width: 800,
+            height: 600,
+            orientation: None,
+            camera_make: None,
+            camera_model: None,
+            lens_model: None,
+            iso: None,
+            exposure_time_sec: None,
+            f_number: None,
+            focal_length_mm: None,
+            has_gps: false,
+            thumbnail_path: None,
+        });
+    }
+
+    let app = build_router(state);
+
+    // 1. Mark item completed -> returned in GET /api/v1/media/watch-history
+    let (status, _) = send_request(
+        &app,
+        "POST",
+        "/api/v1/media/watch-history/completed",
+        Some(serde_json::json!({
+            "media_id": "mov_done_1",
+            "duration_secs": 3600
+        })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, history) = send_request(
+        &app,
+        "GET",
+        "/api/v1/media/watch-history",
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let hist_arr = history.as_array().unwrap();
+    assert_eq!(hist_arr.len(), 1);
+    assert_eq!(hist_arr[0]["media_id"], "mov_done_1");
+    assert_eq!(hist_arr[0]["state"], "Completed");
+
+    // 2. Serve photo bytes cleanly with inferred image/png MIME type
+    let req = axum::http::Request::builder()
+        .method("GET")
+        .uri(format!(
+            "/api/v1/media/photos/photo_sample_1/file?token={token}"
+        ))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .unwrap(),
+        "image/png"
+    );
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+    assert_eq!(body_bytes.as_ref(), png_bytes.as_slice());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_incremental_scan_skips_unchanged_files() {
+    let state = AppState::test_state();
+    let admin_token = create_auth_token(&state, "incr_admin", AccountRole::SuperAdmin);
+
+    let temp_dir = std::env::temp_dir().join("umh_incremental_scan_test");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::create_dir_all(&temp_dir);
+    std::fs::write(temp_dir.join("poster_sample.png"), b"fake_png_data").unwrap();
+
+    let app = build_router(state);
+    let scan_path = temp_dir.to_string_lossy().to_string();
+
+    // First incremental pass discovers & indexes the file (0 skipped)
+    let (status, first_res) = send_request(
+        &app,
+        "POST",
+        "/api/v1/media/scan",
+        Some(serde_json::json!({ "path": scan_path, "force_rescan": false })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(first_res["items_discovered"], 1);
+    assert_eq!(first_res["items_probed"], 1);
+    assert_eq!(first_res["items_skipped"], 0);
+
+    // Second incremental pass skips unchanged mtime cleanly
+    let (status, second_res) = send_request(
+        &app,
+        "POST",
+        "/api/v1/media/scan",
+        Some(serde_json::json!({ "path": temp_dir.to_string_lossy(), "force_rescan": false })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(second_res["items_discovered"], 1);
+    assert_eq!(second_res["items_probed"], 0);
+    assert_eq!(second_res["items_skipped"], 1);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

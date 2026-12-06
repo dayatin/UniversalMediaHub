@@ -68,4 +68,24 @@ void main() {
     expect(find.byType(NavigationRail), findsOneWidget);
     expect(find.byType(BottomNavigationBar), findsNothing);
   });
+
+  testWidgets('UmhMobileApp extends NavigationRail on expanded tablet & handles 2x font scaling', (tester) async {
+    tester.view.physicalSize = const Size(1100, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MediaQuery(
+          data: MediaQueryData(textScaler: TextScaler.linear(2.0)),
+          child: UmhMobileApp(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(rail.extended, isTrue);
+    expect(find.byType(BottomNavigationBar), findsNothing);
+  });
 }

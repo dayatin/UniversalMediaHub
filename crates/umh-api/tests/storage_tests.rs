@@ -325,3 +325,20 @@ async fn test_update_and_unmount_root() {
     // Cleanup
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_real_os_disk_capacity_probe_reports_volume_space() {
+    let temp_dir = std::env::temp_dir().join("umh_os_disk_cap_test");
+    let _ = fs::create_dir_all(&temp_dir);
+
+    let probed = umh_storage::StorageStudioManager::probe_os_disk_capacity(&temp_dir);
+    assert!(
+        probed.is_some(),
+        "Expected real OS disk capacity probe to return volume size on host"
+    );
+    let (total_bytes, avail_bytes) = probed.unwrap();
+    assert!(total_bytes > 0);
+    assert!(avail_bytes <= total_bytes);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

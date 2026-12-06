@@ -39,13 +39,13 @@
 		Suspended: {
 			label: 'Suspended (Background)',
 			variant: 'neutral',
-			dotClass: 'bg-gray-400',
+			dotClass: 'bg-ink-muted',
 			icon: 'M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z'
 		},
 		Offline: {
 			label: 'Offline / Unplugged',
 			variant: 'neutral',
-			dotClass: 'bg-gray-500',
+			dotClass: 'bg-ink-muted',
 			icon: 'M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636'
 		},
 		ReadOnlyLocked: {

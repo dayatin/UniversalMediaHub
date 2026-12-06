@@ -400,6 +400,7 @@ pub fn extract_container(path_or_filename: &str) -> String {
 
 /// Playback options supplied when evaluating a streaming decision.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlaybackRequestOptions {
     /// Desired audio stream index in the media container.
     pub selected_audio_index: Option<u32>,

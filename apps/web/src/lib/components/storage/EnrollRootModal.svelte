@@ -178,18 +178,18 @@
 		aria-modal="true"
 		aria-label="Enroll Storage Root"
 	>
-		<div class="relative w-full max-w-xl rounded-2xl border border-gray-800 bg-gray-900 shadow-2xl overflow-hidden flex flex-col">
+		<div class="relative w-full max-w-xl rounded-2xl border border-edge bg-surface shadow-2xl overflow-hidden flex flex-col">
 			<!-- Modal Header -->
-			<div class="flex items-center justify-between p-6 border-b border-gray-800 bg-gray-950/60">
+			<div class="flex items-center justify-between p-6 border-b border-edge bg-surface-inset">
 				<div class="flex items-center gap-3">
-					<div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+					<div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
 						<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
 						</svg>
 					</div>
 					<div class="flex flex-col">
-						<h3 class="text-base font-bold text-white tracking-tight">Enroll Storage Device Root</h3>
-						<span class="text-xs text-gray-400">Directory containment & VFS volume enrollment (FR-STR-001)</span>
+						<h3 class="text-base font-bold text-ink tracking-tight">Enroll Storage Device Root</h3>
+						<span class="text-xs text-ink-muted">Directory containment & VFS volume enrollment (FR-STR-001)</span>
 					</div>
 				</div>
 
@@ -197,7 +197,7 @@
 					type="button"
 					onclick={onClose}
 					aria-label="Close dialog"
-					class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+					class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 				>
 					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -207,8 +207,8 @@
 
 			<!-- Error / Success Alert -->
 			{#if errorMessage}
-				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-300 flex items-start gap-2.5">
-					<svg class="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-red-500/35 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
+					<svg class="w-4 h-4 text-status-danger flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
 					</svg>
 					<span class="leading-relaxed">{errorMessage}</span>
@@ -216,8 +216,8 @@
 			{/if}
 
 			{#if tokenSuccessMessage}
-				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-300 flex items-start gap-2.5">
-					<svg class="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<div class="mx-6 mt-5 p-3.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2.5">
+					<svg class="w-4 h-4 text-status-success flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
 					</svg>
 					<span class="leading-relaxed">{tokenSuccessMessage}</span>
@@ -226,10 +226,10 @@
 
 			<!-- Unauthenticated Admin Gate -->
 			{#if !auth.isAdmin}
-				<div class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
-					<div class="p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 flex flex-col gap-2 text-xs text-amber-200">
-						<div class="flex items-center gap-2 text-amber-300 font-bold text-sm">
-							<svg class="w-5 h-5 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<div class="p-4 sm:p-6 flex flex-col gap-5 overflow-y-auto max-h-[75dvh]">
+					<div class="p-4 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-col gap-2 text-xs text-amber-800 dark:text-amber-200">
+						<div class="flex items-center gap-2 text-amber-900 dark:text-amber-300 font-bold text-sm">
+							<svg class="w-5 h-5 text-status-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
 							</svg>
 							Host Administrator Authorization Required
@@ -237,7 +237,7 @@
 						<p class="leading-relaxed">
 							Enrolling physical drives, USB disks, or NAS folders requires Host Administrator permissions.
 							{#if auth.bootstrapPending}
-								Redeem the one-time token in <code class="bg-amber-950 px-1 py-0.5 rounded text-amber-200">data/setup_token.txt</code> for first-time setup, or sign in.
+								Redeem the one-time token in <code class="bg-amber-500/20 px-1 py-0.5 rounded font-mono">data/setup_token.txt</code> for first-time setup, or sign in.
 							{:else}
 								This host is already initialized — sign in with your administrator credentials below to enroll storage roots.
 							{/if}
@@ -245,7 +245,7 @@
 					</div>
 
 					<!-- Mode Tabs: Sign In vs First-Time Setup Token -->
-					<div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-gray-950 border border-gray-800">
+					<div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-surface-inset border border-edge">
 						<button
 							type="button"
 							onclick={() => {
@@ -253,8 +253,8 @@
 								errorMessage = null;
 							}}
 							class="py-2 px-3 rounded-lg text-xs font-semibold transition-all {authGateMode === 'login'
-								? 'bg-blue-600 text-white shadow-sm'
-								: 'text-gray-400 hover:text-white'}"
+								? 'bg-accent text-accent-ink shadow-sm'
+								: 'text-ink-muted hover:text-ink'}"
 						>
 							Sign In (Existing Admin)
 						</button>
@@ -265,8 +265,8 @@
 								errorMessage = null;
 							}}
 							class="py-2 px-3 rounded-lg text-xs font-semibold transition-all {authGateMode === 'bootstrap'
-								? 'bg-blue-600 text-white shadow-sm'
-								: 'text-gray-400 hover:text-white'}"
+								? 'bg-accent text-accent-ink shadow-sm'
+								: 'text-ink-muted hover:text-ink'}"
 						>
 							First-Time Setup Token
 						</button>
@@ -292,12 +292,12 @@
 									<button
 										type="button"
 										onclick={() => (authGateMode = 'bootstrap')}
-										class="text-xs text-blue-400 hover:text-blue-300 underline"
+										class="text-xs text-accent hover:text-accent-hover underline"
 									>
 										Need first-time setup? Use token
 									</button>
 								{:else}
-									<span class="text-[11px] text-gray-400">
+									<span class="text-[11px] text-ink-muted">
 										Initial setup already completed on this host.
 									</span>
 								{/if}
@@ -336,7 +336,7 @@
 								<button
 									type="button"
 									onclick={() => (authGateMode = 'login')}
-									class="text-xs text-blue-400 hover:text-blue-300 underline"
+									class="text-xs text-accent hover:text-accent-hover underline"
 								>
 									Already have an admin account? Sign In
 								</button>
@@ -351,7 +351,7 @@
 
 			{:else}
 				<!-- Authenticated: Enrollment Form -->
-				<form onsubmit={handleSubmit} class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
+				<form onsubmit={handleSubmit} class="p-4 sm:p-6 flex flex-col gap-5 overflow-y-auto max-h-[75dvh]">
 					<!-- Root Name -->
 					<Input
 						label="Volume Display Name"
@@ -371,54 +371,54 @@
 
 						<!-- Quick-Fill Presets -->
 						<div class="flex flex-col gap-1.5 pt-1">
-							<span class="text-[11px] font-medium text-gray-400">Quick-Fill Directory Presets:</span>
+							<span class="text-[11px] font-medium text-ink-muted">Quick-Fill Directory Presets:</span>
 							<div class="flex flex-wrap items-center gap-1.5">
 								<button
 									type="button"
 									onclick={() => applyPreset('/storage', 'Container /storage Volume', 'LocalDisk')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									Docker: /storage
 								</button>
 								<button
 									type="button"
 									onclick={() => applyPreset('D:\\Media', 'Windows D: Media Vault', 'LocalDisk')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									Windows: D:\Media
 								</button>
 								<button
 									type="button"
 									onclick={() => applyPreset('E:\\Movies', 'Windows E: Movies Drive', 'LocalDisk')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									Windows: E:\Movies
 								</button>
 								<button
 									type="button"
 									onclick={() => applyPreset('F:\\', 'External USB Drive', 'RemovableUsb')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									USB: F:\
 								</button>
 								<button
 									type="button"
 									onclick={() => applyPreset('/mnt/storage', 'Linux Storage Mount', 'LocalDisk')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									Linux: /mnt/storage
 								</button>
 								<button
 									type="button"
 									onclick={() => applyPreset('/media/external', 'Linux USB Mount', 'RemovableUsb')}
-									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-gray-800 text-blue-300 hover:bg-gray-700 hover:text-white border border-gray-700 transition-colors"
+									class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-surface-elevated text-accent hover:bg-surface-inset hover:text-ink border border-edge transition-colors"
 								>
 									Linux: /media/external
 								</button>
 							</div>
 						</div>
 
-						<div class="flex items-center justify-between text-[11px] text-gray-400 px-1 pt-1">
+						<div class="flex items-center justify-between text-[11px] text-ink-muted px-1 pt-1">
 							<span>Must be an existing canonical directory accessible to the UMH host process.</span>
 							{#if isPathSuspicious}
 								<Badge variant="danger" size="sm">
@@ -428,7 +428,7 @@
 						</div>
 
 						{#if isPathSuspicious}
-							<div class="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 leading-relaxed">
+							<div class="p-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
 								Warning: This path resides in operating system root territory. The backend StorageSandbox will reject enrollment to protect system integrity (NFR-SEC-001).
 							</div>
 						{/if}
@@ -438,13 +438,13 @@
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 						<!-- Storage Class -->
 						<div class="flex flex-col gap-1.5">
-							<label for="storage-class-select" class="text-xs font-medium text-gray-300">
+							<label for="storage-class-select" class="text-xs font-medium text-ink-secondary">
 								Storage Device Classification
 							</label>
 							<select
 								id="storage-class-select"
 								bind:value={storageClass}
-								class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+								class="w-full px-3.5 py-2.5 rounded-xl bg-surface-elevated border border-edge text-xs text-ink focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
 							>
 								<option value="LocalDisk">Local Disk (HDD / SATA SSD)</option>
 								<option value="FastNvme">Fast NVMe SSD (High IOPS Cache)</option>
@@ -457,13 +457,13 @@
 
 						<!-- Access Mode -->
 						<div class="flex flex-col gap-1.5">
-							<label for="access-mode-select" class="text-xs font-medium text-gray-300">
+							<label for="access-mode-select" class="text-xs font-medium text-ink-secondary">
 								Access Permission Mode
 							</label>
 							<select
 								id="access-mode-select"
 								bind:value={accessMode}
-								class="w-full px-3.5 py-2.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+								class="w-full px-3.5 py-2.5 rounded-xl bg-surface-elevated border border-edge text-xs text-ink focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
 							>
 								<option value="ReadWrite">Read-Write (Standard Library Access)</option>
 								<option value="ReadOnly">Read-Only Lock (Hardware / Safety Immutable)</option>
@@ -479,16 +479,16 @@
 							placeholder="Leave blank for full physical disk capacity"
 							bind:value={quotaGbString}
 						/>
-						<span class="text-[11px] text-gray-400 px-1">
+						<span class="text-[11px] text-ink-muted px-1">
 							When set, writes exceeding this quota ceiling will be blocked by VFS quota enforcement.
 						</span>
 					</div>
 
 					<!-- Versioning Archival Toggle (AMB-03) -->
-					<div class="p-3.5 rounded-xl border border-gray-800 bg-gray-950/40 flex items-start justify-between gap-3">
+					<div class="p-3.5 rounded-xl border border-edge bg-surface-inset flex items-start justify-between gap-3">
 						<div class="flex flex-col gap-0.5">
-							<span class="text-xs font-semibold text-white">Historical Versioning (.umh-versions)</span>
-							<span class="text-[11px] text-gray-400 leading-relaxed">
+							<span class="text-xs font-semibold text-ink">Historical Versioning (.umh-versions)</span>
+							<span class="text-[11px] text-ink-muted leading-relaxed">
 								Retain delta revisions of overwritten files in a hidden directory for zero-data-loss rollback safety (AMB-03).
 							</span>
 						</div>
@@ -496,12 +496,12 @@
 							type="checkbox"
 							aria-label="Enable historical versioning (.umh-versions)"
 							bind:checked={versioningEnabled}
-							class="w-4 h-4 rounded mt-1 text-blue-600 bg-gray-800 border-gray-700 focus:ring-blue-500"
+							class="w-4 h-4 rounded mt-1 text-accent bg-surface-elevated border-edge focus:ring-accent"
 						/>
 					</div>
 
 					<!-- Form Actions -->
-					<div class="flex items-center justify-end gap-3 pt-2 border-t border-gray-800">
+					<div class="flex items-center justify-end gap-3 pt-2 border-t border-edge">
 						<Button variant="ghost" onclick={onClose} disabled={isSubmitting}>
 							Cancel
 						</Button>

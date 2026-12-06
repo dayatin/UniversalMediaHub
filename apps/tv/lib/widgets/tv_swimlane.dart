@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:client_core/client_core.dart';
 import '../theme/tv_theme.dart';
 import 'dpad_focus_builder.dart';
 
@@ -37,12 +38,14 @@ class TvSwimlane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final hPadding = UmhResponsive.tvHorizontalOverscan(screenWidth);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 8),
+          padding: EdgeInsets.symmetric(horizontal: hPadding, vertical: 8),
           child: Text(
             title,
             style: const TextStyle(
@@ -57,7 +60,7 @@ class TvSwimlane extends StatelessWidget {
           height: cardHeight,
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 8),
+            padding: EdgeInsets.symmetric(horizontal: (hPadding - 4).clamp(16.0, 52.0), vertical: 8),
             itemCount: items.length,
             itemBuilder: (context, index) {
               final item = items[index];

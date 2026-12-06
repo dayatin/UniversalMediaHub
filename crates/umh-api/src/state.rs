@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 use crate::config::{ApiServerConfig, NodeRole};
+use crate::ws::CastSessionStatePayload;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use umh_ai::engine::AiManager;
 use umh_crypto::{
     audit::AuditChainBuilder, identity::DeviceIdentityKeypair, pairing::PairingSessionManager,
@@ -15,7 +17,10 @@ use umh_identity::{AccountManager, BootstrapManager, EnrolledDeviceManager, Sess
 use umh_media::{MediaCatalog, ScannerProgress, WatchHistoryManager};
 use umh_storage::{db::SqliteDb, StorageStudioManager, UploadManager};
 use umh_streaming::{
-    scratch::ScratchManager, session::StreamingSessionManager, supervisor::TranscodeProcessGuard,
+    hwaccel::{HwAccelCapabilities, HwAccelDetector},
+    scratch::ScratchManager,
+    session::StreamingSessionManager,
+    supervisor::TranscodeProcessGuard,
 };
 
 /// Thread-safe application state shared across Axum request handlers via Axum's `State` extractor.
@@ -67,6 +72,14 @@ pub struct AppState {
     pub hls_processes: Arc<AsyncMutex<HashMap<String, TranscodeProcessGuard>>>,
     /// Upload session ownership tracking (`upload_id` -> `account_id`).
     pub upload_owners: Arc<RwLock<HashMap<String, String>>>,
+    /// Probed host hardware video acceleration capabilities (`FR-STM-004`, `NFR-RES-003`).
+    pub hwaccel_capabilities: Arc<RwLock<HwAccelCapabilities>>,
+    /// Incremental media scanner modification timestamps (`canonical_file_path` -> `mtime_epoch_secs`).
+    pub scanned_file_mtimes: Arc<RwLock<HashMap<String, u64>>>,
+    /// LAN Cast / Smart TV / DLNA discovery registry (`FR-NET-003`, `FR-CAST-001`).
+    pub cast_discovery: Arc<umh_networking::CastDiscoveryService>,
+    /// Active remote Cast playback sessions keyed by `cast_session_id` (`FR-CAST-002`).
+    pub cast_sessions: Arc<AsyncRwLock<HashMap<String, CastSessionStatePayload>>>,
 }
 
 impl AppState {
@@ -114,6 +127,10 @@ impl AppState {
             diagnostics,
             hls_processes: Arc::new(AsyncMutex::new(HashMap::new())),
             upload_owners: Arc::new(RwLock::new(HashMap::new())),
+            hwaccel_capabilities: Arc::new(RwLock::new(HwAccelCapabilities::cpu_only())),
+            scanned_file_mtimes: Arc::new(RwLock::new(HashMap::new())),
+            cast_discovery: Arc::new(umh_networking::CastDiscoveryService::new()),
+            cast_sessions: Arc::new(AsyncRwLock::new(HashMap::new())),
         }
     }
 
@@ -156,6 +173,25 @@ impl AppState {
     /// Returns the operating role of this node.
     pub fn node_role(&self) -> NodeRole {
         self.config.node_role
+    }
+
+    /// Probes host GPU video encoders via `HwAccelDetector` and tunes transcode concurrency bounds.
+    pub async fn probe_hardware_acceleration(&self, ffmpeg_path: &Path) -> HwAccelCapabilities {
+        let caps = HwAccelDetector::new().detect(ffmpeg_path).await;
+        if let Ok(mut guard) = self.hwaccel_capabilities.write() {
+            *guard = caps.clone();
+        }
+        self.streaming_sessions
+            .set_max_concurrent_transcodes(caps.max_concurrency);
+        caps
+    }
+
+    /// Returns a snapshot of detected hardware acceleration capabilities.
+    pub fn get_hwaccel_capabilities(&self) -> HwAccelCapabilities {
+        self.hwaccel_capabilities
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| HwAccelCapabilities::cpu_only())
     }
 
     /// Whether the SQLite database connection is established.

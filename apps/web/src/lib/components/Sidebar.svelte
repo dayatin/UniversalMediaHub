@@ -53,19 +53,19 @@
 
 <!-- Desktop / Tablet Sidebar (Hidden on small mobile) -->
 <aside
-	class="hidden md:flex flex-col border-r border-gray-800/80 bg-[#090d16] transition-all duration-200 z-30 select-none {isCollapsed
+	class="hidden md:flex flex-col border-r border-edge bg-canvas transition-all duration-200 z-30 select-none {isCollapsed
 		? 'w-16'
 		: 'w-64'}"
 >
 	<!-- Search / Command Palette Trigger Button -->
-	<div class="p-3 border-b border-gray-800/60">
+	<div class="p-3 border-b border-edge">
 		<button
 			type="button"
 			onclick={onOpenCommandPalette}
-			class="w-full flex items-center justify-between p-2 rounded-xl bg-gray-900 border border-gray-800 hover:border-gray-700 text-gray-400 hover:text-white transition-colors group"
+			class="w-full flex items-center justify-between p-2 rounded-xl bg-surface border border-edge hover:border-edge-strong text-ink-muted hover:text-ink transition-colors group"
 		>
 			<div class="flex items-center gap-2.5 min-w-0">
-				<svg class="w-4 h-4 text-gray-500 group-hover:text-blue-400 transition-colors flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-4 h-4 text-ink-muted group-hover:text-accent transition-colors flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 				</svg>
 				{#if !isCollapsed}
@@ -88,11 +88,11 @@
 				type="button"
 				onclick={() => onSelectTab(item.id)}
 				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs transition-all {isActive
-					? 'bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-sm shadow-blue-500/10'
-					: 'text-gray-400 hover:text-white hover:bg-gray-800/60'}"
+					? 'bg-accent/15 text-accent border border-accent/35 shadow-sm'
+					: 'text-ink-muted hover:text-ink hover:bg-surface-elevated'}"
 				title={isCollapsed ? item.label : undefined}
 			>
-				<svg class="w-5 h-5 flex-shrink-0 {isActive ? 'text-blue-400' : 'text-gray-400'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-5 h-5 flex-shrink-0 {isActive ? 'text-accent' : 'text-ink-muted'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={item.icon} />
 				</svg>
 
@@ -110,17 +110,17 @@
 		{/each}
 
 		<!-- Quick Ecosystem Actions -->
-		<div class="mt-3 pt-3 border-t border-gray-800/60 flex flex-col gap-1">
+		<div class="mt-3 pt-3 border-t border-edge flex flex-col gap-1">
 			{#if !isCollapsed}
-				<span class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500">Quick Access</span>
+				<span class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">Quick Access</span>
 			{/if}
 			<button
 				type="button"
 				onclick={() => pairingStore.openModal('qr')}
-				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-gray-400 hover:text-white hover:bg-gray-800/60 transition-all"
+				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-ink-muted hover:text-ink hover:bg-surface-elevated transition-all"
 				title={isCollapsed ? 'Pair Device (QR / Code)' : undefined}
 			>
-				<svg class="w-5 h-5 flex-shrink-0 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-5 h-5 flex-shrink-0 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
 				</svg>
 				{#if !isCollapsed}
@@ -133,10 +133,10 @@
 				href="/docs"
 				target="_blank"
 				rel="noreferrer"
-				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-gray-400 hover:text-white hover:bg-gray-800/60 transition-all"
+				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-ink-muted hover:text-ink hover:bg-surface-elevated transition-all"
 				title={isCollapsed ? 'OpenAPI Docs (/docs)' : undefined}
 			>
-				<svg class="w-5 h-5 flex-shrink-0 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-5 h-5 flex-shrink-0 text-status-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
 				</svg>
 				{#if !isCollapsed}
@@ -149,15 +149,15 @@
 
 	<!-- Footer Collapse Toggle -->
 	{#if onToggleCollapse}
-		<div class="p-3 border-t border-gray-800/60 flex items-center {isCollapsed ? 'justify-center' : 'justify-between'}">
+		<div class="p-3 border-t border-edge flex items-center {isCollapsed ? 'justify-center' : 'justify-between'}">
 			{#if !isCollapsed}
-				<span class="text-[11px] text-gray-500 font-medium">Collapse Sidebar</span>
+				<span class="text-[11px] text-ink-muted font-medium">Collapse Sidebar</span>
 			{/if}
 			<button
 				type="button"
 				onclick={onToggleCollapse}
 				aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-				class="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800/80 transition-colors"
+				class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 			>
 				<svg class="w-4 h-4 transition-transform {isCollapsed ? 'rotate-180' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
@@ -168,26 +168,27 @@
 </aside>
 
 <!-- Mobile Bottom Navigation Bar (< 768px) -->
-<nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-gray-800 bg-[#090d16]/95 backdrop-blur-xl h-16 px-2 flex items-center justify-around select-none">
+<nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-edge bg-canvas/95 backdrop-blur-xl min-h-[4rem] pb-[env(safe-area-inset-bottom)] px-1 flex items-center justify-around gap-0.5 select-none">
 	{#each navItems as item}
 		{@const isActive = activeTab === item.id}
 		<button
 			type="button"
 			onclick={() => onSelectTab(item.id)}
-			class="flex flex-col items-center gap-1 p-2 rounded-lg text-[10px] font-medium transition-colors {isActive
-				? 'text-blue-400'
-				: 'text-gray-400 hover:text-white'}"
+			class="flex-1 min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-[10px] font-medium transition-colors {isActive
+				? 'text-accent bg-accent/10'
+				: 'text-ink-muted hover:text-ink'}"
 		>
-			<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={item.icon} />
 			</svg>
-			<span>{item.label.split(' ')[0]}</span>
+			<span class="truncate max-w-full">{item.label.split(' ')[0]}</span>
 		</button>
 	{/each}
 	<button
 		type="button"
 		onclick={onOpenCommandPalette}
-		class="flex flex-col items-center gap-1 p-2 rounded-lg text-[10px] font-medium text-gray-400 hover:text-white transition-colors"
+		aria-label="Open quick search"
+		class="flex-1 min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-[10px] font-medium text-ink-muted hover:text-ink transition-colors"
 	>
 		<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />

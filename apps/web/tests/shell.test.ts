@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { toast } from '../src/lib/stores/toast.svelte';
 import { auth } from '../src/lib/stores/auth.svelte';
+import { themeStore, THEME_OPTIONS } from '../src/lib/stores/theme.svelte';
 
 describe('ToastStore (Reactive Notifications)', () => {
 	beforeEach(() => {
@@ -126,5 +127,77 @@ describe('Command Palette & Navigation Gating Logic', () => {
 		expect(search('cache').map((a) => a.id)).toEqual(['act-cache']);
 		expect(search('navigation').length).toBe(3);
 		expect(search('nonexistent').length).toBe(0);
+	});
+});
+
+describe('ThemeStore (Semantic Design Tokens & Native Presets)', () => {
+	it('exposes all 8 accessible & platform-native theme presets', () => {
+		const ids = THEME_OPTIONS.map((t) => t.id);
+		expect(ids).toEqual([
+			'light',
+			'warm',
+			'system-native',
+			'nord',
+			'midnight',
+			'oled',
+			'hc-light',
+			'hc-dark'
+		]);
+	});
+
+	it('resolves system-native preset against OS prefers-color-scheme and cycles all presets', () => {
+		const origWin = globalThis.window;
+		const origDoc = globalThis.document;
+		const attrs: Record<string, string> = {};
+		const classes = new Set<string>();
+		const storeMap = new Map<string, string>();
+		let prefersDark = true;
+
+		vi.stubGlobal('window', {
+			localStorage: {
+				getItem: (k: string) => storeMap.get(k) ?? null,
+				setItem: (k: string, v: string) => storeMap.set(k, v)
+			},
+			matchMedia: () => ({
+				matches: prefersDark,
+				addEventListener: vi.fn()
+			})
+		});
+		vi.stubGlobal('document', {
+			documentElement: {
+				dataset: attrs,
+				style: { colorScheme: '' },
+				classList: {
+					toggle: (cls: string, force: boolean) => {
+						if (force) classes.add(cls);
+						else classes.delete(cls);
+					}
+				}
+			}
+		});
+
+		themeStore.setTheme('system-native');
+		expect(themeStore.current).toBe('system-native');
+		expect(themeStore.resolvedTheme).toBe('midnight');
+		expect(themeStore.isDark).toBe(true);
+		expect(attrs.resolvedTheme).toBe('midnight');
+		expect(attrs.colorMode).toBe('dark');
+		expect(classes.has('dark')).toBe(true);
+
+		prefersDark = false;
+		themeStore.setTheme('system-native');
+		expect(themeStore.resolvedTheme).toBe('light');
+		expect(themeStore.isDark).toBe(false);
+		expect(attrs.resolvedTheme).toBe('light');
+		expect(attrs.colorMode).toBe('light');
+		expect(classes.has('dark')).toBe(false);
+
+		themeStore.setTheme('oled');
+		expect(themeStore.resolvedTheme).toBe('oled');
+		expect(themeStore.isDark).toBe(true);
+		expect(storeMap.get('umh_ui_theme')).toBe('oled');
+
+		vi.stubGlobal('window', origWin);
+		vi.stubGlobal('document', origDoc);
 	});
 });

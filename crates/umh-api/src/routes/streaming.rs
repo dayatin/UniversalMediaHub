@@ -32,12 +32,17 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tracing::{debug, warn};
 use umh_identity::SessionClaims;
-use umh_media::{catalog::MediaCatalog, models::MediaVersion, taxonomy::ResolutionLabel};
+use umh_media::{
+    catalog::MediaCatalog,
+    models::{AudioStreamSummary, MediaVersion, SubtitleStreamSummary},
+    taxonomy::ResolutionLabel,
+};
 use umh_streaming::{
     abr::{
         generate_master_playlist, generate_media_playlist, AbrLadder, HlsSegment,
         DEFAULT_HLS_SEGMENT_DURATION_SECS, DEFAULT_HLS_TARGET_DURATION_SECS,
     },
+    hwaccel::HwAccelType,
     matrix::{
         evaluate_playback_decision, ClientDeviceProfile, PlaybackRequestOptions, StreamingDecision,
     },
@@ -56,6 +61,7 @@ use crate::{
 /// Router constructing all streaming endpoints.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/streaming/capabilities", get(get_streaming_capabilities))
         .route("/streaming/decision", post(evaluate_decision))
         .route(
             "/streaming/sessions",
@@ -133,7 +139,7 @@ pub struct StreamAuthQuery {
 }
 
 /// Validates and extracts `TokenClaims` from either `Authorization: Bearer <token>` or `?token=`.
-fn authenticate_stream_request(
+pub(crate) fn authenticate_stream_request(
     state: &AppState,
     headers: &HeaderMap,
     query_token: Option<&str>,
@@ -223,11 +229,175 @@ fn ensure_session_access(
     Ok(())
 }
 
+/// Policy metadata describing client vs server upscaling strategy (`Subphase 1.1.3`).
+#[derive(Debug, Clone, Serialize)]
+pub struct UpscalingPolicyInfo {
+    /// Whether client-side GPU compositor sharpening (`<feConvolveMatrix>` / shaders) is active.
+    pub client_shader_supported: bool,
+    /// Server neural upscaling posture (`deferred_high_cost` per `NFR-RES-001` & ABR savings).
+    pub server_ai_upscaling: &'static str,
+    /// Recommended active enhancement strategy.
+    pub recommended_mode: &'static str,
+}
+
+/// Runtime streaming, hardware encoder, and upscaling capabilities (`FR-STM-004`).
+#[derive(Debug, Clone, Serialize)]
+pub struct StreamingCapabilitiesResponse {
+    /// Preferred video transcode backend (`Intel QSV`, `NVIDIA NVENC`, etc.).
+    pub preferred_engine: String,
+    /// Effective FFmpeg H.264 encoder in use (`h264_qsv`, `h264_nvenc`, `libx264`, etc.).
+    pub h264_encoder: &'static str,
+    /// Matching HEVC encoder name.
+    pub hevc_encoder: &'static str,
+    /// Whether verified hardware GPU encoding is active on host.
+    pub has_gpu_acceleration: bool,
+    /// All verified engines discovered during startup probe.
+    pub available_engines: Vec<String>,
+    /// Current maximum concurrent video transcode slots.
+    pub max_concurrent_transcodes: usize,
+    /// Current active transcode slot count.
+    pub active_transcodes: usize,
+    /// Whether `UMH_PREFER_CPU_TRANSCODE=1` override is active.
+    pub prefer_cpu_override: bool,
+    /// Client/server AI & GPU upscaling evaluation policy.
+    pub upscaling: UpscalingPolicyInfo,
+}
+
+fn prefer_cpu_transcode_override() -> bool {
+    std::env::var("UMH_PREFER_CPU_TRANSCODE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn select_video_encoder(state: &AppState) -> HwAccelType {
+    if prefer_cpu_transcode_override() {
+        HwAccelType::CpuFallback
+    } else {
+        state.get_hwaccel_capabilities().preferred
+    }
+}
+
+fn apply_video_encoder_args(
+    cmd: &mut tokio::process::Command,
+    hw: HwAccelType,
+    target_bitrate_kbps: Option<u32>,
+) {
+    cmd.arg("-c:v").arg(hw.h264_encoder());
+    match hw {
+        HwAccelType::IntelQsv => {
+            cmd.arg("-pix_fmt")
+                .arg("nv12")
+                .arg("-preset")
+                .arg("veryfast")
+                .arg("-g")
+                .arg("48")
+                .arg("-keyint_min")
+                .arg("48");
+        }
+        HwAccelType::NvidiaNvenc => {
+            cmd.arg("-pix_fmt")
+                .arg("yuv420p")
+                .arg("-preset")
+                .arg("p4")
+                .arg("-g")
+                .arg("48");
+        }
+        HwAccelType::AmdAmf => {
+            cmd.arg("-pix_fmt").arg("yuv420p").arg("-g").arg("48");
+        }
+        HwAccelType::AppleVideoToolbox => {
+            cmd.arg("-pix_fmt").arg("nv12").arg("-g").arg("48");
+        }
+        HwAccelType::LinuxVaapi => {
+            cmd.arg("-g").arg("48");
+        }
+        HwAccelType::CpuFallback => {
+            cmd.arg("-pix_fmt")
+                .arg("yuv420p")
+                .arg("-preset")
+                .arg("veryfast")
+                .arg("-g")
+                .arg("48")
+                .arg("-keyint_min")
+                .arg("48")
+                .arg("-sc_threshold")
+                .arg("0");
+        }
+    }
+
+    if let Some(kbps) = target_bitrate_kbps {
+        cmd.arg("-b:v")
+            .arg(format!("{kbps}k"))
+            .arg("-maxrate")
+            .arg(format!("{}k", (kbps * 11) / 10))
+            .arg("-bufsize")
+            .arg(format!("{}k", kbps * 2));
+    } else {
+        match hw {
+            HwAccelType::IntelQsv => {
+                cmd.arg("-global_quality").arg("23");
+            }
+            HwAccelType::NvidiaNvenc => {
+                cmd.arg("-cq").arg("23");
+            }
+            HwAccelType::AmdAmf => {
+                cmd.arg("-rc")
+                    .arg("cqp")
+                    .arg("-qp_i")
+                    .arg("23")
+                    .arg("-qp_p")
+                    .arg("23");
+            }
+            HwAccelType::AppleVideoToolbox => {
+                cmd.arg("-q:v").arg("65");
+            }
+            HwAccelType::LinuxVaapi => {
+                cmd.arg("-qp").arg("23");
+            }
+            HwAccelType::CpuFallback => {
+                cmd.arg("-crf").arg("23");
+            }
+        }
+    }
+}
+
+/// Returns probed host hardware acceleration and upscaling capabilities (`GET /api/v1/streaming/capabilities`).
+pub async fn get_streaming_capabilities(
+    State(state): State<AppState>,
+    _auth: AuthenticatedSession,
+) -> Json<StreamingCapabilitiesResponse> {
+    let caps = state.get_hwaccel_capabilities();
+    let effective = select_video_encoder(&state);
+    Json(StreamingCapabilitiesResponse {
+        preferred_engine: effective.as_str().to_string(),
+        h264_encoder: effective.h264_encoder(),
+        hevc_encoder: effective.hevc_encoder(),
+        has_gpu_acceleration: caps.has_gpu_acceleration,
+        available_engines: caps
+            .available_engines
+            .iter()
+            .map(|e| e.as_str().to_string())
+            .collect(),
+        max_concurrent_transcodes: state.streaming_sessions.max_concurrent_transcodes(),
+        active_transcodes: state.streaming_sessions.active_transcode_count(),
+        prefer_cpu_override: prefer_cpu_transcode_override(),
+        upscaling: UpscalingPolicyInfo {
+            client_shader_supported: true,
+            server_ai_upscaling: "deferred_high_cost",
+            recommended_mode: "client_compositor_sharpen",
+        },
+    })
+}
+
 /// Evaluates 4-stage playback decision cascade without creating an active session.
 pub async fn evaluate_decision(
+    State(state): State<AppState>,
     _auth: AuthenticatedSession,
-    Json(req): Json<EvaluateDecisionRequest>,
+    Json(mut req): Json<EvaluateDecisionRequest>,
 ) -> Json<EvaluateDecisionResponse> {
+    req.options.has_gpu_accel =
+        req.options.has_gpu_accel || state.get_hwaccel_capabilities().has_gpu_acceleration;
     let decision =
         evaluate_playback_decision(&req.client_profile, &req.media_version, None, &req.options);
 
@@ -267,6 +437,84 @@ pub struct StartSessionRequest {
     pub duration_secs: Option<u32>,
     /// Fallback media version definition if not present in catalog.
     pub fallback_version: Option<MediaVersion>,
+    /// Optional previous session ID to cleanly replace before starting a new stream.
+    #[serde(default)]
+    pub replace_session_id: Option<String>,
+}
+
+/// Active ABR tier descriptor persisted per HLS worker session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AbrVariantSpec {
+    tier_index: usize,
+    width: u32,
+    height: u32,
+    video_bitrate_kbps: u32,
+    audio_bitrate_kbps: u32,
+}
+
+fn build_abr_tiers(version: &MediaVersion, full_abr: bool) -> Vec<AbrVariantSpec> {
+    let src_h = version.height.max(240);
+    let src_w = version.width.max(426);
+    let aspect = src_w as f64 / src_h as f64;
+    let even_width = |h: u32| -> u32 {
+        let raw = ((h as f64) * aspect).round() as u32;
+        (raw / 2 * 2).max(2)
+    };
+
+    if !full_abr {
+        let cap_h = src_h;
+        let cap_w = even_width(cap_h);
+        return vec![AbrVariantSpec {
+            tier_index: 0,
+            width: cap_w,
+            height: cap_h,
+            video_bitrate_kbps: version.bitrate_kbps.max(1500),
+            audio_bitrate_kbps: 192,
+        }];
+    }
+
+    // Standard source-capped 5-tier ABR ladder extending down to 360p & 240p for slow links
+    const LADDER_PROFILES: [(u32, u32, u32); 5] = [
+        (1080, 4000, 192),
+        (720, 2000, 128),
+        (480, 900, 96),
+        (360, 500, 64),
+        (240, 250, 48),
+    ];
+
+    let max_h = src_h.min(1080);
+    let mut tiers: Vec<AbrVariantSpec> = LADDER_PROFILES
+        .iter()
+        .filter(|&&(h, _, _)| h <= max_h || (max_h < 900 && h <= 720 && max_h >= 600))
+        .enumerate()
+        .map(|(idx, &(h, v_kbps, a_kbps))| AbrVariantSpec {
+            tier_index: idx,
+            width: even_width(h),
+            height: h,
+            video_bitrate_kbps: v_kbps,
+            audio_bitrate_kbps: a_kbps,
+        })
+        .collect();
+
+    if tiers.is_empty() {
+        let fallback_h = src_h.max(240);
+        tiers.push(AbrVariantSpec {
+            tier_index: 0,
+            width: even_width(fallback_h),
+            height: fallback_h,
+            video_bitrate_kbps: 250,
+            audio_bitrate_kbps: 48,
+        });
+    }
+
+    tiers
+}
+
+async fn cleanup_session_worker(state: &AppState, session_id: &str) {
+    if let Some(mut guard) = state.hls_processes.lock().await.remove(session_id) {
+        let _ = guard.kill();
+    }
+    let _ = state.scratch_manager.clean_session_scratch(session_id);
 }
 
 /// Response payload after establishing a streaming session.
@@ -288,6 +536,38 @@ pub struct StartSessionResponse {
     pub bitrate_kbps: u32,
     /// Total duration of media in seconds.
     pub duration_secs: u32,
+    /// Available audio tracks indexed for this media version.
+    pub audio_streams: Vec<AudioStreamSummary>,
+    /// Available embedded or sidecar subtitle tracks indexed for this media version.
+    pub subtitle_streams: Vec<SubtitleStreamSummary>,
+    /// Selected audio stream index active for this session.
+    pub selected_audio_index: Option<u32>,
+    /// Selected subtitle stream index active for this session.
+    pub selected_subtitle_index: Option<u32>,
+}
+
+/// Helper looking up the primary media version for any movie or episode ID.
+fn find_primary_catalog_version<'a>(
+    catalog: &'a MediaCatalog,
+    media_id: &str,
+) -> Option<&'a MediaVersion> {
+    if let Some(movie) = catalog.get_movie(media_id) {
+        if let Some(v) = movie.versions.first() {
+            return Some(v);
+        }
+    }
+    for series in catalog.all_series() {
+        for season in &series.seasons {
+            for episode in &season.episodes {
+                if episode.id == media_id {
+                    if let Some(v) = episode.versions.first() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Helper looking up media version and duration across catalog domain entities.
@@ -346,8 +626,51 @@ pub async fn start_session(
         .to_string();
     let device_id = session.device_id().to_string();
 
+    // Reclaim explicitly replaced caller session before enforcing concurrency slots
+    if let Some(ref old_id) = req.replace_session_id {
+        if validate_session_id(old_id).is_ok() {
+            if let Ok(Some(existing)) = state.streaming_sessions.get_session(old_id) {
+                if ensure_session_access(&existing, &session).is_ok() {
+                    let _ = state.streaming_sessions.terminate_session(old_id);
+                    cleanup_session_worker(&state, old_id).await;
+                }
+            }
+        }
+    }
+
+    // Prune expired idle sessions automatically so crashed browser tabs do not leak transcode slots
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    if let Ok(pruned) = state.streaming_sessions.prune_idle_sessions(now) {
+        for dead in pruned {
+            cleanup_session_worker(&state, &dead.session_id).await;
+        }
+    }
+
+    // If transcode capacity is still saturated, reclaim any stale abandoned session (>= 20s without heartbeat/segments)
+    let active_tc = state.streaming_sessions.active_transcode_count();
+    let max_tc = state.streaming_sessions.config().max_concurrent_transcodes;
+    if active_tc >= max_tc {
+        if let Ok(active_list) = state.streaming_sessions.list_active_sessions() {
+            for candidate in active_list {
+                if candidate.is_transcoding() && candidate.idle_duration_secs(now) >= 20 {
+                    let _ = state
+                        .streaming_sessions
+                        .terminate_session(&candidate.session_id);
+                    cleanup_session_worker(&state, &candidate.session_id).await;
+                }
+            }
+        }
+    }
+
+    let mut options = req.options;
+    options.has_gpu_accel =
+        options.has_gpu_accel || state.get_hwaccel_capabilities().has_gpu_acceleration;
+
     let params = CreateSessionParams::new(req.media_id.clone(), profile_id, device_id, duration)
-        .with_options(req.options);
+        .with_options(options);
 
     let sess = state
         .streaming_sessions
@@ -359,81 +682,154 @@ pub async fn start_session(
         .scratch_manager
         .create_session_scratch(&sess.session_id);
 
-    // For physical files requiring HLS remuxing/transcoding, spawn background FFmpeg HLS pipeline
+    // For physical files requiring HLS remuxing/transcoding, spawn background FFmpeg ABR HLS pipeline
     if !sess.decision.is_direct_play() && tokio::fs::metadata(&version.file_id).await.is_ok() {
         let session_dir = state.scratch_manager.session_dir(&sess.session_id);
-        let stream_0_dir = session_dir.join("stream_0");
-        if let Err(e) = tokio::fs::create_dir_all(&stream_0_dir).await {
-            warn!(session_id = %sess.session_id, error = %e, "Failed to create HLS output directory");
-        } else {
-            let playlist_out = stream_0_dir.join("index.m3u8");
-            let segment_pattern = stream_0_dir.join("segment_%d.ts");
+        let needs_video_transcode =
+            matches!(sess.decision, StreamingDecision::FullTranscode { .. })
+                || version.video_codec.to_lowercase() != "h264"
+                || version.hdr.is_hdr();
+        let tiers = build_abr_tiers(&version, needs_video_transcode);
 
-            let needs_video_transcode =
-                matches!(sess.decision, StreamingDecision::FullTranscode { .. })
-                    || version.video_codec.to_lowercase() != "h264"
-                    || version.hdr.is_hdr();
+        let mut dirs_ok = true;
+        for tier in &tiers {
+            let tier_dir = session_dir.join(format!("stream_{}", tier.tier_index));
+            if let Err(e) = tokio::fs::create_dir_all(&tier_dir).await {
+                warn!(
+                    session_id = %sess.session_id,
+                    tier = tier.tier_index,
+                    error = %e,
+                    "Failed to create HLS tier output directory"
+                );
+                dirs_ok = false;
+                break;
+            }
+        }
 
+        if dirs_ok {
+            if let Ok(tiers_json) = serde_json::to_vec(&tiers) {
+                let _ = tokio::fs::write(session_dir.join("abr_tiers.json"), tiers_json).await;
+            }
+
+            let has_audio = !version.audio_streams.is_empty();
+            let selected_audio_stream_idx = sess
+                .selected_audio_index
+                .filter(|idx| version.audio_streams.iter().any(|a| a.stream_index == *idx));
+            let audio_map_spec = match selected_audio_stream_idx {
+                Some(idx) => format!("0:{idx}"),
+                None => "0:a:0".to_string(),
+            };
+            let active_audio_meta = selected_audio_stream_idx
+                .and_then(|idx| version.audio_streams.iter().find(|a| a.stream_index == idx))
+                .or_else(|| version.audio_streams.first());
+            let hw_encoder = select_video_encoder(&state);
             let mut cmd = tokio::process::Command::new("ffmpeg");
             cmd.arg("-hide_banner")
                 .arg("-loglevel")
                 .arg("warning")
                 .arg("-y")
                 .arg("-i")
-                .arg(&version.file_id)
-                .arg("-map")
-                .arg("0:v:0")
-                .arg("-map")
-                .arg("0:a:0?");
+                .arg(&version.file_id);
 
-            if needs_video_transcode {
-                cmd.arg("-c:v")
-                    .arg("libx264")
-                    .arg("-pix_fmt")
-                    .arg("yuv420p")
-                    .arg("-preset")
-                    .arg("veryfast")
-                    .arg("-crf")
-                    .arg("23")
-                    .arg("-g")
-                    .arg("48")
-                    .arg("-keyint_min")
-                    .arg("48")
-                    .arg("-sc_threshold")
-                    .arg("0");
+            if needs_video_transcode && tiers.len() > 1 {
+                let mut fc = format!("[0:v:0]split={}", tiers.len());
+                for tier in &tiers {
+                    fc.push_str(&format!("[v{}in]", tier.tier_index));
+                }
+                fc.push(';');
+                for (i, tier) in tiers.iter().enumerate() {
+                    if i > 0 {
+                        fc.push(';');
+                    }
+                    fc.push_str(&format!(
+                        "[v{}in]scale=-2:{}[v{}]",
+                        tier.tier_index, tier.height, tier.tier_index
+                    ));
+                }
+                cmd.arg("-filter_complex").arg(fc);
+
+                for tier in &tiers {
+                    let tier_dir = session_dir.join(format!("stream_{}", tier.tier_index));
+                    let seg_pattern = tier_dir.join("segment_%d.ts");
+                    let pl_out = tier_dir.join("index.m3u8");
+
+                    cmd.arg("-map").arg(format!("[v{}]", tier.tier_index));
+                    if has_audio {
+                        cmd.arg("-map").arg(&audio_map_spec);
+                    }
+                    apply_video_encoder_args(&mut cmd, hw_encoder, Some(tier.video_bitrate_kbps));
+                    if has_audio {
+                        cmd.arg("-c:a")
+                            .arg("aac")
+                            .arg("-ac")
+                            .arg("2")
+                            .arg("-b:a")
+                            .arg(format!("{}k", tier.audio_bitrate_kbps));
+                    }
+                    cmd.arg("-sn")
+                        .arg("-f")
+                        .arg("hls")
+                        .arg("-hls_time")
+                        .arg("4")
+                        .arg("-hls_list_size")
+                        .arg("0")
+                        .arg("-hls_playlist_type")
+                        .arg("event")
+                        .arg("-hls_segment_filename")
+                        .arg(&seg_pattern)
+                        .arg(&pl_out);
+                }
             } else {
-                cmd.arg("-c:v").arg("copy");
+                let tier = &tiers[0];
+                let tier_dir = session_dir.join("stream_0");
+                let seg_pattern = tier_dir.join("segment_%d.ts");
+                let pl_out = tier_dir.join("index.m3u8");
+
+                let optional_audio_map = match selected_audio_stream_idx {
+                    Some(idx) => format!("0:{idx}?"),
+                    None => "0:a:0?".to_string(),
+                };
+                cmd.arg("-map")
+                    .arg("0:v:0")
+                    .arg("-map")
+                    .arg(&optional_audio_map);
+                if needs_video_transcode {
+                    apply_video_encoder_args(&mut cmd, hw_encoder, None);
+                } else {
+                    cmd.arg("-c:v").arg("copy");
+                }
+
+                let can_copy_audio = sess.decision.is_direct_stream()
+                    && active_audio_meta.is_some_and(|a| {
+                        matches!(a.codec, umh_media::taxonomy::AudioCodec::Aac)
+                            && a.channels <= umh_media::taxonomy::AudioChannels::Stereo
+                    });
+                if can_copy_audio {
+                    cmd.arg("-c:a").arg("copy");
+                } else {
+                    cmd.arg("-c:a")
+                        .arg("aac")
+                        .arg("-ac")
+                        .arg("2")
+                        .arg("-b:a")
+                        .arg(format!("{}k", tier.audio_bitrate_kbps));
+                }
+
+                cmd.arg("-sn")
+                    .arg("-f")
+                    .arg("hls")
+                    .arg("-hls_time")
+                    .arg("4")
+                    .arg("-hls_list_size")
+                    .arg("0")
+                    .arg("-hls_playlist_type")
+                    .arg("event")
+                    .arg("-hls_segment_filename")
+                    .arg(&seg_pattern)
+                    .arg(&pl_out);
             }
 
-            let can_copy_audio = sess.decision.is_direct_stream()
-                && version.audio_streams.first().is_some_and(|a| {
-                    matches!(a.codec, umh_media::taxonomy::AudioCodec::Aac)
-                        && a.channels <= umh_media::taxonomy::AudioChannels::Stereo
-                });
-            if can_copy_audio {
-                cmd.arg("-c:a").arg("copy");
-            } else {
-                cmd.arg("-c:a")
-                    .arg("aac")
-                    .arg("-ac")
-                    .arg("2")
-                    .arg("-b:a")
-                    .arg("192k");
-            }
-
-            cmd.arg("-sn")
-                .arg("-f")
-                .arg("hls")
-                .arg("-hls_time")
-                .arg("4")
-                .arg("-hls_list_size")
-                .arg("0")
-                .arg("-hls_playlist_type")
-                .arg("event")
-                .arg("-hls_segment_filename")
-                .arg(&segment_pattern)
-                .arg(&playlist_out)
-                .stdin(Stdio::null())
+            cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
@@ -450,8 +846,9 @@ pub async fn start_session(
                     debug!(
                         session_id = %sess.session_id,
                         file = %version.file_id,
+                        tiers = tiers.len(),
                         transcode_video = needs_video_transcode,
-                        "Spawned background FFmpeg HLS worker"
+                        "Spawned background FFmpeg ABR HLS worker"
                     );
                 }
                 Err(e) => {
@@ -495,6 +892,10 @@ pub async fn start_session(
         direct_stream_url: direct_url,
         bitrate_kbps: sess.bitrate_kbps,
         duration_secs: sess.duration_secs,
+        audio_streams: version.audio_streams,
+        subtitle_streams: version.subtitle_streams,
+        selected_audio_index: sess.selected_audio_index,
+        selected_subtitle_index: sess.selected_subtitle_index,
     }))
 }
 
@@ -709,23 +1110,40 @@ pub async fn get_master_playlist(
     }
 
     let token_qs = token_query_suffix(query.token.as_deref());
+    let session_dir = state.scratch_manager.session_dir(&session_id);
     let has_worker = state.hls_processes.lock().await.contains_key(&session_id)
-        || state
-            .scratch_manager
-            .session_dir(&session_id)
-            .join("stream_0")
-            .exists();
+        || session_dir.join("stream_0").exists();
 
     let playlist_str = if has_worker {
-        let bandwidth = session.bitrate_kbps.max(1500) * 1000;
-        let res_str = match session.bitrate_kbps {
-            b if b >= 8000 => "3840x2160",
-            b if b >= 2500 => "1920x1080",
-            _ => "1280x720",
-        };
-        format!(
-            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={res_str},CODECS=\"avc1.640028,mp4a.40.2\"\n/api/v1/streaming/hls/{session_id}/stream_0/index.m3u8{token_qs}\n"
-        )
+        let tiers: Vec<AbrVariantSpec> = tokio::fs::read(session_dir.join("abr_tiers.json"))
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| {
+                let bandwidth_kbps = session.bitrate_kbps.max(1500);
+                let (w, h) = match bandwidth_kbps {
+                    b if b >= 8000 => (3840, 2160),
+                    b if b >= 2500 => (1920, 1080),
+                    _ => (1280, 720),
+                };
+                vec![AbrVariantSpec {
+                    tier_index: 0,
+                    width: w,
+                    height: h,
+                    video_bitrate_kbps: bandwidth_kbps,
+                    audio_bitrate_kbps: 192,
+                }]
+            });
+
+        let mut out = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n");
+        for tier in tiers {
+            let total_bw = (tier.video_bitrate_kbps + tier.audio_bitrate_kbps) * 1000;
+            out.push_str(&format!(
+                "#EXT-X-STREAM-INF:BANDWIDTH={total_bw},RESOLUTION={}x{},CODECS=\"avc1.640028,mp4a.40.2\"\n/api/v1/streaming/hls/{session_id}/stream_{}/index.m3u8{token_qs}\n",
+                tier.width, tier.height, tier.tier_index
+            ));
+        }
+        out
     } else {
         let source_resolution = match session.bitrate_kbps {
             b if b >= 8000 => ResolutionLabel::Res2160p_4K,
@@ -768,10 +1186,13 @@ pub async fn get_variant_playlist(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
-    Path((session_id, _tier_idx)): Path<(String, usize)>,
+    Path((session_id, tier_idx)): Path<(String, usize)>,
 ) -> Result<Response, ApiErrorResponse> {
     let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
     validate_session_id(&session_id)?;
+    if tier_idx >= 8 {
+        return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
+    }
 
     let session = state
         .streaming_sessions
@@ -790,16 +1211,14 @@ pub async fn get_variant_playlist(
     }
 
     let token_qs = token_query_suffix(query.token.as_deref());
-    let stream_0_dir = state
-        .scratch_manager
-        .session_dir(&session_id)
-        .join("stream_0");
+    let session_dir = state.scratch_manager.session_dir(&session_id);
+    let tier_dir = session_dir.join(format!("stream_{tier_idx}"));
     let has_worker =
-        state.hls_processes.lock().await.contains_key(&session_id) || stream_0_dir.exists();
+        state.hls_processes.lock().await.contains_key(&session_id) || tier_dir.exists();
 
     let playlist_str = if has_worker {
-        let playlist_path = stream_0_dir.join("index.m3u8");
-        let first_seg_path = stream_0_dir.join("segment_0.ts");
+        let playlist_path = tier_dir.join("index.m3u8");
+        let first_seg_path = tier_dir.join("segment_0.ts");
 
         // Wait up to 10s for FFmpeg to produce index.m3u8 and the first TS segment
         for _ in 0..100 {
@@ -886,11 +1305,14 @@ pub async fn get_hls_segment(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
-    Path((session_id, _tier_idx, filename)): Path<(String, usize, String)>,
+    Path((session_id, tier_idx, filename)): Path<(String, usize, String)>,
 ) -> Result<Response, ApiErrorResponse> {
     let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
     validate_session_id(&session_id)?;
     validate_hls_segment_name(&filename)?;
+    if tier_idx >= 8 {
+        return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
+    }
 
     let session = state
         .streaming_sessions
@@ -900,12 +1322,19 @@ pub async fn get_hls_segment(
             ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
         })?;
 
+    // Refresh activity heartbeat on live segment fetches so active streams are never treated as stale
+    let _ = state.streaming_sessions.record_heartbeat(
+        &session_id,
+        session.current_position_secs,
+        false,
+    );
+
     let session_dir = state.scratch_manager.session_dir(&session_id);
-    let stream_0_dir = session_dir.join("stream_0");
+    let tier_dir = session_dir.join(format!("stream_{tier_idx}"));
     let worker_mode =
-        state.hls_processes.lock().await.contains_key(&session_id) || stream_0_dir.exists();
+        state.hls_processes.lock().await.contains_key(&session_id) || tier_dir.exists();
     let seg_path = if worker_mode {
-        stream_0_dir.join(&filename)
+        tier_dir.join(&filename)
     } else {
         session_dir.join(&filename)
     };
@@ -1161,7 +1590,7 @@ pub async fn direct_stream(
         .into_response())
 }
 
-/// Delivers WebVTT subtitle tracks (`FR-STM-006`).
+/// Delivers live-extracted or sidecar WebVTT subtitle tracks (`FR-STM-006`).
 pub async fn get_subtitles(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1169,10 +1598,131 @@ pub async fn get_subtitles(
     Path((media_id, stream_index)): Path<(String, u32)>,
 ) -> Result<Response, ApiErrorResponse> {
     let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let safe_id: String = media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cache_dir = state.scratch_manager.scratch_root().join("subtitles");
+    let cache_path = cache_dir.join(format!("{safe_id}_{stream_index}.vtt"));
 
-    let vtt = format!(
-        "WEBVTT\n\n1\n00:00:01.000 --> 00:00:05.000\n[Universal Media Hub Subtitle Stream {stream_index} for {media_id}]\n"
-    );
+    if let Ok(cached) = tokio::fs::read_to_string(&cache_path).await {
+        if cached.starts_with("WEBVTT") {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+                    (header::CACHE_CONTROL, "public, max-age=3600"),
+                ],
+                cached,
+            )
+                .into_response());
+        }
+    }
+
+    let lookup = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_primary_catalog_version(&catalog, &media_id).map(|v| {
+            let sub = v
+                .subtitle_streams
+                .iter()
+                .find(|s| s.stream_index == stream_index)
+                .cloned();
+            (v.file_id.clone(), sub)
+        })
+    };
+
+    let mut extracted_vtt: Option<String> = None;
+
+    if let Some((source_file, sub_opt)) = lookup {
+        if let Some(sub) = sub_opt {
+            if sub.is_external {
+                if let Some(ext_path) = sub.external_path {
+                    if ext_path.to_lowercase().ends_with(".vtt") {
+                        if let Ok(raw) = tokio::fs::read_to_string(&ext_path).await {
+                            if raw.contains("WEBVTT") {
+                                extracted_vtt = Some(raw);
+                            }
+                        }
+                    } else if let Ok(out) = tokio::process::Command::new("ffmpeg")
+                        .args([
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-y",
+                            "-i",
+                            &ext_path,
+                            "-f",
+                            "webvtt",
+                            "pipe:1",
+                        ])
+                        .output()
+                        .await
+                    {
+                        if out.status.success() {
+                            let s = String::from_utf8_lossy(&out.stdout).into_owned();
+                            if s.starts_with("WEBVTT") {
+                                extracted_vtt = Some(s);
+                            }
+                        }
+                    }
+                }
+            } else if !sub.codec.is_text_based() {
+                extracted_vtt = Some(format!(
+                    "WEBVTT\n\n1\n00:00:00.500 --> 00:00:05.000\n[Image-based subtitle track ({}) is not text-extractable to WebVTT]\n",
+                    sub.codec
+                ));
+            }
+        }
+
+        if extracted_vtt.is_none() && tokio::fs::metadata(&source_file).await.is_ok() {
+            let map_spec = format!("0:{stream_index}");
+            if let Ok(out) = tokio::process::Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-i",
+                    &source_file,
+                    "-map",
+                    &map_spec,
+                    "-f",
+                    "webvtt",
+                    "pipe:1",
+                ])
+                .output()
+                .await
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).into_owned();
+                    if s.starts_with("WEBVTT") {
+                        extracted_vtt = Some(s);
+                    }
+                }
+            }
+        }
+    }
+
+    let vtt = extracted_vtt.unwrap_or_else(|| {
+        format!(
+            "WEBVTT\n\n1\n00:00:01.000 --> 00:00:05.000\n[Subtitle stream {stream_index} unavailable for {media_id}]\n"
+        )
+    });
+
+    if let Err(e) = tokio::fs::create_dir_all(&cache_dir).await {
+        debug!(error = %e, "Failed to create subtitle cache directory");
+    } else if vtt.starts_with("WEBVTT") {
+        let _ = tokio::fs::write(&cache_path, vtt.as_bytes()).await;
+    }
 
     Ok((
         StatusCode::OK,

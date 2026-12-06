@@ -41,6 +41,13 @@ pub async fn enroll_root(
         .await
         .map_err(ApiErrorResponse::from)?;
 
+    // Automatically index enrolled root incrementally in the background
+    let scan_state = state.clone();
+    let scan_path = view.canonical_host_path.clone();
+    tokio::spawn(async move {
+        let _ = crate::routes::media::run_media_scan(&scan_state, Some(&scan_path), false).await;
+    });
+
     Ok((StatusCode::CREATED, Json(view)).into_response())
 }
 

@@ -3097,3 +3097,109 @@
   - **Stage 7 (Verification & Documentation):**
     - Verified `D:\video` (`Ben 10` Season 4 x265 10-bit MKVs + 1 PNG) scan (`11 probed`), live Edge `<video>` HLS playback (`1920x1080`, `readyState: 4`), HTTP 206 streamed downloads, `401`/`400` security guards, `svelte-check` (`0` errors), Vitest (`73/73`), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and full `cargo test --workspace`.
     - Published [docs/GAP_AND_SECURITY_REPORT.md](file:///g:/universalMediaHub/docs/GAP_AND_SECURITY_REPORT.md) (including open `wasmtime v29.0.1` advisories from `cargo deny check`) and updated [docs/WALKTHROUGH.md](file:///g:/universalMediaHub/docs/WALKTHROUGH.md) with zero-cost open-source remote access guides.
+
+---
+
+## [2026-12-06T20:40:00+05:30] — Stage 1 · Phase 1.1 · Subphase 1.1.1: Playback Timeline Stability, Overlay Contrast & Continue Watching Fix
+- **Status:** ✅ Completed (`1 / 11` Roadmap Subphases — `9.1%`) · Estimated `20m` / Actual `14m`
+- **Completed & Verified:**
+  - Locked `playerStore.duration` to probed `session.duration_secs` inside `apps/web/src/lib/components/player/VideoPlayer.svelte` (eliminating `2m 12s` -> `7m 5s` fluctuating totals during progressive HLS event transcoding), added live encoded frontier tracking (`bufferedSecs`), out-of-range forward seek clamping, and throttled `hls.js` fatal error recovery.
+  - Enforced `#umh-player-root` high-specificity dark cinema text rules in `apps/web/src/app.css` fixing black-on-dark player titles/icons under Light/Warm themes (`rgb(248, 250, 252)`).
+  - Updated `apps/web/src/lib/components/media/MediaDashboard.svelte` + `apps/web/src/routes/+page.svelte` to resolve human titles/subtitles/version IDs for `Continue Watching`, `Next Up`, and player headers (`Ben 10 — Episode 6`, `Season 4 • Episode 6`).
+  - Documented full 5-Stage / 11-Subphase governance roadmap in `docs/DEVELOPMENT_ROADMAP.md`.
+
+
+---
+
+## [2026-12-06T20:46:00+05:30] — Governance Subphase 1.1.2 Completed (`2 / 11` Roadmap Subphases Done)
+- **Stage 1 → Phase 1.1 → Subphase 1.1.2 (`✅ Completed` | Budget: `25 min` | Actual: `16 min`):**
+  - Expanded live HLS ABR ladder in `crates/umh-api/src/routes/streaming.rs` (`build_abr_tiers`) to include `360p` (`640x360`, `500k`+`64k`) and `240p` (`426x240`, `250k`+`48k`) alongside `480p`, `720p`, and `1080p`.
+  - Added Network Information API initial bandwidth estimator (`estimateInitialNetworkBps()`), ABR telemetry state (`activeQualityLabel`, `networkEstimateKbps`, `bufferAheadSecs`, `abrDowngradeCount`), EWMA/latency monitoring, `stepDownOrLowest()` graceful downgrade logic, and live `#umh-player-root` ABR HUD badge in `apps/web/src/lib/stores/player.svelte.ts` and `VideoPlayer.svelte`.
+  - Validated `master.m3u8` (5 variants), `stream_3`/`stream_4` MPEG-TS `ffprobe` (`640x360` and `426x240` H.264/AAC), `npm run check`/`npm test` (`74/74`), `cargo clippy`, `cargo test -p umh-streaming -p umh-api`, and headless Edge player (`Auto (1080p)` + 5 selectable tiers).
+  - Updated `docs/DEVELOPMENT_ROADMAP.md` (`2 / 11`, `18.2%`).
+- **Next Available Subphase:** `Stage 1 → Phase 1.1 → Subphase 1.1.3: Hardware Encoder Probing & AI/GPU Upscaling Technical Evaluation` (awaiting explicit user approval).
+
+
+---
+
+## [2026-12-06T20:56:00+05:30] — Governance Subphase 1.1.3 Completed (`3 / 11` Roadmap Subphases Done · Stage 1 Complete)
+- **Stage 1 → Phase 1.1 → Subphase 1.1.3 (`✅ Completed` | Budget: `20 min` | Actual: `16 min`):**
+  - Authored `docs/architecture/AI_GPU_UPSCALING_EVALUATION.md` with empirical `Intel(R) Arc(TM) 130T GPU` (`h264_qsv`) vs `libx264` 5-tier 10-bit HEVC transcoding benchmarks and AI/GPU upscaling architecture decision matrix.
+  - Wired startup `HwAccelDetector` probe into `AppState` (`probe_hardware_acceleration`) and `services/host/src/main.rs`, auto-scaling concurrent transcodes to `6` when GPU is verified (`max_concurrency`), auto-setting `has_gpu_accel` on playback evaluation/sessions, adding `GET /api/v1/streaming/capabilities`, and refactoring `streaming.rs` FFmpeg spawning onto unified `apply_video_encoder_args()` (`h264_qsv` / `h264_nvenc` / `h264_amf` / `libx264` + `UMH_PREFER_CPU_TRANSCODE` opt-out).
+  - Implemented zero-copy client compositor GPU edge-adaptive sharpening (`<filter id="umh-cas-upscale">` + `Enhance: Auto/On/Off` button, auto-enabled on `240p`–`480p` ABR tiers) in `apps/web/src/lib/stores/player.svelte.ts` and `VideoPlayer.svelte`.
+  - Validated `cargo test -p umh-streaming -p umh-api`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `npm run check`, `npm test` (`75/75`), `npm run build`, live `/api/v1/streaming/capabilities`, and Edge CDP `h264_qsv` + `360p` enhancer toggle.
+  - Updated `docs/DEVELOPMENT_ROADMAP.md` (`3 / 11`, `27.3%`). Stage 1 (Media Playback & ABR) is now 100% complete!
+- **Next Available Subphase:** `Stage 2 → Phase 2.1 → Subphase 2.1.1: Tailwind Semantic Token System (tailwind.config.js + CSS Tokens) & Native Presets` (awaiting explicit user approval).
+
+
+---
+
+## [2026-12-06T21:02:00+05:30] — Governance Subphase 2.1.1 Completed (`4 / 11` Roadmap Subphases Done)
+- **Stage 2 → Phase 2.1 → Subphase 2.1.1 (`✅ Completed` | Budget: `25 min` | Actual: `14 min`):**
+  - Replaced static color palette in `apps/web/tailwind.config.js` with RGB-channel CSS variable semantic tokens (`canvas`, `surface`, `edge`, `ink`, `accent`, `status`, `umh`) supporting full alpha modifiers and `[data-color-mode="dark"]` + `.dark` variants.
+  - Defined 7 complete token palettes in `apps/web/src/app.css` (`light`, `warm`, `nord`, `midnight`, `oled`, `hc-light`, `hc-dark`) plus `[data-color-mode]` compatibility rules isolating `#umh-player-root`.
+  - Expanded `apps/web/src/lib/stores/theme.svelte.ts` to 8 presets adding `system-native` (live OS `prefers-color-scheme` sync), `nord` (Nordic Frost), and `oled` (OLED Cinema Black).
+  - Migrated `Header.svelte`, `Button.svelte`, and `Badge.svelte` onto semantic tokens; added `ThemeStore` specs in `apps/web/tests/shell.test.ts`.
+  - Validated `npm run check` (`0` errors), `npm test` (`77/77`), `npm run build`, `cargo build -p umh-host`, live Edge theme switching across `light`/`nord`/`oled`/`hc-light`, and `/health` (`status=healthy`).
+  - Updated `docs/DEVELOPMENT_ROADMAP.md` (`4 / 11`, `36.4%`).
+- **Next Available Subphase:** `Stage 2 → Phase 2.1 → Subphase 2.1.2: Component-Wide Token Migration (Storage Studio, Files, Modals, Tables & Controls)` (awaiting explicit user approval).
+
+
+---
+
+## [2026-12-06T21:33:00+05:30] — Governance Subphase 2.1.2 Completed (`5 / 11` Roadmap Subphases Done · Stage 2 Complete)
+- **Stage 2 → Phase 2.1 → Subphase 2.1.2 (`✅ Completed` | Budget: `25 min` | Actual: `22 min`):**
+  - Migrated all remaining Svelte components across Shell, Auth, Pairing, Storage Studio, Remote Files, Media Dashboard, Admin Console, Platform Hub, and `app.html` onto Tailwind semantic design tokens (`canvas`, `surface`, `surface-elevated`, `surface-inset`, `edge`, `ink`, `accent`, `status-*`).
+  - Removed the ~121-line temporary `!important` CSS compatibility bridge from `apps/web/src/app.css` while preserving isolated dark cinema styling inside `#umh-player-root`.
+  - Caught and resolved hardcoded `app.html` body background classes (`bg-[#090d16]`) via live theme telemetry verification.
+  - Validated `npm run check` (`0` errors), `npm test` (`77/77`), `npm run build` (`50.94 kB` CSS), `cargo build -p umh-host`, live Edge screenshots across `#storage` (`light`), `#files` (`warm`), and `#admin` (`nord`), and `/health` (`status=healthy`).
+  - Updated `docs/DEVELOPMENT_ROADMAP.md` (`5 / 11`, `45.5%`). Stage 2 (Theme Architecture Refactor) is now 100% complete!
+- **Next Available Subphase:** `Stage 3 → Phase 3.1 → Subphase 3.1.1: Web Responsive Grids, Mobile Navigation, High-DPI & 200% Zoom Adaptation` (awaiting explicit user approval).
+
+---
+
+## [2026-12-06T21:45:00+05:30] — Subphase 3.1.1 Deliverable Completion (`Web Responsive Grids, Mobile Navigation, High-DPI & 200% Zoom Adaptation`)
+- **Completed / Awaiting User Approval:**
+  - `[3.1.1]` Adapted the entire `apps/web` SPA (`Header.svelte`, `Shell.svelte`, `Sidebar.svelte`, `+page.svelte`, `app.css`, `FileExplorer.svelte`, `AdminConsole.svelte`, `MediaDashboard.svelte`, `StorageStudio.svelte`, `PlatformHub.svelte`, `MediaScannerModal.svelte`, `PairingModal.svelte`, `EnrollRootModal.svelte`, `EditRootModal.svelte`, `VideoPlayer.svelte`) for desktop, tablet, mobile (`375x812` @ 3x DPI), and 200% zoom (`720x450` @ 2x) with `0` horizontal overflow across all 15 route/viewport checks, `65px` single-line header, `dvh` modal bounds, progressive table columns, `prefers-reduced-motion`, and `touch-action: manipulation`.
+- **Next Queued Subphase:**
+  - `[3.1.2]` Cross-Platform Breakpoints & Focus Parity (Desktop / Mobile / TV Flutter Clients) (`NOT_STARTED` — awaiting explicit confirmation of `3.1.1`).
+
+---
+
+## [2026-12-06T22:02:00+05:30] — Subphase 3.1.2 Deliverable Completion (`Cross-Platform Breakpoints & Focus Parity (Desktop / Mobile / TV Flutter Clients)`)
+- **Completed / Awaiting User Approval:**
+  - `[3.1.2]` Added shared `UmhResponsive` breakpoints, grid extents, TV overscan/scaling, and reduced-motion guards in `packages/client_core/lib/src/ui/responsive_breakpoints.dart`; fixed `apps/desktop/lib/screens/desktop_hub_view.dart` compile failure (`onNavigate?.call`), added responsive Desktop compact/medium/expanded shell + `Ctrl+1..5` keyboard navigation + `CustomTitlebar` ellipsis safety; replaced fixed 2-col Mobile grids with adaptive `SliverGridDelegateWithMaxCrossAxisExtent` + extended tablet rail + focusable chips; scaled TV 720p/1080p/4K overscan and wrapped TV header actions in `DPadFocusBuilder`. Verified `flutter analyze` (`0` issues) & `flutter test` (`65 / 65` tests across `client_core`, `desktop`, `mobile`, `tv`).
+- **Next Queued Subphase:**
+  - `[4.1.1]` Embedded MKV Subtitle/Audio Track Switching, Mark Played/Unplayed & Photo Previews (`NOT_STARTED` — awaiting explicit confirmation of `3.1.2`).
+
+---
+
+## [2026-12-06T22:08:00+05:30] — Subphase 4.1.1 Deliverable Completion (`Embedded MKV Subtitle/Audio Track Switching, Mark Played/Unplayed & Photo Previews`)
+- **Completed / Awaiting User Approval:**
+  - `[4.1.1]` Implemented live FFmpeg WebVTT extraction + scratch caching for MKV/sidecar subtitles (`GET /api/v1/streaming/subtitles/{media_id}/{stream_index}`), session audio/subtitle track lists + `-map 0:<idx>` FFmpeg audio selection (`switchAudioTrack` preserving seek position), profile watch history API (`GET /api/v1/media/watch-history`) + UI `Mark Played` / `Mark Unplayed` buttons & `Played` badges across movies/episodes, and authenticated photo image serving (`GET /api/v1/media/photos/{photo_id}/file`) with Photo Grid thumbnails and Lightbox Preview modal.
+- **Next Queued Subphase:**
+  - `[4.1.2]` Real OS Disk Capacity Telemetry (`statvfs`/Win32), Incremental Auto-Rescan & Batch Transfers (`NOT_STARTED` — awaiting explicit confirmation of `4.1.1`).
+
+---
+
+## [2026-12-06T22:18:00+05:30] — Subphase 4.1.2 Deliverable Completion (`Real OS Disk Capacity Telemetry, Incremental Auto-Rescan & Batch Transfers`)
+- **Completed / Awaiting User Approval:**
+  - `[4.1.2]` Implemented cross-platform OS disk telemetry (`probe_os_disk_capacity` in `crates/umh-storage/src/manager.rs` for Windows `DriveInfo` and Unix `df -k -P`), `mtime`-cached incremental scanning (`run_media_scan`) with automatic background scan on root enrollment + `umh-host` boot/periodic rescan loop (`UMH_AUTO_RESCAN_SECS`), and Web `#files` multi-select checkboxes + batch action bar (`downloadSelected`, `deleteSelected`, bounded `uploadFiles` queue).
+- **Next Queued Subphase:**
+  - `[5.1.1]` LAN Device Discovery Service (mDNS / SSDP / DLNA / Cast Targets) & UI Picker (`NOT_STARTED` — awaiting explicit confirmation of `4.1.2`).
+
+---
+
+## [2026-12-06T22:28:00+05:30] — Subphase 5.1.1 Execution & Verification Complete
+- **Approved & Completed:**
+  - `[5.1.1]` Implemented pure-Rust SSDP + mDNS LAN Cast Discovery service (`crates/umh-networking/src/casting.rs`), REST API endpoints (`/api/v1/cast/targets`, `/api/v1/cast/discover`, `/api/v1/cast/targets/{id}`), and Web SPA Cast Target Picker (`CastPickerModal.svelte`, `Header.svelte`, `VideoPlayer.svelte`, `casting.svelte.ts`) with `InternetGatewayDevice` router filtering verified via `63/63` `umh-networking` tests, `casting_tests`, `82/82` Vitest tests, `svelte-check`, and live Edge CDP.
+- **Next Queued Subphase:**
+  - `[5.1.2]` Remote Playback Handover, WebSocket Media Session Control & Cross-Device Sync (`NOT_STARTED` — awaiting explicit user approval of `5.1.1`).
+
+---
+
+## [2026-12-06T22:36:00+05:30] — Subphase 5.1.2 Execution & Verification Complete (Roadmap 100%)
+- **Approved & Completed:**
+  - `[5.1.2]` Implemented pure-Rust DLNA UPnP `AVTransport` SOAP command builders, `POST /api/v1/cast/handover`, `/cast/sessions/{id}/control`, WebSocket `cast:<target_id>` session sync (`CastSessionStatePayload`), aligned `apps/web/src/lib/api/ws.ts` client wire envelope (`{ action, data }`), and built Web SPA remote Cast controller (`CastPickerModal`, `CastMiniBar`, theater overlay in `VideoPlayer.svelte`, and `"Resume Here"` local pull-back). Verified via workspace `clippy`, `64/64` `umh-networking` tests, `14/14` `umh-api` Cast/WS/Assets tests, `83/83` Vitest tests, `svelte-check`, and live Edge CDP screenshots (`34`, `35`).
+- **Roadmap Status:**
+  - All `11 / 11` subphases across Stages 1–5 completed (`100.0%`).

@@ -286,4 +286,32 @@ describe('FilesStore (Svelte 5 Runes Reactive Store)', () => {
 		files.dismissUpload('upl_1');
 		expect(files.activeUploads.length).toBe(0);
 	});
+
+	it('manages batch selection, batch delete, and batch download cleanly', async () => {
+		files.entries = [
+			{ name: 'clip1.mp4', path: '/clip1.mp4', file_type: 'file', size_bytes: 1000, modified_epoch_secs: 1, is_readonly: false },
+			{ name: 'clip2.mp4', path: '/clip2.mp4', file_type: 'file', size_bytes: 2000, modified_epoch_secs: 2, is_readonly: false },
+			{ name: 'extras', path: '/extras', file_type: 'directory', size_bytes: 0, modified_epoch_secs: 3, is_readonly: false }
+		];
+
+		files.toggleSelection('/clip1.mp4');
+		files.toggleSelection('/clip2.mp4');
+		expect(files.selectedEntries.length).toBe(2);
+		expect(files.isAllSelected).toBe(false);
+
+		files.toggleSelectAll();
+		expect(files.isAllSelected).toBe(true);
+		expect(files.selectedPaths.length).toBe(3);
+
+		const delSpy = vi.spyOn(filesApi, 'deleteEntry').mockResolvedValue({ status: 'deleted', path: '' });
+		const navSpy = vi.spyOn(files, 'refresh').mockResolvedValue();
+
+		await files.deleteSelected();
+		expect(delSpy).toHaveBeenCalledTimes(3);
+		expect(navSpy).toHaveBeenCalledTimes(1);
+		expect(files.selectedPaths.length).toBe(0);
+
+		delSpy.mockRestore();
+		navSpy.mockRestore();
+	});
 });

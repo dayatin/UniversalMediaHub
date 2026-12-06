@@ -2,10 +2,10 @@
 	import { toast } from '$lib/stores/toast.svelte';
 
 	const variantStyles = {
-		info: 'border-blue-500/30 bg-gray-900/95 text-blue-400 shadow-blue-500/10',
-		success: 'border-emerald-500/30 bg-gray-900/95 text-emerald-400 shadow-emerald-500/10',
-		warning: 'border-amber-500/30 bg-gray-900/95 text-amber-400 shadow-amber-500/10',
-		error: 'border-red-500/30 bg-gray-900/95 text-red-400 shadow-red-500/10'
+		info: 'border-accent/35 bg-surface/95 text-accent shadow-lg',
+		success: 'border-emerald-500/35 bg-surface/95 text-emerald-700 dark:text-emerald-300 shadow-lg',
+		warning: 'border-amber-500/35 bg-surface/95 text-amber-800 dark:text-amber-300 shadow-lg',
+		error: 'border-red-500/35 bg-surface/95 text-red-700 dark:text-red-300 shadow-lg'
 	};
 
 	const iconPaths = {
@@ -30,16 +30,16 @@
 				<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={iconPaths[item.variant]} />
 			</svg>
 			<div class="flex-1 flex flex-col gap-0.5 min-w-0">
-				<h4 class="text-sm font-semibold text-white tracking-tight leading-tight">{item.title}</h4>
+				<h4 class="text-sm font-semibold text-ink tracking-tight leading-tight">{item.title}</h4>
 				{#if item.message}
-					<p class="text-xs text-gray-400 leading-relaxed break-words">{item.message}</p>
+					<p class="text-xs text-ink-muted leading-relaxed break-words">{item.message}</p>
 				{/if}
 			</div>
 			<button
 				type="button"
 				onclick={() => toast.remove(item.id)}
 				aria-label="Dismiss notification"
-				class="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-gray-800/80 transition-colors -mr-1 -mt-1"
+				class="text-ink-muted hover:text-ink p-1 rounded-lg hover:bg-surface-elevated transition-colors -mr-1 -mt-1"
 			>
 				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />

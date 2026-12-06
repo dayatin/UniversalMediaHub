@@ -10,10 +10,18 @@ export interface ClientMessage {
 	type: ClientMessageType;
 	token?: string;
 	topic?: string;
+	topics?: string[];
 	session_id?: string;
 	position_secs?: number;
 	duration_secs?: number;
 	state?: string;
+}
+
+export interface ServerEventEnvelope<T = unknown> {
+	topic: string;
+	timestamp_ms?: number;
+	type?: string;
+	payload: T;
 }
 
 export interface ServerMessage<T = unknown> {
@@ -21,6 +29,7 @@ export interface ServerMessage<T = unknown> {
 	topic?: string;
 	event?: string;
 	payload?: T;
+	data?: ServerEventEnvelope<T>;
 	timestamp?: string;
 	error?: {
 		code: string;

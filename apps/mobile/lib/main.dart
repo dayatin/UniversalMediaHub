@@ -12,14 +12,21 @@ void main() {
 }
 
 class UmhMobileApp extends StatelessWidget {
-  const UmhMobileApp({super.key});
+  final ThemeMode themeMode;
+
+  const UmhMobileApp({
+    super.key,
+    this.themeMode = ThemeMode.dark,
+  });
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Universal Media Hub',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.darkTheme,
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: themeMode,
       home: const MobileShell(),
     );
   }

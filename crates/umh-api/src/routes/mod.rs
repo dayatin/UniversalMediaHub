@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod casting;
 pub mod docs;
 pub mod files;
 pub mod health;

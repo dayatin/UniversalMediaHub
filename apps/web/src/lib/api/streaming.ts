@@ -50,13 +50,14 @@ export class StreamingApi {
 							max_audio_channels: 'Stereo'
 						},
 						options: {
-							selected_audio_index: null,
-							selected_subtitle_index: null,
+							selected_audio_index: req.options?.selected_audio_index ?? null,
+							selected_subtitle_index: req.options?.selected_subtitle_index ?? null,
 							bandwidth_limit_kbps: req.options?.max_bitrate_kbps ?? null,
 							has_gpu_accel: false,
 							force_transcode: req.options?.force_transcode ?? false
 						},
-						duration_secs: req.duration_secs ?? null
+						duration_secs: req.duration_secs ?? null,
+						replace_session_id: req.replace_session_id ?? null
 					};
 
 		const raw = (await api.post<Record<string, any>>('/api/v1/streaming/sessions', payload)) ?? {};
@@ -80,7 +81,11 @@ export class StreamingApi {
 			current_position_secs: raw.current_position_secs ?? 0,
 			started_at: raw.started_at ?? new Date().toISOString(),
 			last_heartbeat_at: raw.last_heartbeat_at ?? new Date().toISOString(),
-			master_playlist_url: raw.master_playlist_url ?? ''
+			master_playlist_url: raw.master_playlist_url ?? '',
+			audio_streams: raw.audio_streams ?? [],
+			subtitle_streams: raw.subtitle_streams ?? [],
+			selected_audio_index: raw.selected_audio_index ?? null,
+			selected_subtitle_index: raw.selected_subtitle_index ?? null
 		};
 	}
 

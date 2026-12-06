@@ -58,3 +58,5 @@ export 'src/providers/media_provider.dart';
 export 'src/providers/files_provider.dart';
 export 'src/providers/player_provider.dart';
 export 'src/providers/providers.dart';
+
+export 'src/ui/responsive_breakpoints.dart';

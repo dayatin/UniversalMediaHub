@@ -2,6 +2,8 @@
  * Domain contracts for Web Video Player, HLS Streaming, and Playback Decisions (`FR-STM-001`..`008`).
  */
 
+import type { AudioStreamSummary, SubtitleStreamSummary } from './media';
+
 export interface ClientDeviceProfile {
 	supports_hevc: boolean;
 	supports_av1: boolean;
@@ -19,6 +21,8 @@ export interface PlaybackRequestOptions {
 	max_resolution?: string;
 	preferred_audio_language?: string;
 	preferred_subtitle_language?: string;
+	selected_audio_index?: number;
+	selected_subtitle_index?: number;
 	force_transcode?: boolean;
 	direct_play_only?: boolean;
 }
@@ -76,6 +80,7 @@ export interface StartSessionRequest {
 	client_profile: ClientDeviceProfile;
 	options?: PlaybackRequestOptions;
 	duration_secs?: number;
+	replace_session_id?: string;
 }
 
 export interface StreamingSession {
@@ -92,6 +97,10 @@ export interface StreamingSession {
 	last_heartbeat_at: string;
 	master_playlist_url: string;
 	active_transcode_job_id?: string | null;
+	audio_streams?: AudioStreamSummary[];
+	subtitle_streams?: SubtitleStreamSummary[];
+	selected_audio_index?: number | null;
+	selected_subtitle_index?: number | null;
 }
 
 export interface HeartbeatRequest {
@@ -118,5 +127,6 @@ export interface TrackOption {
 	id: number;
 	label: string;
 	language?: string | null;
+	codec?: string;
 	isDefault?: boolean;
 }

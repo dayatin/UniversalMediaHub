@@ -29,34 +29,42 @@ class DesktopFilesView extends ConsumerWidget {
                     color: DesktopTheme.textPrimary,
                   ),
                 ),
-                const SizedBox(width: 24),
+                const SizedBox(width: 12),
                 // Root Dropdown
                 if (storageState.roots.isNotEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: DesktopTheme.surfaceLight,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: DropdownButtonHideUnderline(
-                      child: DropdownButton<String>(
-                        value: filesState.activeRootId ?? storageState.roots.first.id,
-                        dropdownColor: DesktopTheme.surface,
-                        items: storageState.roots.map((root) {
-                          return DropdownMenuItem<String>(
-                            value: root.id,
-                            child: Text(root.name, style: const TextStyle(fontSize: 13)),
-                          );
-                        }).toList(),
-                        onChanged: (id) {
-                          if (id != null) {
-                            ref.read(filesNotifierProvider.notifier).selectRoot(id);
-                          }
-                        },
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 160),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: DesktopTheme.surfaceLight,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          isExpanded: true,
+                          value: filesState.activeRootId ?? storageState.roots.first.id,
+                          dropdownColor: DesktopTheme.surface,
+                          items: storageState.roots.map((root) {
+                            return DropdownMenuItem<String>(
+                              value: root.id,
+                              child: Text(
+                                root.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (id) {
+                            if (id != null) {
+                              ref.read(filesNotifierProvider.notifier).selectRoot(id);
+                            }
+                          },
+                        ),
                       ),
                     ),
                   ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 8),
                 // Up button
                 IconButton(
                   icon: const Icon(Icons.arrow_upward, size: 18),

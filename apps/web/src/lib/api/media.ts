@@ -76,6 +76,16 @@ export class MediaApi {
 	}
 
 	/**
+	 * Constructs an authenticated URL for rendering a scanned photo preview.
+	 */
+	getPhotoUrl(photoId: string): string {
+		const base = api.getBaseUrl();
+		const path = `/api/v1/media/photos/${encodeURIComponent(photoId)}/file`;
+		const token = api.getAccessToken();
+		return token ? `${base}${path}?token=${encodeURIComponent(token)}` : `${base}${path}`;
+	}
+
+	/**
 	 * Unified cross-domain keyword search across movies, series, tracks, and photos.
 	 */
 	async searchMedia(q: string): Promise<UnifiedSearchResponse> {
@@ -127,6 +137,13 @@ export class MediaApi {
 	}
 
 	/**
+	 * Retrieves all watch history entries for the authenticated profile.
+	 */
+	async getWatchHistory(): Promise<WatchProgress[]> {
+		return api.get<WatchProgress[]>('/api/v1/media/watch-history');
+	}
+
+	/**
 	 * Retrieves in-progress media items for the "Continue Watching" carousel (`FR-MED-007`).
 	 */
 	async getContinueWatching(limit = 20): Promise<WatchProgress[]> {
@@ -137,7 +154,11 @@ export class MediaApi {
 	 * Retrieves next-up episodic recommendations for in-progress series (`FR-MED-008`).
 	 */
 	async getNextUp(): Promise<Episode[]> {
-		return api.get<Episode[]>('/api/v1/media/next-up');
+		const raw = await api.get<Array<Episode | { episode?: Episode }>>('/api/v1/media/next-up');
+		if (!Array.isArray(raw)) return [];
+		return raw
+			.map((item) => ('episode' in item && item.episode ? item.episode : (item as Episode)))
+			.filter((ep): ep is Episode => Boolean(ep && ep.id));
 	}
 }
 

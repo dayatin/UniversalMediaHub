@@ -68,29 +68,29 @@
 	<div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 		<div class="flex flex-col gap-1">
 			<div class="flex items-center gap-2.5">
-				<div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+				<div class="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
 					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
 					</svg>
 				</div>
 				<div>
-					<h2 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+					<h2 class="text-xl sm:text-2xl font-bold tracking-tight text-ink flex flex-wrap items-center gap-2">
 						Storage Studio Manager
 						<Badge variant="success">VFS Engine</Badge>
 					</h2>
-					<p class="text-xs text-gray-400">
+					<p class="text-xs text-ink-muted">
 						Directory containment sandboxing, 7-state lifecycle tracking, and telemetry gauges (FR-STR-001..007)
 					</p>
 				</div>
 			</div>
 		</div>
 
-		<div class="flex items-center gap-3 w-full sm:w-auto">
+		<div class="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
 			<Button
 				variant="ghost"
 				onclick={() => (showGuide = !showGuide)}
 			>
-				<svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-4 h-4 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
 				</svg>
 				{showGuide ? 'Hide Onboarding Guide' : 'Device Onboarding Guide'}
@@ -129,10 +129,10 @@
 	<StorageTelemetryGauges />
 
 	<!-- Filter & Search Bar -->
-	<Card class="flex flex-col sm:flex-row items-center justify-between gap-4 p-3 bg-gray-900/60">
+	<Card class="flex flex-col sm:flex-row items-center justify-between gap-4 p-3 bg-surface/80">
 		<div class="flex items-center gap-3 w-full sm:w-auto flex-1 max-w-md">
 			<div class="relative w-full">
-				<svg class="w-4 h-4 text-gray-400 absolute left-3.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+				<svg class="w-4 h-4 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 				</svg>
 				<input
@@ -140,18 +140,18 @@
 					bind:value={searchQuery}
 					aria-label="Filter storage roots"
 					placeholder="Filter roots by name, path, or tier..."
-					class="w-full pl-10 pr-4 py-2 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white placeholder-gray-400 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+					class="w-full pl-10 pr-4 py-2 rounded-xl bg-surface-elevated border border-edge text-xs text-ink placeholder-ink-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent"
 				/>
 			</div>
 		</div>
 
 		<div class="flex items-center gap-3 w-full sm:w-auto justify-end">
-			<div class="flex items-center gap-2 text-xs text-gray-400">
+			<div class="flex items-center gap-2 text-xs text-ink-muted">
 				<span>Status:</span>
 				<select
 					bind:value={statusFilter}
 					aria-label="Filter roots by status"
-					class="px-3 py-1.5 rounded-xl bg-gray-800/80 border border-gray-700 text-xs text-white focus:outline-none focus:border-blue-500"
+					class="px-3 py-1.5 rounded-xl bg-surface-elevated border border-edge text-xs text-ink focus:outline-none focus:border-accent"
 				>
 					<option value="ALL">All Statuses ({storage.totalRoots})</option>
 					<option value="Active">Active ({storage.activeRoots.length})</option>
@@ -168,20 +168,20 @@
 
 	<!-- Storage Roots Grid / List -->
 	{#if storage.isLoading && storage.roots.length === 0}
-		<div class="py-16 flex flex-col items-center justify-center gap-3 text-gray-400">
-			<div class="w-8 h-8 rounded-full border-2 border-blue-500 border-t-transparent animate-spin"></div>
+		<div class="py-16 flex flex-col items-center justify-center gap-3 text-ink-muted">
+			<div class="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin"></div>
 			<span class="text-xs">Loading storage roots and volume telemetry...</span>
 		</div>
 	{:else if filteredRoots.length === 0}
 		<Card class="flex flex-col items-center justify-center gap-4 py-16 text-center">
-			<div class="w-16 h-16 rounded-2xl bg-gray-800 border border-gray-700 flex items-center justify-center text-gray-500">
+			<div class="w-16 h-16 rounded-2xl bg-surface-elevated border border-edge flex items-center justify-center text-ink-muted">
 				<svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
 				</svg>
 			</div>
 			<div class="flex flex-col gap-1 max-w-md">
-				<h3 class="text-lg font-bold text-white">No Storage Roots Found</h3>
-				<p class="text-xs text-gray-400 leading-relaxed">
+				<h3 class="text-lg font-bold text-ink">No Storage Roots Found</h3>
+				<p class="text-xs text-ink-muted leading-relaxed">
 					{#if searchQuery || statusFilter !== 'ALL'}
 						No storage roots match your active filter criteria. Try resetting your search query or filter.
 					{:else}
@@ -198,7 +198,7 @@
 						Enroll Your First Storage Root
 					</Button>
 					<Button variant="outline" onclick={() => (showGuide = !showGuide)}>
-						<svg class="w-4 h-4 mr-1.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<svg class="w-4 h-4 mr-1.5 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
 						</svg>
 						{showGuide ? 'Hide Onboarding Guide' : 'Read Onboarding Guide'}
@@ -218,16 +218,16 @@
 							? 'bg-amber-500'
 							: 'bg-emerald-500'}
 
-				<Card hover={true} class="flex flex-col justify-between gap-5 p-6 border-gray-800/80 bg-gray-900/70">
+				<Card hover={true} class="flex flex-col justify-between gap-5 p-6 border-edge bg-surface">
 					<!-- Card Header -->
 					<div class="flex flex-col gap-3">
 						<div class="flex items-start justify-between gap-3">
 							<div class="flex flex-col gap-1 min-w-0">
-								<h3 class="text-lg font-bold text-white tracking-tight truncate">
+								<h3 class="text-lg font-bold text-ink tracking-tight truncate">
 									{root.name}
 								</h3>
-								<div class="flex items-center gap-2 text-xs text-gray-400 font-mono truncate">
-									<svg class="w-3.5 h-3.5 text-gray-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<div class="flex items-center gap-2 text-xs text-ink-muted font-mono truncate">
+									<svg class="w-3.5 h-3.5 text-ink-muted flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 										<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
 									</svg>
 									<span class="truncate" title={root.canonical_host_path}>
@@ -262,24 +262,24 @@
 					</div>
 
 					<!-- Capacity Progress Bar -->
-					<div class="flex flex-col gap-2 p-3.5 rounded-xl bg-gray-950/60 border border-gray-800">
+					<div class="flex flex-col gap-2 p-3.5 rounded-xl bg-surface-inset border border-edge">
 						<div class="flex items-center justify-between text-xs">
-							<span class="font-semibold text-gray-300">
+							<span class="font-semibold text-ink-secondary">
 								{formatBytes(root.used_bytes)} used
 							</span>
-							<span class="text-gray-400 font-mono">
+							<span class="text-ink-muted font-mono">
 								{root.usage_percentage.toFixed(1)}% of {formatBytes(root.total_bytes)}
 							</span>
 						</div>
 
-						<div class="w-full h-2.5 bg-gray-800 rounded-full overflow-hidden p-0.5 border border-gray-700/60">
+						<div class="w-full h-2.5 bg-surface-elevated rounded-full overflow-hidden p-0.5 border border-edge">
 							<div
 								class="h-full rounded-full transition-all duration-500 {barColor}"
 								style="width: {Math.min(100, Math.max(0, root.usage_percentage))}%"
 							></div>
 						</div>
 
-						<div class="flex items-center justify-between text-[11px] text-gray-400">
+						<div class="flex items-center justify-between text-[11px] text-ink-muted">
 							<span>{formatBytes(root.available_bytes)} free space</span>
 							{#if root.quota_bytes}
 								<span>Quota constrained</span>
@@ -291,7 +291,7 @@
 
 					<!-- Probe Diagnostics Result (if available) -->
 					{#if probeResult}
-						<div class="p-3 rounded-lg border {probeResult.accessible ? 'border-emerald-500/20 bg-emerald-500/5 text-emerald-300' : 'border-red-500/20 bg-red-500/5 text-red-300'} text-xs flex items-center justify-between gap-3">
+						<div class="p-3 rounded-lg border {probeResult.accessible ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-red-500/25 bg-red-500/10 text-red-700 dark:text-red-300'} text-xs flex items-center justify-between gap-3">
 							<div class="flex items-center gap-2 min-w-0">
 								<svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -305,14 +305,14 @@
 					{/if}
 
 					<!-- Action Buttons -->
-					<div class="flex items-center justify-between pt-3 border-t border-gray-800/80">
+					<div class="flex items-center justify-between pt-3 border-t border-edge">
 						<Button
 							variant="ghost"
 							size="sm"
 							onclick={() => storage.probeRoot(root.root_id)}
 							loading={isProbing}
 						>
-							<svg class="w-3.5 h-3.5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<svg class="w-3.5 h-3.5 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
 							</svg>
 							Probe Health

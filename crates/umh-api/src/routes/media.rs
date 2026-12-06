@@ -8,8 +8,9 @@ use std::{
 };
 
 use axum::{
+    body::Body,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
@@ -36,6 +37,7 @@ use crate::{
         auth::{AuthenticatedSession, RequireAdmin},
         error::ApiErrorResponse,
     },
+    routes::streaming::{authenticate_stream_request, StreamAuthQuery},
     state::AppState,
 };
 
@@ -417,12 +419,15 @@ fn fallback_media_version(version_id: &str, file_path: &str, host_id: &str) -> M
     }
 }
 
-/// Handler to trigger media library scan: `POST /api/v1/media/scan` (`FR-MED-001`, `FR-MED-005`).
-pub async fn trigger_scan(
-    State(state): State<AppState>,
-    _admin: RequireAdmin,
-    Json(payload): Json<ScanRequest>,
-) -> Result<Response, ApiErrorResponse> {
+/// Executes a 2-phase bounded incremental media scan across enrolled storage roots (`FR-MED-001`, `FR-MED-005`).
+///
+/// When `force_rescan` is `false`, unchanged files whose OS modification timestamp matches the
+/// previously indexed `mtime` are skipped without re-invoking `ffprobe`.
+pub async fn run_media_scan(
+    state: &AppState,
+    target_path: Option<&str>,
+    force_rescan: bool,
+) -> Result<(usize, usize, usize, usize), ApiErrorResponse> {
     {
         let mut progress = state
             .scanner_progress
@@ -434,12 +439,12 @@ pub async fn trigger_scan(
         progress.total_skipped = 0;
         progress.total_quarantined = 0;
         progress.quarantined.clear();
-        progress.current_file = payload.path.clone();
+        progress.current_file = target_path.map(ToString::to_string);
     }
 
     // Determine target directories to scan
     let mut dirs_to_scan = Vec::new();
-    if let Some(ref p) = payload.path {
+    if let Some(p) = target_path {
         dirs_to_scan.push(PathBuf::from(p));
     } else {
         for root in state.storage_manager.list_roots() {
@@ -447,8 +452,20 @@ pub async fn trigger_scan(
         }
     }
 
-    // Phase 1: Fast recursive filesystem discovery
-    let mut candidates: Vec<(PathBuf, MediaDomain)> = Vec::new();
+    // Phase 1: Fast recursive filesystem discovery with incremental mtime filtering
+    let known_mtimes = if force_rescan {
+        std::collections::HashMap::new()
+    } else {
+        state
+            .scanned_file_mtimes
+            .read()
+            .map(|m| m.clone())
+            .unwrap_or_default()
+    };
+
+    let mut total_discovered: usize = 0;
+    let mut skipped_count: usize = 0;
+    let mut candidates: Vec<(PathBuf, MediaDomain, u64)> = Vec::new();
     for dir in dirs_to_scan {
         if !dir.exists() {
             continue;
@@ -475,7 +492,23 @@ pub async fn trigger_scan(
                                     | MediaDomain::Music
                                     | MediaDomain::Photo
                             ) {
-                                candidates.push((path, domain));
+                                total_discovered += 1;
+                                let mtime = tokio::fs::metadata(&path)
+                                    .await
+                                    .ok()
+                                    .and_then(|m| m.modified().ok())
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+                                let file_key = path.to_string_lossy().to_string();
+                                if !force_rescan
+                                    && mtime > 0
+                                    && known_mtimes.get(&file_key).copied() == Some(mtime)
+                                {
+                                    skipped_count += 1;
+                                    continue;
+                                }
+                                candidates.push((path, domain, mtime));
                             }
                         }
                     }
@@ -484,10 +517,10 @@ pub async fn trigger_scan(
         }
     }
 
-    let total_discovered = candidates.len();
     if let Ok(mut progress) = state.scanner_progress.write() {
         progress.phase = ScannerPhase::Probing;
         progress.total_discovered = total_discovered;
+        progress.total_skipped = skipped_count;
     }
 
     // Phase 2: Bounded concurrent FFprobe extraction & domain classification
@@ -495,7 +528,7 @@ pub async fn trigger_scan(
     let semaphore = Arc::new(Semaphore::new(4));
     let mut join_set = tokio::task::JoinSet::new();
 
-    for (path, domain) in candidates {
+    for (path, domain, mtime) in candidates {
         let prober_ref = Arc::clone(&prober);
         let permit_sem = Arc::clone(&semaphore);
         join_set.spawn(async move {
@@ -511,7 +544,7 @@ pub async fn trigger_scan(
             } else {
                 None
             };
-            (path, domain, probe_res)
+            (path, domain, mtime, probe_res)
         });
     }
 
@@ -520,11 +553,12 @@ pub async fn trigger_scan(
     let mut discovered_series: BTreeMap<String, Series> = BTreeMap::new();
     let mut discovered_tracks: Vec<Track> = Vec::new();
     let mut discovered_photos: Vec<Photo> = Vec::new();
+    let mut newly_indexed_mtimes: Vec<(String, u64)> = Vec::new();
     let mut quarantined: Vec<QuarantineEntry> = Vec::new();
     let mut probed_count: usize = 0;
 
     while let Some(joined) = join_set.join_next().await {
-        let Ok((path, domain, probe_res)) = joined else {
+        let Ok((path, domain, mtime, probe_res)) = joined else {
             continue;
         };
         let file_str = path.to_string_lossy().to_string();
@@ -558,6 +592,7 @@ pub async fn trigger_scan(
         };
 
         probed_count += 1;
+        newly_indexed_mtimes.push((file_str.clone(), mtime));
 
         match domain {
             MediaDomain::Music => {
@@ -744,24 +779,49 @@ pub async fn trigger_scan(
         catalog.consolidate_movie_versions();
     }
 
+    if let Ok(mut mtimes) = state.scanned_file_mtimes.write() {
+        for (path_key, mtime) in newly_indexed_mtimes {
+            mtimes.insert(path_key, mtime);
+        }
+    }
+
     let quarantine_count = quarantined.len();
     if let Ok(mut progress) = state.scanner_progress.write() {
         progress.total_discovered = total_discovered;
         progress.total_probed = probed_count;
+        progress.total_skipped = skipped_count;
         progress.total_quarantined = quarantine_count;
         progress.quarantined = quarantined;
         progress.current_file = None;
         progress.phase = ScannerPhase::Completed;
     }
 
+    Ok((
+        total_discovered,
+        probed_count,
+        skipped_count,
+        quarantine_count,
+    ))
+}
+
+/// Handler to trigger media library scan: `POST /api/v1/media/scan` (`FR-MED-001`, `FR-MED-005`).
+pub async fn trigger_scan(
+    State(state): State<AppState>,
+    _admin: RequireAdmin,
+    Json(payload): Json<ScanRequest>,
+) -> Result<Response, ApiErrorResponse> {
+    let (total_discovered, probed_count, skipped_count, quarantine_count) =
+        run_media_scan(&state, payload.path.as_deref(), payload.force_rescan).await?;
+
     let res = json!({
         "status": "scan_initiated",
         "items_discovered": total_discovered,
         "items_probed": probed_count,
+        "items_skipped": skipped_count,
         "items_quarantined": quarantine_count,
         "target_path": payload.path,
         "force_rescan": payload.force_rescan,
-        "message": format!("Media indexing scan completed successfully. Discovered {total_discovered} files ({probed_count} probed, {quarantine_count} quarantined).")
+        "message": format!("Media indexing scan completed successfully. Discovered {total_discovered} files ({probed_count} probed, {skipped_count} skipped, {quarantine_count} quarantined).")
     });
 
     Ok((StatusCode::ACCEPTED, Json(res)).into_response())
@@ -897,6 +957,72 @@ pub async fn next_up(
     Ok((StatusCode::OK, Json(next_up_list)).into_response())
 }
 
+/// Handler to list all watch history progress entries for the current profile: `GET /api/v1/media/watch-history`.
+pub async fn list_watch_history(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<Response, ApiErrorResponse> {
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let records = state.watch_history.get_profile_history(profile_id);
+    Ok((StatusCode::OK, Json(records)).into_response())
+}
+
+fn infer_photo_mime(path: &FsPath) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        _ => "image/jpeg",
+    }
+}
+
+/// Streams a scanned personal photo safely with MIME inference: `GET /api/v1/media/photos/{photo_id}/file`.
+pub async fn get_photo_file(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
+    Path(photo_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+
+    let file_path = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+
+        catalog
+            .all_photos()
+            .into_iter()
+            .find(|p| p.id == photo_id)
+            .map(|p| p.file_id.clone())
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Photo '{photo_id}' not found")))?
+    };
+
+    let bytes = tokio::fs::read(&file_path).await.map_err(|_| {
+        ApiErrorResponse::not_found(format!("Photo file for '{photo_id}' is unavailable"))
+    })?;
+
+    let mime = infer_photo_mime(FsPath::new(&file_path));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
 /// Builds and returns the media library and watch history sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -906,9 +1032,11 @@ pub fn router() -> Router<AppState> {
         .route("/media/series/{id}", get(get_series))
         .route("/media/tracks", get(list_tracks))
         .route("/media/photos", get(list_photos))
+        .route("/media/photos/{photo_id}/file", get(get_photo_file))
         .route("/media/search", get(search_media))
         .route("/media/scan", post(trigger_scan))
         .route("/media/scan/status", get(get_scan_status))
+        .route("/media/watch-history", get(list_watch_history))
         .route("/media/watch-history/progress", post(update_watch_progress))
         .route(
             "/media/watch-history/progress/{media_id}",

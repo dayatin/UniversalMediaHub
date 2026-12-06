@@ -11,6 +11,8 @@
 	import AdminConsole from '$lib/components/admin/AdminConsole.svelte';
 	import PlatformHub from '$lib/components/platform/PlatformHub.svelte';
 	import PairingModal from '$lib/components/pairing/PairingModal.svelte';
+	import CastPickerModal from '$lib/components/casting/CastPickerModal.svelte';
+	import CastMiniBar from '$lib/components/casting/CastMiniBar.svelte';
 	import LoginForm from '$lib/components/auth/LoginForm.svelte';
 	import BootstrapWizard from '$lib/components/auth/BootstrapWizard.svelte';
 	import ProfileSwitcher from '$lib/components/auth/ProfileSwitcher.svelte';
@@ -82,85 +84,112 @@
 </script>
 
 <Shell bind:activeTab>
-	<main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col gap-10">
-		<!-- Hero Section -->
-		<div class="relative overflow-hidden rounded-2xl border border-gray-800 bg-gradient-to-br from-gray-900/90 via-[#0d1424] to-[#090d16] p-8 md:p-12 shadow-2xl">
-			<div class="absolute -right-20 -top-20 w-80 h-80 rounded-full bg-blue-600/10 blur-3xl pointer-events-none"></div>
-			<div class="absolute -left-20 -bottom-20 w-80 h-80 rounded-full bg-indigo-600/10 blur-3xl pointer-events-none"></div>
+	<main class="max-w-[1600px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 flex flex-col gap-5 sm:gap-6">
+		<!-- Compact Hub Workspace Bar (Streamlined for direct access to Media, Files & Remote Access) -->
+		<div class="relative overflow-hidden rounded-2xl border border-edge bg-surface p-4 sm:p-5 md:p-6 shadow-lg">
+			<div class="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+				<div class="max-w-3xl flex flex-col gap-2 min-w-0">
+					<div class="flex flex-wrap items-center gap-2">
+						<Badge variant="info">Universal Media Hub v0.1.0</Badge>
+						<Badge variant="success">Primary Hub Node</Badge>
+						{#if auth.isAuthenticated}
+							<Badge variant="success">
+								Signed in: {auth.account?.username} ({auth.account?.role})
+							</Badge>
+						{:else}
+							<Badge variant="warning">Guest / Sign In Required for Media & Files</Badge>
+						{/if}
+					</div>
 
-			<div class="relative z-10 max-w-3xl flex flex-col gap-4">
-				<div class="flex flex-wrap items-center gap-2">
-					<Badge variant="info">Universal Media Hub v0.1.0</Badge>
-					<Badge variant="success">Primary Hub Node</Badge>
-					{#if auth.isAuthenticated}
-						<Badge variant="success">
-							Authenticated: {auth.account?.username} ({auth.account?.role})
-						</Badge>
-					{:else}
-						<Badge variant="warning">Guest / Unauthenticated</Badge>
-					{/if}
+					<h1 class="text-[clamp(1.15rem,2.1vw,1.55rem)] font-bold tracking-tight text-ink leading-snug">
+						Personal Adaptive Media Hub & <span class="text-accent">Encrypted Remote Storage</span>
+					</h1>
+
+					<p class="text-xs sm:text-sm text-ink-secondary leading-relaxed">
+						Stream local libraries with network-adaptive HLS quality, onboard drives in Storage Studio, and browse or transfer files securely across devices.
+					</p>
 				</div>
 
-				<h1 class="text-3xl sm:text-4xl md:text-5xl font-extrabold tracking-tight text-white leading-tight">
-					Netflix-Grade Media Streaming & <span class="bg-gradient-to-r from-blue-400 to-indigo-300 bg-clip-text text-transparent">Universal File Access</span>
-				</h1>
-
-				<p class="text-base sm:text-lg text-gray-300 leading-relaxed">
-					Universal Media Hub combines adaptive bitrate media playback across distributed nodes with zero-trust remote file access, BLAKE3 integrity verification, and unified desktop/mobile application shell navigation.
-				</p>
-
-				<div class="flex flex-wrap items-center gap-3 pt-2">
+				<div class="flex flex-wrap items-center gap-2">
 					{#if auth.isAuthenticated}
-						<Button variant="secondary" onclick={() => (isProfileSwitcherOpen = true)}>
-							<svg class="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-							</svg>
+						<Button variant="secondary" size="sm" onclick={() => (isProfileSwitcherOpen = true)}>
 							Switch Profile ({auth.activeProfile?.name})
 						</Button>
-						<Button variant="danger" onclick={() => {
+						<Button variant="danger" size="sm" onclick={() => {
 							auth.logout();
 							toast.info('Session Terminated', 'Successfully logged out');
 						}}>
 							Sign Out
 						</Button>
 					{:else}
-						<Button variant="primary" onclick={() => (isLoginOpen = true)}>
+						<Button variant="primary" size="sm" onclick={() => (isLoginOpen = true)}>
 							Sign In
 						</Button>
 						{#if auth.bootstrapPending}
-							<Button variant="outline" onclick={() => (isBootstrapOpen = true)}>
+							<Button variant="outline" size="sm" onclick={() => (isBootstrapOpen = true)}>
 								Redeem Setup Token
-							</Button>
-						{:else}
-							<Button variant="outline" onclick={() => (activeTab = 'platform')}>
-								Apps & Architecture
 							</Button>
 						{/if}
 					{/if}
 
-					<Button variant="ghost" onclick={testHostPing} loading={isPinging}>
-						<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-						</svg>
-						Ping Host API
+					<Button variant="ghost" size="sm" onclick={testHostPing} loading={isPinging}>
+						Ping API
 					</Button>
 
 					{#if pingStatus === 'ok'}
-						<Badge variant="success">
-							Response: {pingLatency} ms (Sub-5ms SLA)
-						</Badge>
+						<Badge variant="success">{pingLatency} ms</Badge>
 					{:else if pingStatus === 'error'}
-						<Badge variant="danger">Host Unreachable</Badge>
+						<Badge variant="danger">Unreachable</Badge>
 					{/if}
 				</div>
+			</div>
+
+			<!-- Quick Access Navigation Strip -->
+			<div class="mt-4 pt-3 border-t border-edge flex items-center gap-2 text-xs overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap">
+				<span class="text-[11px] font-semibold uppercase tracking-wider text-ink-muted mr-1 whitespace-nowrap shrink-0">Quick Jump:</span>
+				<button
+					type="button"
+					onclick={() => (activeTab = 'media')}
+					class="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border transition-colors {activeTab === 'media' ? 'bg-accent text-accent-ink border-accent' : 'border-edge bg-surface-elevated text-ink-secondary hover:text-ink'}"
+				>
+					Media & Player
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = 'storage')}
+					class="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border transition-colors {activeTab === 'storage' ? 'bg-accent text-accent-ink border-accent' : 'border-edge bg-surface-elevated text-ink-secondary hover:text-ink'}"
+				>
+					Storage & Drives
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = 'files')}
+					class="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border transition-colors {activeTab === 'files' ? 'bg-accent text-accent-ink border-accent' : 'border-edge bg-surface-elevated text-ink-secondary hover:text-ink'}"
+				>
+					Remote File Transfer
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = 'platform')}
+					class="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border transition-colors {activeTab === 'platform' ? 'bg-accent text-accent-ink border-accent' : 'border-edge bg-surface-elevated text-ink-secondary hover:text-ink'}"
+				>
+					Remote Access & Apps
+				</button>
+				<button
+					type="button"
+					onclick={() => (activeTab = 'admin')}
+					class="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border transition-colors {activeTab === 'admin' ? 'bg-accent text-accent-ink border-accent' : 'border-edge bg-surface-elevated text-ink-secondary hover:text-ink'}"
+				>
+					Admin & Metrics
+				</button>
 			</div>
 		</div>
 
 		<!-- Module Views Switcher -->
 		{#if activeTab === 'media'}
 			<MediaDashboard
-				onPlayMedia={(mediaId, versionId) => {
-					void playerStore.loadAndPlay(mediaId, versionId, 'Media Playback');
+				onPlayMedia={(mediaId, versionId, title, subtitle) => {
+					void playerStore.loadAndPlay(mediaId, versionId, title || 'Media Playback', subtitle || '');
 				}}
 			/>
 		{:else if activeTab === 'storage'}
@@ -187,13 +216,13 @@
 
 <!-- Modals triggered from Hero or Showcase -->
 {#if isLoginOpen}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-		<div class="relative w-full max-w-md">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
+		<div class="relative w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl">
 			<button
 				type="button"
 				onclick={() => (isLoginOpen = false)}
 				aria-label="Close login dialog"
-				class="absolute top-4 right-4 z-10 p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+				class="absolute top-4 right-4 z-10 p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 			>
 				<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -211,13 +240,13 @@
 {/if}
 
 {#if isBootstrapOpen}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
-		<div class="relative w-full max-w-lg">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
+		<div class="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl">
 			<button
 				type="button"
 				onclick={() => (isBootstrapOpen = false)}
 				aria-label="Close setup wizard dialog"
-				class="absolute top-4 right-4 z-10 p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+				class="absolute top-4 right-4 z-10 p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-elevated transition-colors"
 			>
 				<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
@@ -242,3 +271,5 @@
 
 <VideoPlayer />
 <PairingModal />
+<CastPickerModal />
+<CastMiniBar />

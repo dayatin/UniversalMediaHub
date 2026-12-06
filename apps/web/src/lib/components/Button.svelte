@@ -28,7 +28,7 @@
 	}: Props = $props();
 
 	const baseClasses =
-		'inline-flex items-center justify-center font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090d16] disabled:opacity-50 disabled:pointer-events-none rounded-lg select-none';
+		'inline-flex items-center justify-center font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:opacity-50 disabled:pointer-events-none rounded-lg select-none';
 
 	const sizeClasses = {
 		sm: 'h-8 px-3 text-xs gap-1.5',
@@ -37,11 +37,11 @@
 	};
 
 	const variantClasses = {
-		primary: 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-500/20 active:bg-blue-700',
-		secondary: 'bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 active:bg-gray-800',
-		danger: 'bg-red-600 hover:bg-red-500 text-white shadow-sm shadow-red-500/20 active:bg-red-700',
-		ghost: 'hover:bg-gray-800/60 text-gray-300 hover:text-white',
-		outline: 'border border-gray-700 hover:bg-gray-800/50 text-gray-200'
+		primary: 'bg-accent hover:bg-accent-hover text-accent-ink shadow-sm active:opacity-95',
+		secondary: 'bg-surface-elevated hover:bg-surface-inset text-ink border border-edge',
+		danger: 'bg-red-600 hover:bg-red-500 text-white shadow-sm active:bg-red-700',
+		ghost: 'hover:bg-surface-elevated text-ink-secondary hover:text-ink',
+		outline: 'border border-edge hover:bg-surface-elevated text-ink'
 	};
 </script>
 

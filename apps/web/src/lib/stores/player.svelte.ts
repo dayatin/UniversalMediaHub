@@ -13,6 +13,11 @@ import type {
 } from '../types/streaming';
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
+export type UpscaleMode = 'auto' | 'on' | 'off';
+
+function isLowResQualityLabel(label: string): boolean {
+	return /(?:^|\s)(240p|360p|480p)(?:\s|$)/i.test(label);
+}
 
 export class PlayerStore {
 	activeSession = $state<StreamingSession | null>(null);
@@ -35,15 +40,47 @@ export class PlayerStore {
 	selectedSubtitleTrackId = $state<number>(-1); // -1 = Off
 	isFullscreen = $state<boolean>(false);
 	isControlsVisible = $state<boolean>(true);
+	activeQualityLabel = $state<string>('Auto');
+	networkEstimateKbps = $state<number>(0);
+	bufferAheadSecs = $state<number>(0);
+	abrDowngradeCount = $state<number>(0);
+	upscaleMode = $state<UpscaleMode>('auto');
 
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private controlsTimer: ReturnType<typeof setTimeout> | null = null;
+
+	isUpscaleActive = $derived.by(() => {
+		if (this.upscaleMode === 'on') return true;
+		if (this.upscaleMode === 'off') return false;
+		return isLowResQualityLabel(this.activeQualityLabel);
+	});
 
 	// Progress ratio (0.0 to 1.0)
 	progressRatio = $derived.by(() => {
 		if (this.duration <= 0) return 0;
 		return Math.min(Math.max(this.currentTime / this.duration, 0), 1);
 	});
+
+	/**
+	 * Estimates initial network bitrate in bps from Network Information API & display DPI/viewport.
+	 */
+	estimateInitialNetworkBps(): number {
+		if (typeof navigator === 'undefined') return 2_500_000;
+		const conn = (navigator as unknown as {
+			connection?: { downlink?: number; rtt?: number; effectiveType?: string; saveData?: boolean };
+		}).connection;
+		if (!conn) return 2_500_000;
+		if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') {
+			return 350_000;
+		}
+		if (conn.effectiveType === '3g' || (conn.rtt && conn.rtt > 350)) {
+			return 900_000;
+		}
+		if (conn.downlink && conn.downlink > 0) {
+			return Math.max(350_000, Math.round(conn.downlink * 700_000));
+		}
+		return 2_500_000;
+	}
 
 	/**
 	 * Detects browser client capabilities into a ClientDeviceProfile.
@@ -93,6 +130,7 @@ export class PlayerStore {
 		title = '',
 		subtitle = ''
 	): Promise<void> {
+		const previousSessionId = this.activeSession?.id;
 		this.stopHeartbeats();
 		this.status = 'loading';
 		this.mediaId = mediaId;
@@ -101,13 +139,32 @@ export class PlayerStore {
 		this.subtitle = subtitle;
 		this.errorMessage = '';
 		this.currentTime = 0;
+		this.activeQualityLabel = 'Auto';
+		this.networkEstimateKbps = 0;
+		this.bufferAheadSecs = 0;
+		this.abrDowngradeCount = 0;
+		this.audioTracks = [];
+		this.subtitleTracks = [];
+		this.selectedAudioTrackId = 0;
+		this.selectedSubtitleTrackId = -1;
+
+		let resumePosition = 0;
+		let savedAudioStream: number | undefined;
+		let savedSubtitleStream: number | undefined;
 
 		try {
-			// Check existing watch history progress for resume bookmarking
+			// Check existing watch history progress for resume bookmarking & saved tracks
 			try {
 				const progress = await mediaApi.getWatchProgress(mediaId);
 				if (progress && progress.position_secs > 0 && progress.state === 'InProgress') {
+					resumePosition = progress.position_secs;
 					this.currentTime = progress.position_secs;
+				}
+				if (progress?.selected_audio_stream != null) {
+					savedAudioStream = progress.selected_audio_stream;
+				}
+				if (progress?.subtitle_enabled && progress?.selected_subtitle_stream != null) {
+					savedSubtitleStream = progress.selected_subtitle_stream;
 				}
 			} catch {
 				// No prior watch history; start from 0
@@ -117,11 +174,21 @@ export class PlayerStore {
 			const session = await streamingApi.startSession({
 				media_id: mediaId,
 				version_id: this.versionId,
-				client_profile: clientProfile
+				client_profile: clientProfile,
+				options:
+					savedAudioStream !== undefined || savedSubtitleStream !== undefined
+						? {
+								selected_audio_index: savedAudioStream,
+								selected_subtitle_index: savedSubtitleStream
+							}
+						: undefined,
+				replace_session_id: previousSessionId
 			});
 
 			this.activeSession = session;
 			this.duration = session.duration_secs || 0;
+			this.currentTime = resumePosition;
+			this.syncTracksFromSession(session, savedAudioStream, savedSubtitleStream);
 			this.status = 'playing';
 
 			// Start 10-second periodic heartbeat loop (FR-STM-003)
@@ -130,6 +197,103 @@ export class PlayerStore {
 			this.status = 'error';
 			this.errorMessage = err instanceof Error ? err.message : String(err);
 			toast.error('Playback Error: ' + this.errorMessage);
+		}
+	}
+
+	private syncTracksFromSession(
+		session: StreamingSession,
+		savedAudioStream?: number,
+		savedSubtitleStream?: number
+	): void {
+		const rawAudio = session.audio_streams ?? [];
+		this.audioTracks = rawAudio.map((a, idx) => {
+			const parts = [
+				a.title?.trim(),
+				a.language ? a.language.toUpperCase() : undefined,
+				a.codec,
+				a.channels
+			].filter(Boolean);
+			return {
+				id: a.stream_index,
+				label: parts.length > 0 ? parts.join(' • ') : `Track ${idx + 1}`,
+				language: a.language,
+				codec: a.codec,
+				isDefault: a.is_default
+			};
+		});
+
+		const rawSubs = session.subtitle_streams ?? [];
+		this.subtitleTracks = rawSubs.map((s, idx) => {
+			const flags = [s.is_forced ? 'Forced' : '', s.is_sdh ? 'SDH' : ''].filter(Boolean).join('/');
+			const parts = [
+				s.title?.trim(),
+				s.language ? s.language.toUpperCase() : undefined,
+				s.codec,
+				flags || undefined
+			].filter(Boolean);
+			return {
+				id: s.stream_index,
+				label: parts.length > 0 ? parts.join(' • ') : `Subtitle ${idx + 1}`,
+				language: s.language,
+				codec: s.codec,
+				isDefault: s.is_default
+			};
+		});
+
+		const preferredAudio =
+			session.selected_audio_index ??
+			savedAudioStream ??
+			this.audioTracks.find((t) => t.isDefault)?.id ??
+			this.audioTracks[0]?.id ??
+			0;
+		this.selectedAudioTrackId = preferredAudio;
+
+		const preferredSub = session.selected_subtitle_index ?? savedSubtitleStream ?? -1;
+		this.selectedSubtitleTrackId = this.subtitleTracks.some((t) => t.id === preferredSub)
+			? preferredSub
+			: -1;
+	}
+
+	/**
+	 * Switches active container audio stream by cleanly replacing the active transcode/remux session
+	 * at the current playback timestamp (`FR-STM-006`).
+	 */
+	async switchAudioTrack(streamIndex: number): Promise<void> {
+		if (!this.mediaId || !this.versionId) return;
+		if (streamIndex === this.selectedAudioTrackId && this.activeSession) return;
+
+		const previousSessionId = this.activeSession?.id;
+		const resumeAt = this.currentTime;
+		const activeTitle = this.title;
+		const activeSubtitle = this.subtitle;
+		const currentSubId = this.selectedSubtitleTrackId;
+
+		this.selectedAudioTrackId = streamIndex;
+		this.status = 'loading';
+
+		try {
+			const session = await streamingApi.startSession({
+				media_id: this.mediaId,
+				version_id: this.versionId,
+				client_profile: this.detectClientProfile(),
+				options: {
+					selected_audio_index: streamIndex,
+					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined
+				},
+				replace_session_id: previousSessionId
+			});
+			this.title = activeTitle;
+			this.subtitle = activeSubtitle;
+			this.currentTime = resumeAt;
+			this.activeSession = session;
+			this.duration = session.duration_secs || this.duration;
+			this.syncTracksFromSession(session, streamIndex, currentSubId >= 0 ? currentSubId : undefined);
+			this.status = 'playing';
+			toast.info('Audio Switched', `Playing audio stream #${streamIndex}`);
+		} catch (err: unknown) {
+			this.status = 'error';
+			this.errorMessage = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to switch audio track: ' + this.errorMessage);
 		}
 	}
 
@@ -195,6 +359,14 @@ export class PlayerStore {
 		this.subtitle = '';
 		this.currentTime = 0;
 		this.duration = 0;
+		this.activeQualityLabel = 'Auto';
+		this.networkEstimateKbps = 0;
+		this.bufferAheadSecs = 0;
+		this.abrDowngradeCount = 0;
+		this.audioTracks = [];
+		this.subtitleTracks = [];
+		this.selectedAudioTrackId = 0;
+		this.selectedSubtitleTrackId = -1;
 
 		if (sessionId) {
 			try {
@@ -240,6 +412,12 @@ export class PlayerStore {
 
 	setSubtitleTrack(id: number): void {
 		this.selectedSubtitleTrackId = id;
+	}
+
+	cycleUpscaleMode(): void {
+		const order: UpscaleMode[] = ['auto', 'on', 'off'];
+		const next = order[(order.indexOf(this.upscaleMode) + 1) % order.length];
+		this.upscaleMode = next;
 	}
 }
 

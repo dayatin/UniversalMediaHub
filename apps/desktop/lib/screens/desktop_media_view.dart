@@ -14,67 +14,87 @@ class DesktopMediaView extends ConsumerWidget {
       backgroundColor: DesktopTheme.background,
       body: Column(
         children: [
-          // Top Filter Bar
+          // Top Filter Bar (wraps gracefully on split/compact windows)
           Container(
+            width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             color: DesktopTheme.surface,
-            child: Row(
-              children: [
-                const Text(
-                  'Media Library',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: DesktopTheme.textPrimary,
-                  ),
-                ),
-                const SizedBox(width: 24),
-                // Domain Tabs
-                _TabButton(
-                  label: 'Movies',
-                  isSelected: mediaState.selectedDomain == MediaDomain.movies,
-                  onTap: () => ref
-                      .read(mediaNotifierProvider.notifier)
-                      .selectDomain(MediaDomain.movies),
-                ),
-                const SizedBox(width: 8),
-                _TabButton(
-                  label: 'Series',
-                  isSelected: mediaState.selectedDomain == MediaDomain.series,
-                  onTap: () => ref
-                      .read(mediaNotifierProvider.notifier)
-                      .selectDomain(MediaDomain.series),
-                ),
-                const Spacer(),
-                // Search Input
-                SizedBox(
-                  width: 260,
-                  height: 36,
-                  child: TextField(
-                    onChanged: (val) =>
-                        ref.read(mediaNotifierProvider.notifier).setSearchQuery(val),
-                    style: const TextStyle(fontSize: 13, color: DesktopTheme.textPrimary),
-                    decoration: InputDecoration(
-                      hintText: 'Search title, actor, genre...',
-                      hintStyle: const TextStyle(color: DesktopTheme.textMuted, fontSize: 13),
-                      prefixIcon: const Icon(Icons.search, size: 16, color: DesktopTheme.textMuted),
-                      filled: true,
-                      fillColor: DesktopTheme.surfaceLight,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: BorderSide.none,
-                      ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompactBar = constraints.maxWidth < 680;
+                return Wrap(
+                  spacing: 16,
+                  runSpacing: 10,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.spaceBetween,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Text(
+                          'Media Library',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            color: DesktopTheme.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _TabButton(
+                          label: 'Movies',
+                          isSelected: mediaState.selectedDomain == MediaDomain.movies,
+                          onTap: () => ref
+                              .read(mediaNotifierProvider.notifier)
+                              .selectDomain(MediaDomain.movies),
+                        ),
+                        _TabButton(
+                          label: 'Series',
+                          isSelected: mediaState.selectedDomain == MediaDomain.series,
+                          onTap: () => ref
+                              .read(mediaNotifierProvider.notifier)
+                              .selectDomain(MediaDomain.series),
+                        ),
+                      ],
                     ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                IconButton(
-                  icon: const Icon(Icons.refresh, size: 20, color: DesktopTheme.textSecondary),
-                  onPressed: () => ref.read(mediaNotifierProvider.notifier).loadAll(),
-                  tooltip: 'Refresh Library',
-                ),
-              ],
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: isCompactBar
+                              ? (constraints.maxWidth - 60).clamp(140.0, 260.0)
+                              : 260,
+                          height: 36,
+                          child: TextField(
+                            onChanged: (val) =>
+                                ref.read(mediaNotifierProvider.notifier).setSearchQuery(val),
+                            style: const TextStyle(fontSize: 13, color: DesktopTheme.textPrimary),
+                            decoration: InputDecoration(
+                              hintText: 'Search title, actor, genre...',
+                              hintStyle: const TextStyle(color: DesktopTheme.textMuted, fontSize: 13),
+                              prefixIcon: const Icon(Icons.search, size: 16, color: DesktopTheme.textMuted),
+                              filled: true,
+                              fillColor: DesktopTheme.surfaceLight,
+                              contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.refresh, size: 20, color: DesktopTheme.textSecondary),
+                          onPressed: () => ref.read(mediaNotifierProvider.notifier).loadAll(),
+                          tooltip: 'Refresh Library',
+                        ),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
           ),
 
@@ -145,21 +165,22 @@ class _TabButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
+    return Material(
+      color: isSelected ? DesktopTheme.accent : DesktopTheme.surfaceLight,
       borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? DesktopTheme.accent : DesktopTheme.surfaceLight,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected ? Colors.black : DesktopTheme.textPrimary,
-            fontWeight: FontWeight.bold,
-            fontSize: 12,
+      child: InkWell(
+        onTap: onTap,
+        focusColor: DesktopTheme.accent.withAlpha(60),
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: isSelected ? Colors.black : DesktopTheme.textPrimary,
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+            ),
           ),
         ),
       ),
@@ -229,9 +250,10 @@ class _DesktopMovieGrid extends StatelessWidget {
       );
     }
 
+    final maxExtent = UmhResponsive.gridMaxExtent(MediaQuery.sizeOf(context).width);
     return SliverGrid(
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 220,
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: maxExtent,
         childAspectRatio: 0.65,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,
@@ -325,9 +347,10 @@ class _DesktopSeriesGrid extends StatelessWidget {
       );
     }
 
+    final maxExtent = UmhResponsive.gridMaxExtent(MediaQuery.sizeOf(context).width);
     return SliverGrid(
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 220,
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: maxExtent,
         childAspectRatio: 0.65,
         crossAxisSpacing: 16,
         mainAxisSpacing: 16,

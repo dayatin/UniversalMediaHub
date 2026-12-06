@@ -12,10 +12,10 @@
 </script>
 
 <div
-	class="rounded-xl border border-gray-800/80 p-5 transition-all {glass
-		? 'bg-gray-900/60 backdrop-blur-md'
-		: 'bg-gray-900'} {hover
-		? 'hover:border-gray-700 hover:shadow-lg hover:shadow-blue-500/5 hover:-translate-y-0.5'
+	class="rounded-xl border border-edge p-5 transition-all {glass
+		? 'bg-surface/90 backdrop-blur-md'
+		: 'bg-surface'} {hover
+		? 'hover:border-edge-strong hover:shadow-lg hover:-translate-y-0.5'
 		: ''} {className}"
 >
 	{#if children}

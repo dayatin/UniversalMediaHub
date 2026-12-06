@@ -124,6 +124,45 @@ pub struct RevocationPayload {
     pub reason: String,
 }
 
+/// Real-time remote Cast playback session synchronization payload (`FR-NET-003`, `FR-CAST-002`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CastSessionStatePayload {
+    /// Active remote cast session ID.
+    pub cast_session_id: String,
+    /// Target device ID receiving playback.
+    pub target_id: String,
+    /// Human-friendly target display name.
+    pub target_name: String,
+    /// Target protocol (`"chromecast"`, `"android_tv"`, `"dlna"`, `"airplay"`, `"umh_receiver"`).
+    pub protocol: String,
+    /// Account ID owning this remote cast session.
+    pub account_id: String,
+    /// Media item identifier.
+    pub media_id: String,
+    /// Version identifier.
+    pub version_id: String,
+    /// Display media title.
+    pub title: String,
+    /// Display subtitle / episode label.
+    pub subtitle: String,
+    /// Authenticated playback stream URL delivered to the target receiver.
+    pub stream_url: String,
+    /// Current remote playback state (`"Playing"`, `"Paused"`, `"Buffering"`, `"Stopped"`).
+    pub playback_state: String,
+    /// Synced playback offset in seconds.
+    pub position_secs: f64,
+    /// Total duration in seconds.
+    pub duration_secs: f64,
+    /// Volume level in `[0.0, 1.0]`.
+    pub volume: f64,
+    /// Mute flag.
+    pub is_muted: bool,
+    /// Transport delivery status (`"dlna_soap_sent"`, `"umh_ws_ready"`, etc.).
+    pub transport_status: String,
+    /// Last update timestamp in epoch seconds.
+    pub updated_epoch_secs: u64,
+}
+
 /// Polymorphic broadcast event payload variants.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "payload")]
@@ -142,6 +181,8 @@ pub enum WsEventPayload {
     TranscodeProgress(TranscodeProgressPayload),
     /// Security revocation event.
     Revocation(RevocationPayload),
+    /// Remote Cast session state synchronization event.
+    CastSessionState(Box<CastSessionStatePayload>),
 }
 
 /// Canonical broadcast event envelope dispatched over the WebSocket hub (`ADR-011`).
@@ -224,6 +265,16 @@ impl WsEvent {
             topic: "auth:revocation".to_string(),
             timestamp_ms: current_timestamp_ms(),
             payload: WsEventPayload::Revocation(payload),
+        }
+    }
+
+    /// Constructs a remote Cast session synchronization event on `cast:<target_id>`.
+    #[must_use]
+    pub fn cast_session_state(payload: CastSessionStatePayload) -> Self {
+        Self {
+            topic: format!("cast:{}", payload.target_id),
+            timestamp_ms: current_timestamp_ms(),
+            payload: WsEventPayload::CastSessionState(Box::new(payload)),
         }
     }
 }

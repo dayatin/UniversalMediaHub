@@ -32,7 +32,7 @@
 </script>
 
 <div
-	class="group relative flex flex-col rounded-xl overflow-hidden bg-slate-900/60 border border-slate-800 hover:border-blue-500/50 hover:shadow-xl hover:shadow-blue-500/10 transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 cursor-pointer"
+	class="group relative flex flex-col rounded-xl overflow-hidden bg-surface border border-edge hover:border-accent/60 hover:shadow-xl transition-all duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
 	role="button"
 	tabindex="0"
 	onclick={onClick}
@@ -40,7 +40,7 @@
 	aria-label="{title}{subtitle ? ` - ${subtitle}` : ''}"
 >
 	<!-- Poster Artwork Container (Aspect ratio ~ 2:3) -->
-	<div class="relative w-full aspect-[2/3] bg-slate-950 overflow-hidden">
+	<div class="relative w-full aspect-[2/3] bg-surface-inset overflow-hidden">
 		{#if posterPath}
 			<img
 				src={posterPath}
@@ -49,11 +49,11 @@
 				loading="lazy"
 			/>
 		{:else}
-			<div class="w-full h-full flex flex-col items-center justify-center p-4 text-slate-600 bg-gradient-to-b from-slate-900 to-slate-950">
+			<div class="w-full h-full flex flex-col items-center justify-center p-4 text-ink-muted bg-surface-elevated">
 				<svg class="w-12 h-12 mb-2 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z" />
 				</svg>
-				<span class="text-xs text-center text-slate-500 font-medium line-clamp-2">{title}</span>
+				<span class="text-xs text-center text-ink-muted font-medium line-clamp-2">{title}</span>
 			</div>
 		{/if}
 
@@ -117,11 +117,11 @@
 
 	<!-- Metadata Footer -->
 	<div class="p-3 flex flex-col justify-between flex-1">
-		<h3 class="text-sm font-semibold text-slate-100 line-clamp-1 group-hover:text-blue-400 transition-colors">
+		<h3 class="text-sm font-semibold text-ink line-clamp-1 group-hover:text-accent transition-colors">
 			{title}
 		</h3>
 		{#if subtitle}
-			<p class="text-xs text-slate-400 mt-1 line-clamp-1">
+			<p class="text-xs text-ink-muted mt-1 line-clamp-1">
 				{subtitle}
 			</p>
 		{/if}

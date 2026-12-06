@@ -15,10 +15,14 @@ class TvHeroSpotlight extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final hMargin = UmhResponsive.tvHorizontalOverscan(screenWidth);
+    final tvScale = UmhResponsive.tvScaleForWidth(screenWidth);
+
     if (movie == null) {
       return Container(
-        height: 280,
-        margin: const EdgeInsets.fromLTRB(40, 20, 40, 20),
+        height: (260 * tvScale).clamp(200.0, 290.0),
+        margin: EdgeInsets.fromLTRB(hMargin, 16, hMargin, 16),
         decoration: BoxDecoration(
           color: TvTheme.surface,
           borderRadius: BorderRadius.circular(16),
@@ -32,8 +36,8 @@ class TvHeroSpotlight extends StatelessWidget {
     final m = movie!;
 
     return Container(
-      height: 320,
-      margin: const EdgeInsets.fromLTRB(40, 20, 40, 20),
+      constraints: BoxConstraints(minHeight: (280 * tvScale).clamp(230.0, 340.0)),
+      margin: EdgeInsets.fromLTRB(hMargin, 16, hMargin, 16),
       decoration: BoxDecoration(
         color: TvTheme.surface,
         borderRadius: BorderRadius.circular(16),

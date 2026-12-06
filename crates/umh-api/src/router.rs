@@ -4,7 +4,7 @@
 
 use crate::middleware::error::ApiErrorResponse;
 use crate::routes::{
-    admin, auth, docs, files, health, media, metrics, pairing, storage, streaming, system,
+    admin, auth, casting, docs, files, health, media, metrics, pairing, storage, streaming, system,
 };
 use crate::state::AppState;
 use axum::http::{header, Method};
@@ -115,6 +115,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(storage::router())
         .merge(media::router())
         .merge(pairing::router())
+        .merge(casting::router())
         .merge(metrics::router())
         .nest("/admin", admin::router())
         .layer(timeout_layer);

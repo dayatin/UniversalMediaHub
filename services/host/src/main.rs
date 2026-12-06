@@ -174,12 +174,37 @@ async fn main() {
     };
 
     let state = AppState::new(config, keypair, db).with_session_signing_key(session_signing_key);
+    let hw_caps = state.probe_hardware_acceleration(Path::new("ffmpeg")).await;
+    info!(
+        preferred_engine = hw_caps.preferred.as_str(),
+        h264_encoder = hw_caps.preferred.h264_encoder(),
+        has_gpu_acceleration = hw_caps.has_gpu_acceleration,
+        max_concurrent_transcodes = hw_caps.max_concurrency,
+        "Hardware video acceleration capabilities configured"
+    );
     if let Err(e) = state
         .storage_manager
         .load_persisted_roots(&state.device_id())
         .await
     {
         warn!("Failed to restore persisted storage roots: {e}");
+    }
+
+    // Spawn background startup + periodic incremental auto-rescan loop across enrolled roots
+    let rescan_interval_secs: u64 = env::var("UMH_AUTO_RESCAN_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(300);
+    if rescan_interval_secs > 0 {
+        let scan_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                if !scan_state.storage_manager.list_roots().is_empty() {
+                    let _ = umh_api::routes::media::run_media_scan(&scan_state, None, false).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(rescan_interval_secs)).await;
+            }
+        });
     }
 
     // Write setup bootstrap token for first-run zero-cloud administration (FR-IAM-001)

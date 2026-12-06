@@ -619,8 +619,12 @@ pub async fn update_transcode_limits(
     super_admin: RequireSuperAdmin,
     Json(payload): Json<UpdateTranscodeLimitsRequest>,
 ) -> Result<Json<TranscodeLimitsView>, ApiErrorResponse> {
-    // Clamp limits between 1 and 4 per NFR-RES-001
-    let clamped_limit = payload.max_concurrent_transcodes.clamp(1, 4);
+    let upper_bound = if state.get_hwaccel_capabilities().has_gpu_acceleration {
+        8
+    } else {
+        4
+    };
+    let clamped_limit = payload.max_concurrent_transcodes.clamp(1, upper_bound);
 
     state
         .streaming_sessions
