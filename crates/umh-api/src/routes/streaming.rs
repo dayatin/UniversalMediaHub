@@ -440,6 +440,9 @@ pub struct StartSessionRequest {
     /// Optional previous session ID to cleanly replace before starting a new stream.
     #[serde(default)]
     pub replace_session_id: Option<String>,
+    /// Optional start timestamp offset in seconds for instant FFmpeg keyframe seeking.
+    #[serde(default)]
+    pub start_secs: Option<f64>,
 }
 
 /// Active ABR tier descriptor persisted per HLS worker session.
@@ -544,6 +547,8 @@ pub struct StartSessionResponse {
     pub selected_audio_index: Option<u32>,
     /// Selected subtitle stream index active for this session.
     pub selected_subtitle_index: Option<u32>,
+    /// Starting timestamp offset in seconds applied to this stream (`0.0` when starting from beginning).
+    pub start_offset_secs: f64,
 }
 
 /// Helper looking up the primary media version for any movie or episode ID.
@@ -682,6 +687,15 @@ pub async fn start_session(
         .scratch_manager
         .create_session_scratch(&sess.session_id);
 
+    let start_offset_secs = req
+        .start_secs
+        .filter(|s| s.is_finite() && *s >= 0.5)
+        .map(|s| {
+            let max_start = f64::from(duration.saturating_sub(2));
+            s.min(max_start)
+        })
+        .unwrap_or(0.0);
+
     // For physical files requiring HLS remuxing/transcoding, spawn background FFmpeg ABR HLS pipeline
     if !sess.decision.is_direct_play() && tokio::fs::metadata(&version.file_id).await.is_ok() {
         let session_dir = state.scratch_manager.session_dir(&sess.session_id);
@@ -727,9 +741,11 @@ pub async fn start_session(
             cmd.arg("-hide_banner")
                 .arg("-loglevel")
                 .arg("warning")
-                .arg("-y")
-                .arg("-i")
-                .arg(&version.file_id);
+                .arg("-y");
+            if start_offset_secs >= 0.5 {
+                cmd.arg("-ss").arg(format!("{start_offset_secs:.2}"));
+            }
+            cmd.arg("-i").arg(&version.file_id);
 
             if needs_video_transcode && tiers.len() > 1 {
                 let mut fc = format!("[0:v:0]split={}", tiers.len());
@@ -883,6 +899,12 @@ pub async fn start_session(
         )
     };
 
+    let effective_offset = if sess.decision.is_direct_play() {
+        0.0
+    } else {
+        start_offset_secs
+    };
+
     Ok(Json(StartSessionResponse {
         session_id: sess.session_id,
         media_id: sess.media_id,
@@ -896,6 +918,7 @@ pub async fn start_session(
         subtitle_streams: version.subtitle_streams,
         selected_audio_index: sess.selected_audio_index,
         selected_subtitle_index: sess.selected_subtitle_index,
+        start_offset_secs: effective_offset,
     }))
 }
 

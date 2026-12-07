@@ -131,11 +131,20 @@ describe('Command Palette & Navigation Gating Logic', () => {
 });
 
 describe('ThemeStore (Semantic Design Tokens & Native Presets)', () => {
-	it('exposes all 8 accessible & platform-native theme presets', () => {
+	it('exposes all 17 accessible, colorful, and platform-native theme presets', () => {
 		const ids = THEME_OPTIONS.map((t) => t.id);
 		expect(ids).toEqual([
 			'light',
 			'warm',
+			'amber-warm',
+			'mint-light',
+			'forest',
+			'lavender-light',
+			'amethyst',
+			'rose-light',
+			'magenta',
+			'ocean',
+			'crimson',
 			'system-native',
 			'nord',
 			'midnight',
@@ -143,6 +152,7 @@ describe('ThemeStore (Semantic Design Tokens & Native Presets)', () => {
 			'hc-light',
 			'hc-dark'
 		]);
+		expect(THEME_OPTIONS.every((t) => /^#[0-9a-f]{6}$/i.test(t.swatch))).toBe(true);
 	});
 
 	it('resolves system-native preset against OS prefers-color-scheme and cycles all presets', () => {

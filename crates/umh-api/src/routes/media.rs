@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::Semaphore;
 use umh_media::{
-    catalog::{generate_sort_title, parse_episode_numbers, sanitize_title},
+    catalog::{generate_sort_title, parse_episode_numbers, sanitize_title, MediaCatalog},
     error::MediaError,
     metadata::{resolve_episode_metadata, resolve_movie_metadata, resolve_track_metadata},
     models::{
@@ -1023,6 +1023,195 @@ pub async fn get_photo_file(
         .into_response())
 }
 
+fn resolve_thumbnail_source(catalog: &MediaCatalog, media_id: &str) -> Option<(String, u32, bool)> {
+    if let Some(movie) = catalog.get_movie(media_id) {
+        if let Some(v) = movie.versions.first() {
+            return Some((v.file_id.clone(), movie.duration_secs, false));
+        }
+    }
+    for series in catalog.all_series() {
+        if series.id == media_id {
+            if let Some(ep) = series.seasons.first().and_then(|s| s.episodes.first()) {
+                if let Some(v) = ep.versions.first() {
+                    return Some((v.file_id.clone(), ep.duration_secs, false));
+                }
+            }
+        }
+        for season in &series.seasons {
+            for ep in &season.episodes {
+                if ep.id == media_id {
+                    if let Some(v) = ep.versions.first() {
+                        return Some((v.file_id.clone(), ep.duration_secs, false));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(photo) = catalog.all_photos().into_iter().find(|p| p.id == media_id) {
+        return Some((photo.file_id.clone(), 0, true));
+    }
+    None
+}
+
+async fn extract_video_frame_jpeg(source_path: &str, seek_secs: f64, dest_path: &FsPath) -> bool {
+    let tmp_path = dest_path.with_extension("tmp.jpg");
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-y")
+        .arg("-ss")
+        .arg(format!("{seek_secs:.2}"))
+        .arg("-i")
+        .arg(source_path)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-vf")
+        .arg("scale=480:-2")
+        .arg("-q:v")
+        .arg("4")
+        .arg(&tmp_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+    let Ok(Ok(status)) =
+        tokio::time::timeout(std::time::Duration::from_secs(6), cmd.status()).await
+    else {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return false;
+    };
+
+    if status.success()
+        && tokio::fs::metadata(&tmp_path)
+            .await
+            .is_ok_and(|m| m.len() > 256)
+        && tokio::fs::rename(&tmp_path, dest_path).await.is_ok()
+    {
+        return true;
+    }
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+    false
+}
+
+/// Returns a cached or FFmpeg-extracted JPEG thumbnail for any movie, series, episode, or photo:
+/// `GET /api/v1/media/items/{media_id}/thumbnail`.
+pub async fn get_media_thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+
+    let (source_path, duration_secs, is_photo) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        resolve_thumbnail_source(&catalog, &media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+
+    if is_photo {
+        let bytes = tokio::fs::read(&source_path).await.map_err(|_| {
+            ApiErrorResponse::not_found(format!("Photo thumbnail for '{media_id}' unavailable"))
+        })?;
+        let mime = infer_photo_mime(FsPath::new(&source_path));
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            Body::from(bytes),
+        )
+            .into_response());
+    }
+
+    let safe_id: String = media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let thumb_dir = state.scratch_manager.scratch_root().join("thumbnails");
+    let _ = tokio::fs::create_dir_all(&thumb_dir).await;
+    let thumb_path = thumb_dir.join(format!("{safe_id}.jpg"));
+
+    if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+        if bytes.len() > 256 {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    static THUMB_SEM: tokio::sync::OnceCell<Arc<Semaphore>> = tokio::sync::OnceCell::const_new();
+    let sem = THUMB_SEM
+        .get_or_init(|| async { Arc::new(Semaphore::new(4)) })
+        .await;
+    let _permit = sem
+        .acquire()
+        .await
+        .map_err(|_| ApiErrorResponse::internal_error("Thumbnail extractor semaphore closed"))?;
+
+    // Check cache again after acquiring semaphore
+    if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+        if bytes.len() > 256 {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    let target_seek = if duration_secs > 20 {
+        (f64::from(duration_secs) * 0.12).clamp(12.0, 90.0)
+    } else if duration_secs > 3 {
+        f64::from(duration_secs) * 0.3
+    } else {
+        0.5
+    };
+
+    let extracted = extract_video_frame_jpeg(&source_path, target_seek, &thumb_path).await
+        || extract_video_frame_jpeg(&source_path, 0.5, &thumb_path).await;
+
+    if extracted {
+        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    Err(ApiErrorResponse::not_found(format!(
+        "Thumbnail unavailable for '{media_id}'"
+    )))
+}
+
 /// Builds and returns the media library and watch history sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -1033,6 +1222,10 @@ pub fn router() -> Router<AppState> {
         .route("/media/tracks", get(list_tracks))
         .route("/media/photos", get(list_photos))
         .route("/media/photos/{photo_id}/file", get(get_photo_file))
+        .route(
+            "/media/items/{media_id}/thumbnail",
+            get(get_media_thumbnail),
+        )
         .route("/media/search", get(search_media))
         .route("/media/scan", post(trigger_scan))
         .route("/media/scan/status", get(get_scan_status))

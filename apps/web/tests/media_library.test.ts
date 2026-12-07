@@ -352,5 +352,20 @@ describe('Media REST API Client (Subphase 2.2.6)', () => {
 		expect(mediaApi.getPhotoUrl('photo-abc')).toBe(
 			'http://127.0.0.1:8080/api/v1/media/photos/photo-abc/file?token=tok123'
 		);
+		expect(mediaApi.getThumbnailUrl('ep-1')).toBe(
+			'http://127.0.0.1:8080/api/v1/media/items/ep-1/thumbnail?token=tok123'
+		);
+	});
+
+	it('flattens and filters episodes across series and seasons for direct dashboard access', () => {
+		mediaStore.series = [mockSeries];
+		expect(mediaStore.filteredEpisodes.length).toBe(1);
+		expect(mediaStore.filteredEpisodes[0].episode.title).toBe('Ghost in the Net');
+
+		mediaStore.searchQuery = 's1e1';
+		expect(mediaStore.filteredEpisodes.length).toBe(1);
+
+		mediaStore.searchQuery = 'nonexistent';
+		expect(mediaStore.filteredEpisodes.length).toBe(0);
 	});
 });

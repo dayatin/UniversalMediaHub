@@ -86,6 +86,16 @@ export class MediaApi {
 	}
 
 	/**
+	 * Constructs an authenticated URL for an FFmpeg-extracted or cached JPEG thumbnail.
+	 */
+	getThumbnailUrl(mediaId: string): string {
+		const base = api.getBaseUrl();
+		const path = `/api/v1/media/items/${encodeURIComponent(mediaId)}/thumbnail`;
+		const token = api.getAccessToken();
+		return token ? `${base}${path}?token=${encodeURIComponent(token)}` : `${base}${path}`;
+	}
+
+	/**
 	 * Unified cross-domain keyword search across movies, series, tracks, and photos.
 	 */
 	async searchMedia(q: string): Promise<UnifiedSearchResponse> {

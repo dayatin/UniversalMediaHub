@@ -3,6 +3,7 @@
 		title: string;
 		subtitle?: string;
 		posterPath?: string | null;
+		aspectClass?: string;
 		resolutionBadge?: string;
 		progressRatio?: number;
 		isCompleted?: boolean;
@@ -15,6 +16,7 @@
 		title,
 		subtitle = '',
 		posterPath = null,
+		aspectClass = 'aspect-[2/3]',
 		resolutionBadge = '',
 		progressRatio = 0,
 		isCompleted = false,
@@ -22,6 +24,14 @@
 		onPlay,
 		onClick
 	}: Props = $props();
+
+	let imageFailed = $state(false);
+
+	$effect(() => {
+		if (posterPath !== undefined) {
+			imageFailed = false;
+		}
+	});
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key === 'Enter' || e.key === ' ') {
@@ -39,14 +49,15 @@
 	onkeydown={handleKeydown}
 	aria-label="{title}{subtitle ? ` - ${subtitle}` : ''}"
 >
-	<!-- Poster Artwork Container (Aspect ratio ~ 2:3) -->
-	<div class="relative w-full aspect-[2/3] bg-surface-inset overflow-hidden">
-		{#if posterPath}
+	<!-- Poster Artwork Container -->
+	<div class="relative w-full {aspectClass} bg-surface-inset overflow-hidden">
+		{#if posterPath && !imageFailed}
 			<img
 				src={posterPath}
 				alt={title}
 				class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
 				loading="lazy"
+				onerror={() => { imageFailed = true; }}
 			/>
 		{:else}
 			<div class="w-full h-full flex flex-col items-center justify-center p-4 text-ink-muted bg-surface-elevated">

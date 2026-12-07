@@ -104,16 +104,17 @@
 				</button>
 			{/if}
 
-			<!-- Theme & Contrast Selector -->
-			<div class="flex items-center gap-1 rounded-lg border border-edge bg-surface-elevated px-1.5 sm:px-2 py-1 shrink-0" title="Switch UI Theme & Contrast">
-				<svg class="w-3.5 h-3.5 text-accent flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
-				</svg>
+			<!-- Theme & Color Palette Selector -->
+			<div class="flex items-center gap-1.5 rounded-lg border border-edge bg-surface-elevated px-2 py-1 shrink-0" title="Switch UI Theme & Color Palette">
+				<span
+					class="w-3 h-3 rounded-full border border-white/40 shadow-sm shrink-0"
+					style="background-color: {themeStore.activeOption.swatch}"
+				></span>
 				<select
 					aria-label="UI Theme"
 					value={themeStore.current}
 					onchange={(e) => themeStore.setTheme((e.currentTarget.value as ThemeId))}
-					class="bg-transparent text-[11px] font-medium text-ink focus:outline-none cursor-pointer pr-0.5 max-w-[74px] sm:max-w-none"
+					class="bg-transparent text-[11px] font-medium text-ink focus:outline-none cursor-pointer pr-0.5 max-w-[92px] sm:max-w-[125px]"
 				>
 					{#each THEME_OPTIONS as opt}
 						<option value={opt.id}>{opt.shortLabel}</option>

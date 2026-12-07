@@ -16,10 +16,17 @@ import type {
 	MediaVersion
 } from '../types/media';
 
-export type MediaDomainTab = 'movies' | 'series' | 'music' | 'photos';
+export type MediaDomainTab = 'all' | 'movies' | 'series' | 'episodes' | 'music' | 'photos';
+export type MediaViewMode = 'grid' | 'list';
+
+export interface FlattenedEpisodeItem {
+	series: Series;
+	episode: Episode;
+}
 
 export class MediaStore {
 	activeDomain = $state<MediaDomainTab>('movies');
+	viewMode = $state<MediaViewMode>('grid');
 	movies = $state<Movie[]>([]);
 	series = $state<Series[]>([]);
 	tracks = $state<Track[]>([]);
@@ -98,6 +105,36 @@ export class MediaStore {
 			list = list.filter((p) => p.title.toLowerCase().includes(q));
 		}
 		return list;
+	});
+
+	filteredEpisodes = $derived.by<FlattenedEpisodeItem[]>(() => {
+		const out: FlattenedEpisodeItem[] = [];
+		const q = this.searchQuery.toLowerCase().trim();
+		const targetGenre = this.selectedGenre.toLowerCase();
+
+		for (const s of this.series) {
+			if (targetGenre && !s.genres.some((g) => g.toLowerCase() === targetGenre)) {
+				continue;
+			}
+			const seasons = [...(s.seasons ?? [])].sort((a, b) => a.season_number - b.season_number);
+			for (const season of seasons) {
+				const eps = [...(season.episodes ?? [])].sort(
+					(a, b) => a.episode_number - b.episode_number
+				);
+				for (const ep of eps) {
+					if (
+						q &&
+						!ep.title.toLowerCase().includes(q) &&
+						!s.title.toLowerCase().includes(q) &&
+						!`s${ep.season_number}e${ep.episode_number}`.includes(q)
+					) {
+						continue;
+					}
+					out.push({ series: s, episode: ep });
+				}
+			}
+		}
+		return out;
 	});
 
 	allGenres = $derived.by(() => {

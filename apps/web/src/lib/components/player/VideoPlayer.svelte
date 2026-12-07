@@ -8,6 +8,7 @@
 	import { mediaStore } from '../../stores/media.svelte';
 	import { castStore } from '../../stores/casting.svelte';
 	import { formatCastTime } from '../../types/casting';
+	import { mediaApi } from '../../api/media';
 	import Button from '../Button.svelte';
 
 	let videoElement = $state<HTMLVideoElement | null>(null);
@@ -19,7 +20,53 @@
 	let isSettingsOpen = $state<boolean>(false);
 	let isSubtitlesOpen = $state<boolean>(false);
 	let isAudioOpen = $state<boolean>(false);
+	let isQueueOpen = $state<boolean>(false);
+	let suppressPauseSync = false;
 	let lastErrorRecoveryAt = 0;
+
+	interface CollectionQueueItem {
+		mediaId: string;
+		versionId?: string;
+		title: string;
+		subtitle: string;
+		durationSecs: number;
+	}
+
+	let collectionQueue = $derived.by<CollectionQueueItem[]>(() => {
+		const items: CollectionQueueItem[] = [];
+		for (const s of mediaStore.series) {
+			for (const season of [...(s.seasons ?? [])].sort((a, b) => a.season_number - b.season_number)) {
+				for (const ep of [...(season.episodes ?? [])].sort((a, b) => a.episode_number - b.episode_number)) {
+					items.push({
+						mediaId: ep.id,
+						versionId: ep.versions[0]?.version_id,
+						title: `${s.title} — ${ep.title}`,
+						subtitle: `Season ${ep.season_number} • Episode ${ep.episode_number}`,
+						durationSecs: ep.duration_secs
+					});
+				}
+			}
+		}
+		for (const m of mediaStore.movies) {
+			items.push({
+				mediaId: m.id,
+				versionId: m.versions[0]?.version_id,
+				title: m.title,
+				subtitle: m.release_year ? `${m.release_year} • Movie` : 'Movie',
+				durationSecs: m.duration_secs
+			});
+		}
+		return items;
+	});
+
+	let nextQueueItem = $derived.by<CollectionQueueItem | null>(() => {
+		if (!playerStore.mediaId || collectionQueue.length === 0) return null;
+		const idx = collectionQueue.findIndex((i) => i.mediaId === playerStore.mediaId);
+		if (idx >= 0 && idx + 1 < collectionQueue.length) {
+			return collectionQueue[idx + 1];
+		}
+		return null;
+	});
 
 	let initializedSessionId: string | null = null;
 
@@ -56,6 +103,7 @@
 		if (sessionId && el) {
 			if (initializedSessionId !== sessionId) {
 				initializedSessionId = sessionId;
+				suppressPauseSync = true;
 				cleanupPlayer();
 				setupPlayer();
 			}
@@ -124,7 +172,10 @@
 				abrEwmaFastVoD: 3.0,
 				abrEwmaSlowVoD: 9.0,
 				abrBandWidthFactor: 0.85,
-				abrBandWidthUpFactor: 0.65
+				abrBandWidthUpFactor: 0.65,
+				manifestLoadingTimeOut: 15000,
+				levelLoadingTimeOut: 15000,
+				fragLoadingTimeOut: 20000
 			});
 
 			hlsInstance.loadSource(masterUrl);
@@ -141,10 +192,12 @@
 					height: lvl.height
 				}));
 
-				if (playerStore.currentTime > 0) {
-					videoElement!.currentTime = playerStore.currentTime;
+				const relStart = Math.max(0, playerStore.currentTime - (playerStore.streamOffsetSecs || 0));
+				if (relStart > 0.5) {
+					videoElement!.currentTime = relStart;
 				}
 
+				suppressPauseSync = false;
 				void videoElement!.play().catch(() => { playerStore.status = 'paused'; });
 			});
 
@@ -249,11 +302,12 @@
 	function handleTimeUpdate() {
 		if (!videoElement || isScrubbing) return;
 		const ct = videoElement.currentTime;
+		const baseOffset = playerStore.streamOffsetSecs || 0;
 		if (Number.isFinite(ct) && ct >= 0) {
-			playerStore.currentTime = ct;
+			playerStore.currentTime = baseOffset + ct;
 		}
 		if (videoElement.seekable && videoElement.seekable.length > 0) {
-			bufferedSecs = videoElement.seekable.end(videoElement.seekable.length - 1);
+			bufferedSecs = baseOffset + videoElement.seekable.end(videoElement.seekable.length - 1);
 		}
 		if (videoElement.buffered && videoElement.buffered.length > 0 && Number.isFinite(ct)) {
 			for (let i = 0; i < videoElement.buffered.length; i++) {
@@ -266,11 +320,9 @@
 				}
 			}
 		}
-		// Keep catalog probed duration locked so progressive HLS event growth never fluctuates timeline;
-		// only adopt videoElement.duration when no probed duration exists or actual duration exceeds estimate.
 		const vd = videoElement.duration;
-		if (Number.isFinite(vd) && vd > 0 && (playerStore.duration <= 0 || vd > playerStore.duration)) {
-			playerStore.duration = Math.round(vd);
+		if (Number.isFinite(vd) && vd > 0 && playerStore.duration <= 0) {
+			playerStore.duration = Math.round(baseOffset + vd);
 		}
 	}
 
@@ -288,26 +340,35 @@
 
 	function seek(seconds: number) {
 		if (!videoElement) return;
-		let target = Math.max(0, Math.min(seconds, playerStore.duration || seconds));
-		if (
-			playerStore.activeSession?.category !== 'DirectPlay' &&
-			videoElement.seekable &&
-			videoElement.seekable.length > 0
-		) {
-			const maxSeekable = videoElement.seekable.end(videoElement.seekable.length - 1);
-			if (target > maxSeekable && maxSeekable > 0) {
-				target = Math.max(0, maxSeekable - 0.5);
-				toast.info('Encoding Ahead', `Jumped to furthest transcoded position (${mediaStore.formatDuration(Math.round(target))})`);
-			}
+		const maxDur = playerStore.duration > 0 ? playerStore.duration : seconds;
+		const target = Math.max(0, Math.min(seconds, maxDur));
+		const baseOffset = playerStore.streamOffsetSecs || 0;
+
+		if (playerStore.activeSession?.category === 'DirectPlay') {
+			videoElement.currentTime = target;
+			playerStore.currentTime = target;
+			playerStore.resetControlsTimeout();
+			return;
 		}
-		videoElement.currentTime = target;
-		playerStore.currentTime = target;
+
+		let maxSeekableAbs = baseOffset;
+		if (videoElement.seekable && videoElement.seekable.length > 0) {
+			maxSeekableAbs = baseOffset + videoElement.seekable.end(videoElement.seekable.length - 1);
+		}
+
+		// Instant client-side scrub whenever target sits inside current transcoded stream window;
+		// otherwise transparently jump server FFmpeg worker via `-ss <target>`.
+		if (target >= baseOffset && target <= maxSeekableAbs + 0.25) {
+			videoElement.currentTime = Math.max(0, target - baseOffset);
+			playerStore.currentTime = target;
+		} else {
+			void playerStore.seekTranscodeTo(target);
+		}
 		playerStore.resetControlsTimeout();
 	}
 
 	function seekRelative(deltaSecs: number) {
-		if (!videoElement) return;
-		seek(videoElement.currentTime + deltaSecs);
+		seek(playerStore.currentTime + deltaSecs);
 	}
 
 	function handleVolumeChange(e: Event) {
@@ -365,8 +426,21 @@
 	}
 
 	function handleClose() {
+		isQueueOpen = false;
 		cleanupPlayer();
 		void playerStore.stopAndClose();
+	}
+
+	function handleBackToLibrary() {
+		handleClose();
+		if (typeof window !== 'undefined') {
+			window.location.hash = '#media';
+		}
+	}
+
+	function playCollectionItem(item: CollectionQueueItem) {
+		isQueueOpen = false;
+		void playerStore.loadAndPlay(item.mediaId, item.versionId, item.title, item.subtitle);
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -440,8 +514,8 @@
 			playsinline
 			ontimeupdate={handleTimeUpdate}
 			onwaiting={() => { playerStore.status = 'buffering'; }}
-			onplaying={() => { playerStore.status = 'playing'; }}
-			onpause={() => { playerStore.status = 'paused'; }}
+			onplaying={() => { suppressPauseSync = false; playerStore.status = 'playing'; }}
+			onpause={() => { if (!suppressPauseSync) playerStore.status = 'paused'; }}
 			onended={() => {
 				playerStore.status = 'ended';
 				void playerStore.sendHeartbeat();
@@ -550,20 +624,59 @@
 			class="absolute inset-0 flex flex-col justify-between p-6 pointer-events-none transition-opacity duration-300 {playerStore.isControlsVisible ? 'opacity-100' : 'opacity-0'}"
 		>
 			<!-- Top Header Bar -->
-			<div class="flex items-center justify-between pointer-events-auto bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4 -m-6 mb-0">
-				<div class="space-y-0.5">
-					<h1 class="text-lg font-bold text-white drop-shadow-md">
-						{playerStore.title || 'Playing Media'}
-					</h1>
-					{#if playerStore.subtitle}
-						<p class="text-xs text-blue-300 font-medium drop-shadow-md">
-							{playerStore.subtitle}
-						</p>
-					{/if}
+			<div class="flex flex-wrap items-center justify-between gap-3 pointer-events-auto bg-gradient-to-b from-black/85 via-black/45 to-transparent p-4 -m-6 mb-0">
+				<div class="flex items-center gap-3 min-w-0">
+					<button
+						type="button"
+						onclick={handleBackToLibrary}
+						class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold border border-white/15 transition-colors shrink-0"
+						aria-label="Back to Media Library"
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
+						</svg>
+						<span>Library</span>
+					</button>
+					<div class="space-y-0.5 min-w-0">
+						<h1 class="text-base sm:text-lg font-bold text-white drop-shadow-md truncate">
+							{playerStore.title || 'Playing Media'}
+						</h1>
+						{#if playerStore.subtitle}
+							<p class="text-xs text-blue-300 font-medium drop-shadow-md truncate">
+								{playerStore.subtitle}
+							</p>
+						{/if}
+					</div>
 				</div>
 
-				<div class="flex items-center space-x-3">
-					<div class="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
+				<div class="flex items-center gap-2 shrink-0">
+					{#if collectionQueue.length > 1}
+						<button
+							type="button"
+							onclick={() => { isQueueOpen = !isQueueOpen; }}
+							class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors {isQueueOpen ? 'bg-blue-600 text-white border-blue-400' : 'bg-white/15 hover:bg-white/25 text-white border-white/15'}"
+							aria-label="Open collection playlist"
+						>
+							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h10M4 18h6" />
+							</svg>
+							<span>Collection ({collectionQueue.length})</span>
+						</button>
+					{/if}
+					{#if nextQueueItem}
+						<button
+							type="button"
+							onclick={() => playCollectionItem(nextQueueItem)}
+							class="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold border border-white/15 transition-colors"
+							title="Play Next: {nextQueueItem.title}"
+						>
+							<span>Next</span>
+							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+							</svg>
+						</button>
+					{/if}
+					<div class="hidden md:block px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
 						{playerStore.activeSession?.category || 'HLS ABR'}
 					</div>
 					<div class="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700">
@@ -577,7 +690,7 @@
 					</div>
 					<button
 						type="button"
-						class="w-10 h-10 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
+						class="w-9 h-9 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
 						onclick={handleClose}
 						aria-label="Close video player"
 					>
@@ -587,6 +700,46 @@
 					</button>
 				</div>
 			</div>
+
+			<!-- Slide-over Collection / Up Next Drawer -->
+			{#if isQueueOpen}
+				<div class="pointer-events-auto self-end w-full sm:w-96 max-h-[60dvh] bg-slate-950/95 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+					<div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+						<span class="text-xs font-bold uppercase tracking-wider text-slate-200">
+							Collection &amp; Up Next ({collectionQueue.length})
+						</span>
+						<button type="button" onclick={() => { isQueueOpen = false; }} class="text-xs text-slate-400 hover:text-white">
+							Close
+						</button>
+					</div>
+					<div class="overflow-y-auto divide-y divide-slate-800/80 p-1.5">
+						{#each collectionQueue as item}
+							{@const isActive = item.mediaId === playerStore.mediaId}
+							<button
+								type="button"
+								onclick={() => playCollectionItem(item)}
+								class="w-full flex items-center gap-3 p-2 rounded-xl text-left transition-colors {isActive ? 'bg-blue-600/25 border border-blue-500/40' : 'hover:bg-slate-800/80'}"
+							>
+								<img
+									src={mediaApi.getThumbnailUrl(item.mediaId)}
+									alt={item.title}
+									class="w-16 h-10 object-cover rounded-lg bg-slate-800 shrink-0"
+									loading="lazy"
+								/>
+								<div class="min-w-0 flex-1">
+									<div class="text-xs font-semibold text-white truncate">{item.title}</div>
+									<div class="text-[11px] text-slate-400 truncate">
+										{item.subtitle} · {mediaStore.formatDuration(item.durationSecs)}
+									</div>
+								</div>
+								{#if isActive}
+									<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500 text-white shrink-0">Playing</span>
+								{/if}
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/if}
 
 			<!-- Center Play Indicator (when paused) -->
 			{#if playerStore.status === 'paused'}
@@ -601,11 +754,19 @@
 
 			<!-- Bottom Control Panel -->
 			<div class="pointer-events-auto bg-gradient-to-t from-black/90 via-black/50 to-transparent p-4 -m-6 mt-0 space-y-3">
-				<!-- Scrubber / Timeline with live encoded frontier indicator -->
-				<div class="relative flex items-center group/scrubber cursor-pointer">
+				<!-- Scrubber / Timeline with smooth drag preview & live encoded frontier indicator -->
+				<div class="relative flex items-center group/scrubber cursor-pointer pt-5">
+					{#if isScrubbing && playerStore.duration > 0}
+						<div
+							class="absolute -top-3 -translate-x-1/2 px-2 py-0.5 rounded-md bg-slate-900 border border-blue-400/50 text-[11px] font-mono font-bold text-white shadow-lg pointer-events-none whitespace-nowrap"
+							style="left: {Math.min(97, Math.max(3, (scrubTime / playerStore.duration) * 100))}%"
+						>
+							{formatCastTime(scrubTime)}
+						</div>
+					{/if}
 					{#if playerStore.duration > 0 && bufferedSecs > 0}
 						<div
-							class="absolute left-0 h-1.5 bg-blue-400/35 rounded-lg pointer-events-none"
+							class="absolute left-0 bottom-0.5 h-1.5 bg-blue-400/35 rounded-lg pointer-events-none"
 							style="width: {Math.min(100, Math.round((bufferedSecs / playerStore.duration) * 100))}%"
 						></div>
 					{/if}
@@ -615,15 +776,24 @@
 						max={playerStore.duration || 100}
 						step="0.5"
 						value={isScrubbing ? scrubTime : playerStore.currentTime}
-						onmousedown={() => { isScrubbing = true; scrubTime = playerStore.currentTime; }}
-						onmouseup={() => { isScrubbing = false; }}
+						onpointerdown={() => { isScrubbing = true; scrubTime = playerStore.currentTime; }}
 						oninput={(e) => {
 							const target = e.target as HTMLInputElement;
+							isScrubbing = true;
+							scrubTime = parseFloat(target.value);
+						}}
+						onchange={(e) => {
+							const target = e.target as HTMLInputElement;
 							const val = parseFloat(target.value);
-							scrubTime = val;
+							isScrubbing = false;
 							seek(val);
 						}}
-						onchange={() => { isScrubbing = false; }}
+						onpointerup={() => {
+							if (isScrubbing) {
+								isScrubbing = false;
+								seek(scrubTime);
+							}
+						}}
 						class="relative z-10 w-full h-1.5 bg-slate-700/80 rounded-lg appearance-none cursor-pointer accent-blue-500 hover:h-2.5 transition-all duration-150 focus:outline-none"
 						aria-label="Playback scrubber"
 					/>

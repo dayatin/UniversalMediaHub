@@ -81,6 +81,7 @@ export interface StartSessionRequest {
 	options?: PlaybackRequestOptions;
 	duration_secs?: number;
 	replace_session_id?: string;
+	start_secs?: number;
 }
 
 export interface StreamingSession {
@@ -101,6 +102,7 @@ export interface StreamingSession {
 	subtitle_streams?: SubtitleStreamSummary[];
 	selected_audio_index?: number | null;
 	selected_subtitle_index?: number | null;
+	start_offset_secs?: number;
 }
 
 export interface HeartbeatRequest {

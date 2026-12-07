@@ -45,6 +45,7 @@ export class PlayerStore {
 	bufferAheadSecs = $state<number>(0);
 	abrDowngradeCount = $state<number>(0);
 	upscaleMode = $state<UpscaleMode>('auto');
+	streamOffsetSecs = $state<number>(0);
 
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private controlsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -139,6 +140,7 @@ export class PlayerStore {
 		this.subtitle = subtitle;
 		this.errorMessage = '';
 		this.currentTime = 0;
+		this.streamOffsetSecs = 0;
 		this.activeQualityLabel = 'Auto';
 		this.networkEstimateKbps = 0;
 		this.bufferAheadSecs = 0;
@@ -182,12 +184,14 @@ export class PlayerStore {
 								selected_subtitle_index: savedSubtitleStream
 							}
 						: undefined,
-				replace_session_id: previousSessionId
+				replace_session_id: previousSessionId,
+				start_secs: resumePosition >= 2 ? resumePosition : undefined
 			});
 
 			this.activeSession = session;
 			this.duration = session.duration_secs || 0;
-			this.currentTime = resumePosition;
+			this.streamOffsetSecs = session.start_offset_secs ?? 0;
+			this.currentTime = this.streamOffsetSecs > 0 ? this.streamOffsetSecs : resumePosition;
 			this.syncTracksFromSession(session, savedAudioStream, savedSubtitleStream);
 			this.status = 'playing';
 
@@ -280,11 +284,13 @@ export class PlayerStore {
 					selected_audio_index: streamIndex,
 					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined
 				},
-				replace_session_id: previousSessionId
+				replace_session_id: previousSessionId,
+				start_secs: resumeAt >= 2 ? resumeAt : undefined
 			});
 			this.title = activeTitle;
 			this.subtitle = activeSubtitle;
-			this.currentTime = resumeAt;
+			this.streamOffsetSecs = session.start_offset_secs ?? 0;
+			this.currentTime = this.streamOffsetSecs > 0 ? this.streamOffsetSecs : resumeAt;
 			this.activeSession = session;
 			this.duration = session.duration_secs || this.duration;
 			this.syncTracksFromSession(session, streamIndex, currentSubId >= 0 ? currentSubId : undefined);
@@ -294,6 +300,54 @@ export class PlayerStore {
 			this.status = 'error';
 			this.errorMessage = err instanceof Error ? err.message : String(err);
 			toast.error('Failed to switch audio track: ' + this.errorMessage);
+		}
+	}
+
+	/**
+	 * Performs fast server-side keyframe seek (`-ss`) when scrubbing forward past encoded frontier
+	 * or backward before the current transcode start offset.
+	 */
+	async seekTranscodeTo(targetSecs: number): Promise<void> {
+		if (!this.mediaId || !this.versionId) return;
+
+		const previousSessionId = this.activeSession?.id;
+		const clamped = Math.max(0, Math.min(targetSecs, this.duration || targetSecs));
+		const activeTitle = this.title;
+		const activeSubtitle = this.subtitle;
+		const currentAudioId = this.selectedAudioTrackId;
+		const currentSubId = this.selectedSubtitleTrackId;
+
+		this.status = 'buffering';
+		this.currentTime = clamped;
+
+		try {
+			const session = await streamingApi.startSession({
+				media_id: this.mediaId,
+				version_id: this.versionId,
+				client_profile: this.detectClientProfile(),
+				options: {
+					selected_audio_index: currentAudioId,
+					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined
+				},
+				replace_session_id: previousSessionId,
+				start_secs: clamped >= 0.5 ? clamped : undefined
+			});
+			this.title = activeTitle;
+			this.subtitle = activeSubtitle;
+			this.streamOffsetSecs = session.start_offset_secs ?? 0;
+			this.currentTime = this.streamOffsetSecs;
+			this.activeSession = session;
+			this.duration = session.duration_secs || this.duration;
+			this.syncTracksFromSession(
+				session,
+				currentAudioId,
+				currentSubId >= 0 ? currentSubId : undefined
+			);
+			this.status = 'playing';
+		} catch (err: unknown) {
+			this.status = 'error';
+			this.errorMessage = err instanceof Error ? err.message : String(err);
+			toast.error('Seek failed: ' + this.errorMessage);
 		}
 	}
 
@@ -358,6 +412,7 @@ export class PlayerStore {
 		this.title = '';
 		this.subtitle = '';
 		this.currentTime = 0;
+		this.streamOffsetSecs = 0;
 		this.duration = 0;
 		this.activeQualityLabel = 'Auto';
 		this.networkEstimateKbps = 0;

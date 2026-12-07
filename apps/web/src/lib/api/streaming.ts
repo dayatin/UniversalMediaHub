@@ -57,7 +57,8 @@ export class StreamingApi {
 							force_transcode: req.options?.force_transcode ?? false
 						},
 						duration_secs: req.duration_secs ?? null,
-						replace_session_id: req.replace_session_id ?? null
+						replace_session_id: req.replace_session_id ?? null,
+						start_secs: req.start_secs ?? null
 					};
 
 		const raw = (await api.post<Record<string, any>>('/api/v1/streaming/sessions', payload)) ?? {};
@@ -85,7 +86,8 @@ export class StreamingApi {
 			audio_streams: raw.audio_streams ?? [],
 			subtitle_streams: raw.subtitle_streams ?? [],
 			selected_audio_index: raw.selected_audio_index ?? null,
-			selected_subtitle_index: raw.selected_subtitle_index ?? null
+			selected_subtitle_index: raw.selected_subtitle_index ?? null,
+			start_offset_secs: raw.start_offset_secs ?? 0
 		};
 	}
 

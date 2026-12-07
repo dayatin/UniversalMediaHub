@@ -144,6 +144,186 @@
 		--umh-info: 125 211 252;
 	}
 
+	html[data-resolved-theme='mint-light'] {
+		--umh-canvas: 240 249 244;
+		--umh-surface: 252 255 253;
+		--umh-elevated: 226 244 234;
+		--umh-inset: 209 234 220;
+		--umh-border: 167 215 190;
+		--umh-border-strong: 52 168 118;
+		--umh-ink: 12 42 29;
+		--umh-ink-secondary: 30 74 54;
+		--umh-ink-muted: 58 102 82;
+		--umh-accent: 5 150 105;
+		--umh-accent-hover: 4 120 87;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 209 250 229;
+		--umh-success: 5 150 105;
+		--umh-warning: 217 119 6;
+		--umh-danger: 220 38 38;
+		--umh-info: 13 148 136;
+	}
+
+	html[data-resolved-theme='lavender-light'] {
+		--umh-canvas: 245 243 255;
+		--umh-surface: 254 253 255;
+		--umh-elevated: 237 233 254;
+		--umh-inset: 221 214 254;
+		--umh-border: 196 181 253;
+		--umh-border-strong: 139 92 246;
+		--umh-ink: 30 20 56;
+		--umh-ink-secondary: 67 48 110;
+		--umh-ink-muted: 96 78 138;
+		--umh-accent: 124 58 237;
+		--umh-accent-hover: 109 40 217;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 237 233 254;
+		--umh-success: 5 150 105;
+		--umh-warning: 217 119 6;
+		--umh-danger: 220 38 38;
+		--umh-info: 99 102 241;
+	}
+
+	html[data-resolved-theme='rose-light'] {
+		--umh-canvas: 253 242 248;
+		--umh-surface: 255 252 254;
+		--umh-elevated: 252 231 243;
+		--umh-inset: 249 208 231;
+		--umh-border: 244 176 213;
+		--umh-border-strong: 219 39 119;
+		--umh-ink: 55 15 36;
+		--umh-ink-secondary: 102 28 66;
+		--umh-ink-muted: 131 54 94;
+		--umh-accent: 219 39 119;
+		--umh-accent-hover: 190 24 93;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 252 231 243;
+		--umh-success: 5 150 105;
+		--umh-warning: 217 119 6;
+		--umh-danger: 225 29 72;
+		--umh-info: 192 38 211;
+	}
+
+	html[data-resolved-theme='amber-warm'] {
+		--umh-canvas: 26 19 14;
+		--umh-surface: 40 29 21;
+		--umh-elevated: 54 40 28;
+		--umh-inset: 19 14 10;
+		--umh-border: 92 69 49;
+		--umh-border-strong: 245 158 11;
+		--umh-ink: 254 243 199;
+		--umh-ink-secondary: 238 214 172;
+		--umh-ink-muted: 204 174 134;
+		--umh-accent: 245 158 11;
+		--umh-accent-hover: 251 191 36;
+		--umh-accent-ink: 26 19 14;
+		--umh-accent-soft: 74 49 18;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 248 113 113;
+		--umh-info: 251 146 60;
+	}
+
+	html[data-resolved-theme='forest'] {
+		--umh-canvas: 10 24 18;
+		--umh-surface: 16 37 28;
+		--umh-elevated: 23 51 39;
+		--umh-inset: 7 17 13;
+		--umh-border: 40 84 64;
+		--umh-border-strong: 16 185 129;
+		--umh-ink: 236 253 245;
+		--umh-ink-secondary: 189 235 212;
+		--umh-ink-muted: 138 196 168;
+		--umh-accent: 16 185 129;
+		--umh-accent-hover: 52 211 153;
+		--umh-accent-ink: 6 32 22;
+		--umh-accent-soft: 18 64 46;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 248 113 113;
+		--umh-info: 45 212 191;
+	}
+
+	html[data-resolved-theme='amethyst'] {
+		--umh-canvas: 18 14 31;
+		--umh-surface: 29 22 49;
+		--umh-elevated: 40 31 68;
+		--umh-inset: 13 10 23;
+		--umh-border: 76 58 122;
+		--umh-border-strong: 168 85 247;
+		--umh-ink: 245 243 255;
+		--umh-ink-secondary: 221 214 254;
+		--umh-ink-muted: 182 167 224;
+		--umh-accent: 168 85 247;
+		--umh-accent-hover: 192 132 252;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 59 35 102;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 251 113 133;
+		--umh-info: 192 132 252;
+	}
+
+	html[data-resolved-theme='magenta'] {
+		--umh-canvas: 26 11 24;
+		--umh-surface: 41 18 37;
+		--umh-elevated: 58 26 52;
+		--umh-inset: 18 7 16;
+		--umh-border: 105 45 92;
+		--umh-border-strong: 236 72 153;
+		--umh-ink: 253 242 248;
+		--umh-ink-secondary: 249 208 231;
+		--umh-ink-muted: 224 156 196;
+		--umh-accent: 236 72 153;
+		--umh-accent-hover: 244 114 182;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 96 24 68;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 251 113 133;
+		--umh-info: 232 121 249;
+	}
+
+	html[data-resolved-theme='ocean'] {
+		--umh-canvas: 9 23 28;
+		--umh-surface: 15 36 44;
+		--umh-elevated: 21 50 61;
+		--umh-inset: 6 16 20;
+		--umh-border: 38 82 96;
+		--umh-border-strong: 20 184 166;
+		--umh-ink: 240 253 250;
+		--umh-ink-secondary: 204 251 241;
+		--umh-ink-muted: 148 210 205;
+		--umh-accent: 20 184 166;
+		--umh-accent-hover: 45 212 191;
+		--umh-accent-ink: 7 29 29;
+		--umh-accent-soft: 17 70 72;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 248 113 113;
+		--umh-info: 56 189 248;
+	}
+
+	html[data-resolved-theme='crimson'] {
+		--umh-canvas: 25 11 15;
+		--umh-surface: 41 18 24;
+		--umh-elevated: 58 26 35;
+		--umh-inset: 17 7 10;
+		--umh-border: 102 45 58;
+		--umh-border-strong: 244 63 94;
+		--umh-ink: 255 241 242;
+		--umh-ink-secondary: 254 205 211;
+		--umh-ink-muted: 224 160 172;
+		--umh-accent: 244 63 94;
+		--umh-accent-hover: 251 113 133;
+		--umh-accent-ink: 255 255 255;
+		--umh-accent-soft: 96 22 39;
+		--umh-success: 52 211 153;
+		--umh-warning: 251 191 36;
+		--umh-danger: 251 113 133;
+		--umh-info: 251 146 60;
+	}
+
 	/* Semantic alias variables synced across every theme */
 	:root,
 	html[data-resolved-theme] {

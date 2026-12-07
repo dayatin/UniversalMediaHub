@@ -1,12 +1,21 @@
 /**
- * Reactive Svelte 5 UI Theme & Accessibility Token Controller (`Stage 2.1.1`).
- * Supports native OS preference following (`system-native`), modern light/dark palettes,
- * OLED pure black, and WCAG AAA high-contrast presets persisted in localStorage.
+ * Reactive Svelte 5 UI Theme & Accessibility Token Controller (`Stage 2.1.1` + Rich Color Palette Expansion).
+ * Supports native OS preference following (`system-native`), vibrant color themes (Green, Purple,
+ * Magenta, Warm Amber, Ocean Teal, Crimson), OLED pure black, and WCAG AAA high-contrast presets.
  */
 
 export type ThemeId =
 	| 'light'
 	| 'warm'
+	| 'amber-warm'
+	| 'mint-light'
+	| 'forest'
+	| 'lavender-light'
+	| 'amethyst'
+	| 'rose-light'
+	| 'magenta'
+	| 'ocean'
+	| 'crimson'
 	| 'system-native'
 	| 'nord'
 	| 'midnight'
@@ -22,6 +31,7 @@ export interface ThemeOption {
 	shortLabel: string;
 	description: string;
 	isDark: boolean;
+	swatch: string;
 	followsSystem?: boolean;
 }
 
@@ -30,15 +40,89 @@ export const THEME_OPTIONS: ThemeOption[] = [
 		id: 'light',
 		label: 'Daylight Clean',
 		shortLabel: 'Light',
-		description: 'Crisp porcelain light surfaces with high-contrast slate typography',
-		isDark: false
+		description: 'Crisp porcelain light surfaces with slate blue accents',
+		isDark: false,
+		swatch: '#2563eb'
 	},
 	{
 		id: 'warm',
 		label: 'Warm Paper',
 		shortLabel: 'Warm',
-		description: 'Low-glare warm alabaster tones engineered for relaxed daytime reading',
-		isDark: false
+		description: 'Low-glare warm alabaster paper tones for daytime comfort',
+		isDark: false,
+		swatch: '#b45309'
+	},
+	{
+		id: 'amber-warm',
+		label: 'Amber Sunset (Warm Dark)',
+		shortLabel: 'Amber Warm',
+		description: 'Cozy espresso-bronze dark surfaces with golden amber highlights',
+		isDark: true,
+		swatch: '#f59e0b'
+	},
+	{
+		id: 'mint-light',
+		label: 'Sage Botanical (Light Green)',
+		shortLabel: 'Sage Green',
+		description: 'Refreshing sage-tinted light surfaces with forest emerald accents',
+		isDark: false,
+		swatch: '#059669'
+	},
+	{
+		id: 'forest',
+		label: 'Emerald Forest (Dark Green)',
+		shortLabel: 'Forest Green',
+		description: 'Deep botanical dark green canvas with bright emerald controls',
+		isDark: true,
+		swatch: '#10b981'
+	},
+	{
+		id: 'lavender-light',
+		label: 'Soft Lavender (Light Purple)',
+		shortLabel: 'Lavender',
+		description: 'Clean lavender mist surfaces with royal violet accents',
+		isDark: false,
+		swatch: '#7c3aed'
+	},
+	{
+		id: 'amethyst',
+		label: 'Royal Amethyst (Dark Purple)',
+		shortLabel: 'Purple',
+		description: 'Studio dark plum-violet palette with luminous purple accents',
+		isDark: true,
+		swatch: '#a855f7'
+	},
+	{
+		id: 'rose-light',
+		label: 'Blush Rose (Light Magenta)',
+		shortLabel: 'Rose Pink',
+		description: 'Soft rose-pearl light backdrop with vivid magenta highlights',
+		isDark: false,
+		swatch: '#db2777'
+	},
+	{
+		id: 'magenta',
+		label: 'Magenta Pulse (Dark Magenta)',
+		shortLabel: 'Magenta',
+		description: 'Deep velvet dark canvas with vibrant neon magenta accents',
+		isDark: true,
+		swatch: '#ec4899'
+	},
+	{
+		id: 'ocean',
+		label: 'Deep Ocean (Dark Teal)',
+		shortLabel: 'Ocean Teal',
+		description: 'Abyssal cyan-teal dark surfaces built for calm evening viewing',
+		isDark: true,
+		swatch: '#14b8a6'
+	},
+	{
+		id: 'crimson',
+		label: 'Cinema Crimson (Dark Red)',
+		shortLabel: 'Crimson',
+		description: 'Classic velvet theater dark burgundy with vibrant ruby accents',
+		isDark: true,
+		swatch: '#f43f5e'
 	},
 	{
 		id: 'system-native',
@@ -46,6 +130,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
 		shortLabel: 'Auto OS',
 		description: 'Synchronizes automatically with Windows, macOS, or Linux dark/light mode',
 		isDark: false,
+		swatch: '#64748b',
 		followsSystem: true
 	},
 	{
@@ -53,35 +138,40 @@ export const THEME_OPTIONS: ThemeOption[] = [
 		label: 'Nordic Frost',
 		shortLabel: 'Nordic',
 		description: 'Modern Arctic slate dark palette with balanced cool contrast',
-		isDark: true
+		isDark: true,
+		swatch: '#88c0d0'
 	},
 	{
 		id: 'midnight',
 		label: 'Midnight Slate',
 		shortLabel: 'Midnight',
 		description: 'Deep navy-slate studio dark workspace with elevated card separation',
-		isDark: true
+		isDark: true,
+		swatch: '#3b82f6'
 	},
 	{
 		id: 'oled',
 		label: 'OLED Cinema Black',
 		shortLabel: 'OLED',
 		description: 'True #000000 pixel-off canvas tailored for AMOLED and HDR panels',
-		isDark: true
+		isDark: true,
+		swatch: '#1f6feb'
 	},
 	{
 		id: 'hc-light',
 		label: 'High Contrast Light (AAA)',
 		shortLabel: 'HC Light',
 		description: 'Pure white canvas, maximum black ink, and bold focus boundaries',
-		isDark: false
+		isDark: false,
+		swatch: '#1d4ed8'
 	},
 	{
 		id: 'hc-dark',
 		label: 'High Contrast Dark (AAA)',
 		shortLabel: 'HC Dark',
 		description: 'Obsidian canvas with pure white typography and cyan focus borders',
-		isDark: true
+		isDark: true,
+		swatch: '#38bdf8'
 	}
 ];
 

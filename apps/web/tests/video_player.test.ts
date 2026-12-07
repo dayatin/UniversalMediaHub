@@ -288,4 +288,29 @@ describe('Streaming REST API Client (Subphase 2.2.7)', () => {
 		expect(playerStore.selectedAudioTrackId).toBe(2);
 		expect(playerStore.currentTime).toBe(42);
 	});
+
+	it('performs server-assisted fast seek via start_secs and updates streamOffsetSecs', async () => {
+		const initialSession: StreamingSession = { ...mockSession, id: 'sess-seek-1', start_offset_secs: 0 };
+		const seekedSession: StreamingSession = { ...mockSession, id: 'sess-seek-2', start_offset_secs: 615 };
+
+		vi.spyOn(mediaApi, 'getWatchProgress').mockRejectedValue(new Error('not found'));
+		const startSpy = vi
+			.spyOn(streamingApi, 'startSession')
+			.mockResolvedValueOnce(initialSession)
+			.mockResolvedValueOnce(seekedSession);
+
+		await playerStore.loadAndPlay('mov-1', 'v-1080p', 'Seek Test', '');
+		expect(playerStore.streamOffsetSecs).toBe(0);
+
+		await playerStore.seekTranscodeTo(615);
+		expect(startSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				replace_session_id: 'sess-seek-1',
+				start_secs: 615
+			})
+		);
+		expect(playerStore.activeSession?.id).toBe('sess-seek-2');
+		expect(playerStore.streamOffsetSecs).toBe(615);
+		expect(playerStore.currentTime).toBe(615);
+	});
 });
