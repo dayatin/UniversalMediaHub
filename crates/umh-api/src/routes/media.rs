@@ -709,7 +709,7 @@ pub async fn run_media_scan(
                     }
                 } else {
                     let mut movie = resolve_movie_metadata(
-                        &format!("movie-{short_id}"),
+                        &file_str,
                         &file_str,
                         &host_id,
                         probe_opt.as_ref(),

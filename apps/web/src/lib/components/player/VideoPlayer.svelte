@@ -149,9 +149,20 @@
 		const masterUrl = streamingApi.getMasterPlaylistUrl(session.id);
 
 		if (session.category === 'DirectPlay') {
-			// Direct Progressive streaming fallback
+			// Direct Progressive streaming with resume offset
 			const directUrl = streamingApi.getDirectStreamUrl(session.media_id, session.version_id);
+			const relStart = Math.max(0, playerStore.currentTime);
 			videoElement.src = directUrl;
+			videoElement.addEventListener(
+				'loadedmetadata',
+				() => {
+					if (videoElement && relStart > 0.5 && relStart < (videoElement.duration || Infinity)) {
+						videoElement.currentTime = relStart;
+					}
+					suppressPauseSync = false;
+				},
+				{ once: true }
+			);
 			videoElement.load();
 			void videoElement.play().catch(() => { playerStore.status = 'paused'; });
 		} else if (Hls.isSupported()) {

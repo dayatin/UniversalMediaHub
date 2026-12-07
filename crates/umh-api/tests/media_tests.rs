@@ -612,3 +612,77 @@ async fn test_incremental_scan_skips_unchanged_files() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_scanned_movies_store_physical_file_path_for_playback() {
+    let state = AppState::test_state();
+    let admin_token = create_auth_token(&state, "movie_scan_admin", AccountRole::SuperAdmin);
+
+    let temp_dir = std::env::temp_dir().join("umh_movie_file_path_scan_test");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let mp4_path = temp_dir.join("Big Buck Bunny (2008).mp4");
+    let mov_path = temp_dir.join("Clip Sample (2026).mov");
+    let gen_clip = |dest: &std::path::Path| -> bool {
+        std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:d=0.2",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=44100:cl=stereo",
+                "-t",
+                "0.2",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+            ])
+            .arg(dest)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !gen_clip(&mp4_path) {
+        std::fs::write(&mp4_path, b"fake_mp4_header").unwrap();
+    }
+    if !gen_clip(&mov_path) {
+        std::fs::write(&mov_path, b"fake_mov_header").unwrap();
+    }
+
+    let app = build_router(state);
+    let (status, scan_res) = send_request(
+        &app,
+        "POST",
+        "/api/v1/media/scan",
+        Some(serde_json::json!({ "path": temp_dir.to_string_lossy(), "force_rescan": true })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(scan_res["items_discovered"], 2);
+
+    let (status, movies) =
+        send_request(&app, "GET", "/api/v1/media/movies", None, Some(&admin_token)).await;
+    assert_eq!(status, StatusCode::OK);
+    let arr = movies.as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+
+    for movie in arr {
+        let fid = movie["file_id"].as_str().unwrap();
+        let ver_fid = movie["versions"][0]["file_id"].as_str().unwrap();
+        assert_eq!(fid, ver_fid);
+        assert!(
+            std::path::Path::new(ver_fid).is_file(),
+            "Expected movie version file_id to be a real OS path, got '{ver_fid}'"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
