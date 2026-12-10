@@ -76,13 +76,16 @@ Access the web client at `http://localhost:8080`.
 
 ## Documentation & Runbooks
 
-- [Local & Remote Walkthrough Guide](file:///g:/universalMediaHub/docs/WALKTHROUGH.md)
-- [Production Deployment Guide](file:///g:/universalMediaHub/docs/deployment/PRODUCTION_GUIDE.md)
-- [Disaster Recovery Runbook](file:///g:/universalMediaHub/docs/runbooks/DISASTER_RECOVERY.md)
-- [Container Resource Budget Guide](file:///g:/universalMediaHub/docs/deployment/CONTAINER_BUDGET_GUIDE.md)
-- [Platform Deployment Matrix](file:///g:/universalMediaHub/docs/deployment/PLATFORM_DEPLOYMENT_MATRIX.md)
-- [Architecture Decision Records](file:///g:/universalMediaHub/docs/architecture/DECISION_RECORDS_INDEX.md)
-- [Open Source License Notices](file:///g:/universalMediaHub/NOTICE.md)
+- [**User Guide**](docs/USER_GUIDE.md) — First-run setup, login & password reset, RBAC & Root ACLs, Storage Studio, Media Player, Photo AI, Dual-Pane Files, Sharing, Mobile/TV/Desktop pairing, & Federation
+- [**Configuration Guide**](docs/CONFIGURATION_GUIDE.md) — Every CLI flag, environment variable, default value, and hosting profile for `umh-host`, `umh-relay`, and `umh-cli`
+- [Docker, GPU, NAS & Cloudflare Deployment Guide](docs/DEPLOYMENT_DOCKER_NAS_CLOUDFLARE.md)
+- [Kubernetes Helm & HA Database Guide](docs/DEPLOYMENT_KUBERNETES_HA.md)
+- [Observability, OTLP & Encrypted Backups Guide](docs/DEPLOYMENT_OBSERVABILITY_BACKUPS.md)
+- [v1.0.0 Production Release Sign-Off](docs/V1_0_0_RELEASE_SIGN_OFF.md)
+- [Local & Remote Walkthrough Guide](docs/WALKTHROUGH.md)
+- [Disaster Recovery Runbook](docs/runbooks/DISASTER_RECOVERY.md)
+- [Architecture Decision Records](docs/architecture/DECISION_RECORDS_INDEX.md)
+- [Open Source License Notices](NOTICE.md)
 
 ---
 
