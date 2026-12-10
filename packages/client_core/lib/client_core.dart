@@ -64,8 +64,10 @@ export 'src/providers/storage_provider.dart';
 export 'src/providers/media_provider.dart';
 export 'src/providers/files_provider.dart';
 export 'src/providers/player_provider.dart';
+export 'src/providers/server_connection_provider.dart';
 export 'src/providers/providers.dart';
 
 export 'src/ui/responsive_breakpoints.dart';
 export 'src/ui/umh_video_surface.dart';
 export 'src/ui/offline_banner.dart';
+export 'src/ui/server_connect_dialog.dart';

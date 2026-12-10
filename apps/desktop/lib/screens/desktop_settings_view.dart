@@ -11,14 +11,45 @@ class DesktopSettingsView extends ConsumerStatefulWidget {
 }
 
 class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
-  final TextEditingController _urlController = TextEditingController(text: 'http://127.0.0.1:8080');
+  final TextEditingController _urlController = TextEditingController();
   List<ConnectionCandidate> _probedCandidates = [];
   bool _isProbing = false;
+  String? _saveStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController.text = ref.read(serverConnectionProvider).serverUrl;
+  }
 
   @override
   void dispose() {
     _urlController.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveDomainAndConnect() async {
+    setState(() {
+      _isProbing = true;
+      _saveStatus = null;
+    });
+    final ok = await ref
+        .read(serverConnectionProvider.notifier)
+        .saveServerUrl(_urlController.text);
+    final conn = ref.read(serverConnectionProvider);
+    if (!mounted) return;
+    _urlController.text = conn.serverUrl;
+    if (ok) {
+      ref.read(authNotifierProvider.notifier).initialize();
+      ref.read(mediaNotifierProvider.notifier).loadAll();
+      ref.read(storageNotifierProvider.notifier).loadRoots();
+      await ref.read(offlineModeProvider.notifier).setOfflineMode(false);
+    }
+    if (!mounted) return;
+    setState(() {
+      _isProbing = false;
+      _saveStatus = conn.errorMessage ?? conn.statusMessage;
+    });
   }
 
   Future<void> _runHappyEyeballsProbe() async {
@@ -27,23 +58,33 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
     });
 
     final prober = HappyEyeballsProber();
+    String normalizedUrl;
+    try {
+      normalizedUrl = normalizeServerUrl(_urlController.text);
+    } on FormatException catch (e) {
+      setState(() {
+        _isProbing = false;
+        _saveStatus = e.message;
+      });
+      return;
+    }
+
+    final enteredUri = Uri.parse(normalizedUrl);
+    final isLocalOrLan = enteredUri.host == '127.0.0.1' ||
+        enteredUri.host == 'localhost' ||
+        enteredUri.host.startsWith('192.168.') ||
+        enteredUri.host.startsWith('10.');
+
     final candidates = [
       ConnectionCandidate(
-        tier: ConnectionTier.directLan,
-        uri: Uri.parse(_urlController.text),
+        tier: isLocalOrLan ? ConnectionTier.directLan : ConnectionTier.directRemote,
+        uri: enteredUri,
       ),
-      ConnectionCandidate(
-        tier: ConnectionTier.directRemote,
-        uri: Uri.parse('http://remote.example.com:8080'),
-      ),
-      ConnectionCandidate(
-        tier: ConnectionTier.meshOverlay,
-        uri: Uri.parse('http://100.64.0.1:8080'),
-      ),
-      ConnectionCandidate(
-        tier: ConnectionTier.blindRelay,
-        uri: Uri.parse('https://relay.example.com'),
-      ),
+      if (isLocalOrLan)
+        ConnectionCandidate(
+          tier: ConnectionTier.meshOverlay,
+          uri: Uri.parse('http://100.64.0.1:8080'),
+        ),
     ];
 
     final results = <ConnectionCandidate>[];
@@ -94,20 +135,31 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
                           controller: _urlController,
                           style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
                           decoration: InputDecoration(
-                            labelText: 'Hub Server URL',
+                            labelText: 'Persistent Hub Domain or URL',
+                            hintText: 'https://media.yourdomain.com',
                             filled: true,
                             fillColor: DesktopTheme.surfaceLight,
                             border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       ElevatedButton.icon(
-                        onPressed: _isProbing ? null : _runHappyEyeballsProbe,
+                        onPressed: _isProbing ? null : _saveDomainAndConnect,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: DesktopTheme.accent,
                           foregroundColor: Colors.black,
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+                        ),
+                        icon: const Icon(Icons.save_outlined, size: 18),
+                        label: const Text('Save Domain'),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: _isProbing ? null : _runHappyEyeballsProbe,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: DesktopTheme.accent,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
                         ),
                         icon: _isProbing
                             ? const SizedBox(
@@ -120,6 +172,18 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
                       ),
                     ],
                   ),
+                  if (_saveStatus != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _saveStatus!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: ref.watch(serverConnectionProvider).isReachable == false
+                            ? DesktopTheme.danger
+                            : DesktopTheme.success,
+                      ),
+                    ),
+                  ],
 
                   // Probed results
                   if (_probedCandidates.isNotEmpty) ...[
@@ -182,10 +246,28 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
                     title: Text(authState.account?.username ?? 'Not Signed In',
                         style: const TextStyle(fontWeight: FontWeight.bold)),
                     subtitle: Text('Role: ${authState.account?.role.toJson() ?? 'None'}'),
-                    trailing: OutlinedButton(
-                      onPressed: () => ref.read(authNotifierProvider.notifier).logout(),
-                      style: OutlinedButton.styleFrom(foregroundColor: DesktopTheme.danger),
-                      child: const Text('Log Out'),
+                    trailing: Wrap(
+                      spacing: 8,
+                      children: [
+                        ElevatedButton(
+                          onPressed: () => showServerConnectDialog(
+                            context,
+                            accentColor: DesktopTheme.accent,
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: DesktopTheme.accent,
+                            foregroundColor: Colors.black,
+                          ),
+                          child: Text(
+                            authState.isAuthenticated ? 'Switch / Hub' : 'Sign In',
+                          ),
+                        ),
+                        OutlinedButton(
+                          onPressed: () => ref.read(authNotifierProvider.notifier).logout(),
+                          style: OutlinedButton.styleFrom(foregroundColor: DesktopTheme.danger),
+                          child: const Text('Log Out'),
+                        ),
+                      ],
                     ),
                   ),
                 ],

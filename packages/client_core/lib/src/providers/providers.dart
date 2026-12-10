@@ -13,10 +13,18 @@ import 'storage_provider.dart';
 import 'media_provider.dart';
 import 'files_provider.dart';
 import 'player_provider.dart';
+import 'server_connection_provider.dart';
 
 typedef PlaybackBridgeFactory = NativePlaybackBridge Function();
 
-final serverUrlProvider = Provider<String>((ref) => 'http://127.0.0.1:8080');
+final serverConnectionProvider =
+    NotifierProvider<ServerConnectionNotifier, ServerConnectionState>(
+  ServerConnectionNotifier.new,
+);
+
+final serverUrlProvider = Provider<String>((ref) {
+  return ref.watch(serverConnectionProvider).serverUrl;
+});
 
 final cacheRepositoryProvider = Provider<OfflineCacheRepository>((ref) {
   final repo = DriftOfflineCacheRepository();
@@ -43,8 +51,7 @@ final playbackBridgeFactoryProvider = Provider<PlaybackBridgeFactory>((ref) {
 });
 
 final apiClientProvider = Provider<ApiClient>((ref) {
-  final baseUrl = ref.watch(serverUrlProvider);
-  return ApiClient(baseUrl: baseUrl);
+  return ApiClient(baseUrl: normalizeServerUrl(kCompiledDefaultServerUrl));
 });
 
 final authNotifierProvider = NotifierProvider<AuthNotifier, AuthState>(AuthNotifier.new);

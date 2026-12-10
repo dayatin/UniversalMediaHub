@@ -22,10 +22,16 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(authNotifierProvider.notifier).initialize();
-      ref.read(mediaNotifierProvider.notifier).loadAll();
-      ref.read(offlineModeProvider.notifier).initialize();
+      _initializeClient();
     });
+  }
+
+  Future<void> _initializeClient() async {
+    await ref.read(serverConnectionProvider.notifier).initialize();
+    if (!mounted) return;
+    ref.read(authNotifierProvider.notifier).initialize();
+    ref.read(mediaNotifierProvider.notifier).loadAll();
+    ref.read(offlineModeProvider.notifier).initialize();
   }
 
   void _navigateToPlayer(
@@ -93,6 +99,8 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final mediaState = ref.watch(mediaNotifierProvider);
+    final connState = ref.watch(serverConnectionProvider);
+    final authState = ref.watch(authNotifierProvider);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final tvScale = UmhResponsive.tvScaleForWidth(screenWidth);
     final hPadding = UmhResponsive.tvHorizontalOverscan(screenWidth);
@@ -191,6 +199,42 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                 ),
                               ),
                             ),
+                            DPadFocusBuilder(
+                              onSelect: () {
+                                showServerConnectDialog(
+                                  context,
+                                  accentColor: TvTheme.accent,
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(8),
+                              builder: (context, isFocused) => OutlinedButton.icon(
+                                onPressed: () {
+                                  showServerConnectDialog(
+                                    context,
+                                    accentColor: TvTheme.accent,
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor:
+                                      isFocused ? TvTheme.accent : TvTheme.textPrimary,
+                                  side: BorderSide(
+                                    color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
+                                  ),
+                                ),
+                                icon: Icon(
+                                  authState.isAuthenticated
+                                      ? Icons.dns_outlined
+                                      : Icons.login,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  authState.isAuthenticated
+                                      ? connState.displayHost
+                                      : 'Server & Sign In (${connState.displayHost})',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
                             DPadFocusBuilder(
                               onSelect: () {
                                 ref.read(mediaNotifierProvider.notifier).loadAll();

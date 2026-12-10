@@ -42,11 +42,17 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(authNotifierProvider.notifier).initialize();
-      ref.read(mediaNotifierProvider.notifier).loadAll();
-      ref.read(storageNotifierProvider.notifier).loadRoots();
-      ref.read(offlineModeProvider.notifier).initialize();
+      _initializeClient();
     });
+  }
+
+  Future<void> _initializeClient() async {
+    await ref.read(serverConnectionProvider.notifier).initialize();
+    if (!mounted) return;
+    ref.read(authNotifierProvider.notifier).initialize();
+    ref.read(mediaNotifierProvider.notifier).loadAll();
+    ref.read(storageNotifierProvider.notifier).loadRoots();
+    ref.read(offlineModeProvider.notifier).initialize();
   }
 
   @override

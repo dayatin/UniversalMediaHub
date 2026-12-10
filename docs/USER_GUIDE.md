@@ -111,6 +111,13 @@ Open **Remote Files**:
 
 ## 7. Native Desktop, Mobile, Android TV & CLI Clients
 
+- **Single Persistent Domain (No IP/Port Edits Across Networks):**
+  - Enter your constant domain once (e.g. `https://media.yourdomain.com` via Cloudflare Tunnel/Reverse Proxy, or your Tailscale MagicDNS HTTPS URL `https://your-pc.tailnet.ts.net`). All native apps save it locally in SQLite so switching between Home Wi-Fi, remote Wi-Fi, and 4G/5G works automatically without re-entering IP addresses or ports:
+    - **Mobile / Tablet (`apps/mobile`):** Tap the top **Hub: ... Connect** bar or open **Profile → Hub Server Domain**, enter your domain, tap **Save & Test Domain** or **Save Domain & Sign In**.
+    - **Android TV (`apps/tv`):** Press D-pad **Select** on the **Server & Sign In** button in the top header bar.
+    - **Desktop (`apps/desktop`):** Open **Settings → Server Endpoint & Prober**, enter your domain, and click **Save Domain** (or **Sign In / Switch Hub**).
+  - *Compile-time default override:* Bake your domain directly into custom builds with:
+    `flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com`
 - **Device Pairing (`Pair Device`):** Generate a 6-character pairing code / QR payload from the Web UI and connect from:
   - **Desktop App (`apps/desktop`):** Windows/Linux/macOS app with custom titlebar, system tray minimize/restore, keyboard shortcuts (`Ctrl+1..5`, `Ctrl+B`, `F11`), `media_kit` hardware decoding, and Drift encrypted offline downloads.
   - **Mobile App (`apps/mobile`):** Swipe gestures (brightness/volume/seek/double-tap), PiP on Android/iOS, camera-roll photo auto-backup toggle, and Airplane-Mode offline playback with queued progress sync.

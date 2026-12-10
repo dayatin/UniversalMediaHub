@@ -28,11 +28,59 @@ class _MobileShellState extends ConsumerState<MobileShell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(authNotifierProvider.notifier).initialize();
-      ref.read(mediaNotifierProvider.notifier).loadAll();
-      ref.read(storageNotifierProvider.notifier).loadRoots();
-      ref.read(offlineModeProvider.notifier).initialize();
+      _initializeClient();
     });
+  }
+
+  Future<void> _initializeClient() async {
+    await ref.read(serverConnectionProvider.notifier).initialize();
+    if (!mounted) return;
+    ref.read(authNotifierProvider.notifier).initialize();
+    ref.read(mediaNotifierProvider.notifier).loadAll();
+    ref.read(storageNotifierProvider.notifier).loadRoots();
+    ref.read(offlineModeProvider.notifier).initialize();
+  }
+
+  Widget _buildQuickConnectBar(BuildContext context) {
+    final authState = ref.watch(authNotifierProvider);
+    final connState = ref.watch(serverConnectionProvider);
+    if (authState.isAuthenticated) {
+      return const SizedBox.shrink();
+    }
+    return Material(
+      color: AppTheme.surface,
+      child: InkWell(
+        onTap: () => showServerConnectDialog(context, accentColor: AppTheme.accent),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: AppTheme.surfaceLight)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.dns_outlined, size: 16, color: AppTheme.accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Hub: ${connState.displayHost} • Tap to set domain & sign in',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                ),
+              ),
+              const Text(
+                'Connect',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.accent,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -101,6 +149,7 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                             accentColor: AppTheme.accent,
                             onOpenDownloads: () => setState(() => _currentIndex = 3),
                           ),
+                          _buildQuickConnectBar(context),
                           Expanded(
                             child: IndexedStack(
                               index: _currentIndex,
@@ -123,6 +172,7 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                   accentColor: AppTheme.accent,
                   onOpenDownloads: () => setState(() => _currentIndex = 3),
                 ),
+                _buildQuickConnectBar(context),
                 Expanded(
                   child: IndexedStack(
                     index: _currentIndex,
