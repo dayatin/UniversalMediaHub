@@ -1,13 +1,15 @@
 //! Storage Studio VFS management endpoints and volume status telemetry (`FR-STR-001`, `FR-STR-002`, `FR-STR-005`, `FR-STR-007`).
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::path::{Path as StdPath, PathBuf};
 use umh_crypto::audit::{AuditEventType, AuditOutcome};
 use umh_storage::{EnrollRootRequest, UpdateRootRequest};
 
@@ -448,9 +450,174 @@ pub async fn delete_root_acl(
     })))
 }
 
+/// Query parameter for `GET /api/v1/storage/browse-host`.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct BrowseHostQuery {
+    /// Optional host directory path; when omitted returns OS drives and quick library folders.
+    pub path: Option<String>,
+}
+
+/// Single browsable host drive or subdirectory entry returned by `/api/v1/storage/browse-host`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostBrowseEntry {
+    /// Display name (e.g., `D:\`, `Movies`, `Videos`).
+    pub name: String,
+    /// Full host path string.
+    pub path: String,
+    /// True when entry represents a top-level drive or quick location.
+    pub is_drive_root: bool,
+    /// True when OS containment rules disallow enrolling this exact directory as a storage root.
+    pub is_forbidden: bool,
+}
+
+/// Response payload returned by `GET /api/v1/storage/browse-host`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostBrowseResponse {
+    /// Current canonical directory being listed, or `None` when listing OS drives/shortcuts.
+    pub current_path: Option<String>,
+    /// Parent directory path when inside a subdirectory, or `None` at drive root / drives view.
+    pub parent_path: Option<String>,
+    /// True when `current_path` is safe and eligible to enroll directly as a Storage Root.
+    pub can_enroll_current: bool,
+    /// Child directories or top-level drives/shortcuts.
+    pub entries: Vec<HostBrowseEntry>,
+}
+
+fn build_host_root_shortcuts() -> Vec<HostBrowseEntry> {
+    let mut entries = Vec::new();
+    let mut push_if_dir = |label: String, candidate: PathBuf, is_drive: bool| {
+        if !candidate.is_dir() {
+            return;
+        }
+        let canon = umh_storage::containment::clean_canonicalize(&candidate).unwrap_or(candidate);
+        let is_forbidden = umh_storage::containment::is_forbidden_system_path(&canon);
+        let path_str = canon.to_string_lossy().into_owned();
+        if !entries.iter().any(|e: &HostBrowseEntry| e.path.eq_ignore_ascii_case(&path_str)) {
+            entries.push(HostBrowseEntry {
+                name: label,
+                path: path_str,
+                is_drive_root: is_drive,
+                is_forbidden,
+            });
+        }
+    };
+
+    #[cfg(windows)]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let base = PathBuf::from(profile);
+            for folder in ["Videos", "Pictures", "Music", "Documents", "Downloads"] {
+                let p = base.join(folder);
+                push_if_dir(format!("User {folder}"), p, true);
+            }
+        }
+        for letter in b'A'..=b'Z' {
+            let ch = letter as char;
+            let root = PathBuf::from(format!("{ch}:\\"));
+            push_if_dir(format!("Local Drive ({ch}:\\)"), root, true);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let base = PathBuf::from(home);
+            for folder in ["Videos", "Movies", "Pictures", "Music", "Documents", "Downloads"] {
+                push_if_dir(format!("Home {folder}"), base.join(folder), true);
+            }
+            push_if_dir("Home Folder".to_string(), base, true);
+        }
+        for candidate in ["/storage", "/mnt", "/media", "/Volumes", "/"] {
+            push_if_dir(
+                format!("Mount ({candidate})"),
+                PathBuf::from(candidate),
+                true,
+            );
+        }
+    }
+
+    entries
+}
+
+/// Lists safe OS drives, user shortcuts, or child directories on the host (`SuperAdmin` / `HostAdmin` only).
+pub async fn browse_host_directories(
+    _admin: RequireAdmin,
+    Query(query): Query<BrowseHostQuery>,
+) -> Result<Json<HostBrowseResponse>, ApiErrorResponse> {
+    let requested = query.path.unwrap_or_default();
+    let trimmed = requested.trim();
+    if trimmed.is_empty() {
+        return Ok(Json(HostBrowseResponse {
+            current_path: None,
+            parent_path: None,
+            can_enroll_current: false,
+            entries: build_host_root_shortcuts(),
+        }));
+    }
+
+    let raw_path = StdPath::new(trimmed);
+    let canonical = umh_storage::containment::clean_canonicalize(raw_path).map_err(|_| {
+        ApiErrorResponse::not_found(format!("Host directory '{trimmed}' does not exist"))
+    })?;
+    if !canonical.is_dir() {
+        return Err(ApiErrorResponse::bad_request(format!(
+            "'{trimmed}' is not a directory"
+        )));
+    }
+
+    let mut entries = Vec::new();
+    let read_dir = std::fs::read_dir(&canonical).map_err(|e| {
+        ApiErrorResponse::bad_request(format!("Cannot read directory '{trimmed}': {e}"))
+    })?;
+
+    for item in read_dir.flatten() {
+        let Ok(file_type) = item.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.')
+            || name.starts_with('$')
+            || name.eq_ignore_ascii_case("System Volume Information")
+            || name.eq_ignore_ascii_case("Recovery")
+        {
+            continue;
+        }
+        let entry_path = umh_storage::containment::clean_canonicalize(&item.path())
+            .unwrap_or_else(|_| item.path());
+        let is_forbidden = umh_storage::containment::is_forbidden_system_path(&entry_path);
+        entries.push(HostBrowseEntry {
+            name,
+            path: entry_path.to_string_lossy().into_owned(),
+            is_drive_root: false,
+            is_forbidden,
+        });
+        if entries.len() >= 300 {
+            break;
+        }
+    }
+
+    entries.sort_by_key(|a| a.name.to_lowercase());
+
+    let can_enroll_current = !umh_storage::containment::is_forbidden_system_path(&canonical);
+    let parent_path = canonical
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned());
+
+    Ok(Json(HostBrowseResponse {
+        current_path: Some(canonical.to_string_lossy().into_owned()),
+        parent_path,
+        can_enroll_current,
+        entries,
+    }))
+}
+
 /// Builds and returns the Storage Studio sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/storage/browse-host", get(browse_host_directories))
         .route("/storage/roots", get(list_roots).post(enroll_root))
         .route(
             "/storage/roots/{id}",

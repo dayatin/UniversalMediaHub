@@ -6,6 +6,7 @@
 	import { systemApi } from '$lib/api/system';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { pairingStore } from '$lib/stores/pairing.svelte';
+	import RemoteAccessWizard from './RemoteAccessWizard.svelte';
 	import type { HealthStatus } from '$lib/types/system';
 
 	interface Props {
@@ -249,7 +250,10 @@
 		</div>
 	</div>
 
-	<!-- Consumer Client Devices & Remote Access -->
+	<!-- Interactive Remote Access & Single-Domain Wizard -->
+	<RemoteAccessWizard {currentOrigin} {onOpenLogin} />
+
+	<!-- Consumer Client Devices & Quick Reference -->
 	<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
 		<!-- Supported Apps Summary (Consumer View) -->
 		<Card class="lg:col-span-2 p-5 flex flex-col gap-4 border-edge bg-surface">

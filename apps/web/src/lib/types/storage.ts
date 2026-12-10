@@ -192,3 +192,17 @@ export interface UpsertRootAclRequest {
 	principal_id: string;
 	permission: AclPermission;
 }
+
+export interface HostBrowseEntry {
+	name: string;
+	path: string;
+	is_drive_root: boolean;
+	is_forbidden: boolean;
+}
+
+export interface HostBrowseResponse {
+	current_path: string | null;
+	parent_path: string | null;
+	can_enroll_current: boolean;
+	entries: HostBrowseEntry[];
+}

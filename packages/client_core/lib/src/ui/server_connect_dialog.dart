@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/providers.dart';
+import '../providers/server_connection_provider.dart';
 
 /// Opens a shared, keyboard/D-pad-friendly dialog to configure one persistent
 /// Hub domain URL (so IPs/ports never need updating across Wi-Fi/mobile networks)
-/// and sign into the UMH server.
+/// and sign in via Password OR 1-step Quick-Connect Code / Link.
 Future<bool?> showServerConnectDialog(
   BuildContext context, {
   Color accentColor = const Color(0xFF00E5FF),
@@ -28,6 +29,10 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
   late final TextEditingController _urlController;
   final TextEditingController _usernameController = TextEditingController(text: 'admin');
   final TextEditingController _passwordController = TextEditingController();
+  final TextEditingController _quickCodeController = TextEditingController();
+  final TextEditingController _connectLinkController = TextEditingController();
+
+  bool _useQuickCode = false;
   bool _obscurePassword = true;
   bool _isSubmitting = false;
   String? _localMessage;
@@ -49,7 +54,22 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
     _urlController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
+    _quickCodeController.dispose();
+    _connectLinkController.dispose();
     super.dispose();
+  }
+
+  void _handleConnectLinkChanged(String value) {
+    final parsed = parseUmhConnectUri(value);
+    if (parsed.url != null) {
+      _urlController.text = parsed.url!;
+    }
+    if (parsed.code != null) {
+      _quickCodeController.text = parsed.code!;
+      if (!_useQuickCode) {
+        setState(() => _useQuickCode = true);
+      }
+    }
   }
 
   Future<void> _saveAndTestOnly() async {
@@ -79,8 +99,16 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
       _localMessage = null;
     });
 
+    // If user pasted a umh://connect?... link into URL or Quick Link box, extract both URL & code.
+    final fromUrlField = parseUmhConnectUri(_urlController.text);
+    final targetUrl = fromUrlField.url ?? _urlController.text;
+    if (fromUrlField.code != null) {
+      _quickCodeController.text = fromUrlField.code!;
+      _useQuickCode = true;
+    }
+
     final serverNotifier = ref.read(serverConnectionProvider.notifier);
-    await serverNotifier.saveServerUrl(_urlController.text, testReachability: false);
+    await serverNotifier.saveServerUrl(targetUrl, testReachability: false);
     final conn = ref.read(serverConnectionProvider);
     if (conn.errorMessage != null) {
       if (!mounted) return;
@@ -91,15 +119,22 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
       });
       return;
     }
+    _urlController.text = conn.serverUrl;
 
-    final ok = await ref.read(authNotifierProvider.notifier).login(
-          _usernameController.text.trim(),
-          _passwordController.text,
-        );
+    final bool ok;
+    if (_useQuickCode) {
+      ok = await ref.read(authNotifierProvider.notifier).loginWithQuickCode(
+            _quickCodeController.text.trim(),
+          );
+    } else {
+      ok = await ref.read(authNotifierProvider.notifier).login(
+            _usernameController.text.trim(),
+            _passwordController.text,
+          );
+    }
 
     if (!mounted) return;
     if (ok) {
-      // Refresh library, storage, and connectivity against the newly configured domain.
       ref.read(mediaNotifierProvider.notifier).loadAll();
       ref.read(storageNotifierProvider.notifier).loadRoots();
       await ref.read(offlineModeProvider.notifier).setOfflineMode(false);
@@ -112,7 +147,7 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
     setState(() {
       _isSubmitting = false;
       _localSuccess = false;
-      _localMessage = authErr ?? 'Sign in failed. Check domain URL and credentials.';
+      _localMessage = authErr ?? 'Connection failed. Check domain URL and credentials or pairing code.';
     });
   }
 
@@ -141,14 +176,14 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
         ],
       ),
       content: SizedBox(
-        width: 440,
+        width: 460,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                'Enter one constant domain (Cloudflare Tunnel HTTPS or Tailscale MagicDNS) '
+                'Enter one constant domain (Tailscale MagicDNS or Cloudflare Tunnel) '
                 'so this device stays connected across home Wi-Fi, remote Wi-Fi, and mobile data.',
                 style: TextStyle(fontSize: 12, color: Colors.white70),
               ),
@@ -157,36 +192,31 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
                 controller: _urlController,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
+                onChanged: _handleConnectLinkChanged,
                 decoration: const InputDecoration(
                   labelText: 'Server Domain or URL',
-                  hintText: 'https://media.yourdomain.com',
+                  hintText: 'https://daya.tail393c57.ts.net',
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.language),
                 ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: (_isSubmitting || connState.isTesting)
-                          ? null
-                          : _saveAndTestOnly,
-                      icon: (connState.isTesting && _isSubmitting)
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.network_check, size: 16),
-                      label: const Text('Save & Test Domain'),
-                    ),
-                  ),
-                ],
+              OutlinedButton.icon(
+                onPressed: (_isSubmitting || connState.isTesting)
+                    ? null
+                    : _saveAndTestOnly,
+                icon: (connState.isTesting && _isSubmitting)
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.network_check, size: 16),
+                label: const Text('Save & Test Domain'),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               const Divider(),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               if (authState.isAuthenticated && authState.account != null) ...[
                 Container(
                   padding: const EdgeInsets.all(10),
@@ -210,32 +240,83 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
                 ),
                 const SizedBox(height: 12),
               ],
-              TextField(
-                controller: _usernameController,
-                autocorrect: false,
-                decoration: const InputDecoration(
-                  labelText: 'Username',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person_outline),
-                ),
+
+              // Mode Selector: Password vs Quick Pair Code / Auto-Link
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment<bool>(
+                    value: false,
+                    icon: Icon(Icons.password, size: 16),
+                    label: Text('Password'),
+                  ),
+                  ButtonSegment<bool>(
+                    value: true,
+                    icon: Icon(Icons.qr_code_2, size: 16),
+                    label: Text('Quick Pair Code'),
+                  ),
+                ],
+                selected: {_useQuickCode},
+                onSelectionChanged: (sel) => setState(() {
+                  _useQuickCode = sel.first;
+                  _localMessage = null;
+                }),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: _passwordController,
-                obscureText: _obscurePassword,
-                onSubmitted: (_) => _saveDomainAndSignIn(),
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  border: const OutlineInputBorder(),
-                  prefixIcon: const Icon(Icons.lock_outline),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      _obscurePassword ? Icons.visibility : Icons.visibility_off,
-                    ),
-                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+
+              if (_useQuickCode) ...[
+                TextField(
+                  controller: _connectLinkController,
+                  autocorrect: false,
+                  onChanged: _handleConnectLinkChanged,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional: Paste umh://connect?... Link',
+                    hintText: 'umh://connect?url=https://...&code=XXXX-XXXX',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.link),
                   ),
                 ),
-              ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _quickCodeController,
+                  textCapitalization: TextCapitalization.characters,
+                  autocorrect: false,
+                  onSubmitted: (_) => _saveDomainAndSignIn(),
+                  decoration: const InputDecoration(
+                    labelText: '8-Character Quick-Connect Code',
+                    hintText: 'ABCD-2345 (from Web UI Pair Device)',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.pin_outlined),
+                  ),
+                ),
+              ] else ...[
+                TextField(
+                  controller: _usernameController,
+                  autocorrect: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Username',
+                    border: OutlineInputBorder(),
+                    prefixIcon: Icon(Icons.person_outline),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _passwordController,
+                  obscureText: _obscurePassword,
+                  onSubmitted: (_) => _saveDomainAndSignIn(),
+                  decoration: InputDecoration(
+                    labelText: 'Password',
+                    border: const OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.lock_outline),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscurePassword ? Icons.visibility : Icons.visibility_off,
+                      ),
+                      onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                    ),
+                  ),
+                ),
+              ],
+
               if (_localMessage != null) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -289,7 +370,7 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
                   height: 16,
                   child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
                 )
-              : const Text('Save Domain & Sign In'),
+              : Text(_useQuickCode ? 'Save & Pair' : 'Save Domain & Sign In'),
         ),
       ],
     );

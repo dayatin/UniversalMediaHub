@@ -8,11 +8,16 @@ import type {
 	PairingChallengeResponse,
 	EnrolledDevice,
 	DeviceRole,
-	VerifyCodeResponse
+	VerifyCodeResponse,
+	QuickConnectCreateResponse
 } from '../types/pairing';
 
 export class PairingStore {
 	activeChallenge = $state<PairingChallengeResponse | null>(null);
+	quickConnect = $state<QuickConnectCreateResponse | null>(null);
+	quickConnectCountdownSecs = $state<number>(300);
+	quickConnectMode = $state<'quick' | 'challenge'>('quick');
+	isGeneratingQuickConnect = $state<boolean>(false);
 	countdownSecs = $state<number>(300);
 	challengeState = $state<string>('idle');
 	enrolledDevices = $state<EnrolledDevice[]>([]);
@@ -27,6 +32,40 @@ export class PairingStore {
 
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private countdownTimer: ReturnType<typeof setInterval> | null = null;
+	private quickConnectTimer: ReturnType<typeof setInterval> | null = null;
+
+	/**
+	 * Generates a single-use 5-minute Quick-Connect code & `umh://connect?...` QR link.
+	 */
+	async generateQuickConnect(): Promise<void> {
+		if (this.quickConnectTimer) {
+			clearInterval(this.quickConnectTimer);
+			this.quickConnectTimer = null;
+		}
+		this.isGeneratingQuickConnect = true;
+		try {
+			const res = await pairingApi.createQuickConnect();
+			this.quickConnect = res;
+			this.quickConnectMode = 'quick';
+			this.quickConnectCountdownSecs = res.remaining_secs || 300;
+			this.quickConnectTimer = setInterval(() => {
+				if (this.quickConnectCountdownSecs > 0) {
+					this.quickConnectCountdownSecs--;
+				} else if (this.quickConnectTimer) {
+					clearInterval(this.quickConnectTimer);
+					this.quickConnectTimer = null;
+				}
+			}, 1000);
+		} catch {
+			// Fall back to unauthenticated challenge mode if signed out
+			this.quickConnectMode = 'challenge';
+			if (!this.activeChallenge) {
+				await this.startNewChallenge();
+			}
+		} finally {
+			this.isGeneratingQuickConnect = false;
+		}
+	}
 
 	/**
 	 * Generates a mock 32-byte (64-char hex) public key for client pairing registration.
@@ -125,6 +164,10 @@ export class PairingStore {
 			clearInterval(this.countdownTimer);
 			this.countdownTimer = null;
 		}
+		if (this.quickConnectTimer) {
+			clearInterval(this.quickConnectTimer);
+			this.quickConnectTimer = null;
+		}
 		this.isPolling = false;
 	}
 
@@ -206,8 +249,8 @@ export class PairingStore {
 		this.isPairingModalOpen = true;
 		if (tab === 'devices') {
 			void this.listDevices();
-		} else if (tab === 'qr' && !this.activeChallenge) {
-			void this.startNewChallenge();
+		} else if (tab === 'qr') {
+			void this.generateQuickConnect();
 		}
 	}
 

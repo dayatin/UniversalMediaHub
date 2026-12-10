@@ -33,3 +33,37 @@ export interface PingResponse {
 	pong: boolean;
 	timestamp: string;
 }
+
+export interface TailscaleDiagnostics {
+	installed: boolean;
+	running: boolean;
+	backend_state: string;
+	dns_name?: string | null;
+	tailscale_ip?: string | null;
+	https_certs_enabled: boolean;
+	serve_active: boolean;
+	recommended_url?: string | null;
+	admin_dns_url: string;
+	health_warnings: string[];
+}
+
+export interface RemoteAccessStatus {
+	canonical_url: string;
+	preferred_mode: string;
+	bind_addr: string;
+	is_lan_exposed: boolean;
+	lan_url?: string | null;
+	localhost_url: string;
+	tailscale: TailscaleDiagnostics;
+	relay_enabled: boolean;
+	relay_url?: string | null;
+	recommended_client_url: string;
+	setup_steps: string[];
+}
+
+export interface ApplyTailscaleResponse {
+	applied: boolean;
+	command: string;
+	message: string;
+	status: RemoteAccessStatus;
+}

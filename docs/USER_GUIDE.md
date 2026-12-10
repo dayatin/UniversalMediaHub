@@ -6,6 +6,10 @@ Universal Media Hub (UMH) is a self-hosted personal media streaming platform, en
 
 ## 1. First-Run Setup, Login & Credentials
 
+### Quick Start (Local Host or Windows 1-Click Launcher)
+- **Windows Automated Setup (Recommended):** Open PowerShell as Administrator and run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) to automatically set `UMH_BIND_ADDR=0.0.0.0:8080`, add the Windows Firewall rule for port `8080`, enable `tailscale serve` HTTPS (when Tailscale HTTPS Certificates are active), start `umh-host`, and open the Web Setup UI.
+- **Manual Launch (Windows / Linux / macOS):** Start `umh-host -b 0.0.0.0:8080` (for LAN/Tailscale access) or `umh-host` (localhost only).
+
 ### Initial Setup Bootstrap (`First Launch Only`)
 When `umh-host` starts against an empty database:
 1. It generates a single-use **256-bit Setup Bootstrap Token** and:
@@ -52,7 +56,7 @@ In **Storage Studio**, click the **ACL Shield** on any storage root to assign `N
 ## 3. Onboarding Storage (`Storage Studio`)
 
 1. Open **Storage Studio** in the left navigation rail and click **+ Enroll Storage Root**.
-2. Fill in:
+2. Use the built-in **Visual Host Drive & Folder Browser** (under **Browse Folders**) to click any local drive, USB disk, or user Media folder (`Videos`, `Pictures`, `Music`) and tap **Select** / **Use This Folder**—no manual path typing required. Or enter:
    - **Name:** Friendly label (e.g., `Movies`, `Family Photos`, `NAS Vault`).
    - **Host Path:** Canonical local or mounted filesystem path (e.g., `D:\video`, `/mnt/nas/media`, `/storage`).
    - **Storage Class:** `FastNvme`, `LocalDisk`, `RemovableUsb`, `NetworkShare`, `OpticalMedia`, or `EphemeralScratch`.
@@ -60,18 +64,20 @@ In **Storage Studio**, click the **ACL Shield** on any storage root to assign `N
    - **Quota (Optional):** Soft/hard byte budget for uploads and versioning.
 3. Click **Enroll Root**. UMH validates host containment rules, persists the root into SQLite, and starts scanning automatically.
 
-### Onboarding Multiple Distributed Devices (`Federation & Relay`)
-To combine storage from laptops, desktops, home NAS boxes, and remote VPS servers under one unified library:
-1. Run UMH on the secondary device as a `StorageNode`:
+### Onboarding Multiple Distributed Devices (`Federation, Mobile Upload & Relay`)
+Clients (**Phone, Tablet, TV, Browser, Desktop**) always connect only to your **Primary Hub**. Additional storage devices connect into that Primary Hub so all libraries appear together:
+1. **External USB Drives / Extra Local Disks:** Plug into the Primary Hub PC and click **+ Enroll Storage Root → Browse Folders**.
+2. **NAS (`SMB` / `NFS`):** Mount the network share on the Hub PC (e.g., Windows `Z:\Media` or Linux `/mnt/nas`) and enroll it in **Storage Studio**.
+3. **Another Laptop / Desktop (`StorageNode`):** Run UMH on the secondary machine as a `StorageNode` (over LAN IP, Tailscale hostname, or `umh-relay`):
    ```bash
    umh-host --role StorageNode --name "LaptopDrive" \
-     --endpoint "http://<LAPTOP-IP>:8080" \
+     --endpoint "http://<LAPTOP-LAN-OR-TAILSCALE-IP>:8080" \
      --pair-token "my-cluster-secret" \
      --bind 0.0.0.0:8080
    ```
-2. On your **Primary Hub** (`Storage Studio → Federation`), click **Pair Remote Node** and paste the node's endpoint and pair token (mutual Ed25519 key verification).
-3. Remote folders and media immediately appear with remote badges inside **Media Library** and **Remote Files**, streaming via zero-copy HTTP `206` byte-range proxy with automatic offline detection.
-4. For laptops/hosts behind CGNAT/firewalls with no open router ports, deploy `umh-relay` on a public server and launch `umh-host --relay umh-relay://<VPS-IP>:9090` to establish an automatic X25519 + ChaCha20-Poly1305 encrypted outbound tunnel.
+   Then open **Storage Studio → Federation → Pair Remote Node** on your Primary Hub and paste the endpoint + pair token (mutual Ed25519 verification). Your Primary Hub automatically proxies byte-range (`HTTP 206`) media streams and remote files from that laptop under your **same Primary Hub domain**—no reverse proxy is needed on the storage laptop.
+4. **Remote Nodes Behind CGNAT / Firewalls:** Deploy `umh-relay` on a public server and launch `umh-host --relay umh-relay://<VPS-IP>:9090` to open an automatic `X25519 + ChaCha20-Poly1305` outbound tunnel.
+5. **Phones & Tablets Contributing Photos:** Mobile devices do not run background server daemons; enable **Background Photo Auto-Backup** in the Mobile App (**Profile**) or upload files via **Files** so they sync securely into your Hub storage.
 
 ---
 
@@ -109,26 +115,52 @@ Open **Remote Files**:
 
 ---
 
-## 7. Native Desktop, Mobile, Android TV & CLI Clients
+## 7. Connecting Mobile, Tablet, Android TV, Desktop & CLI (One Constant Domain)
 
-- **Single Persistent Domain (No IP/Port Edits Across Networks):**
-  - Enter your constant domain once (e.g. `https://media.yourdomain.com` via Cloudflare Tunnel/Reverse Proxy, or your Tailscale MagicDNS HTTPS URL `https://your-pc.tailnet.ts.net`). All native apps save it locally in SQLite so switching between Home Wi-Fi, remote Wi-Fi, and 4G/5G works automatically without re-entering IP addresses or ports:
-    - **Mobile / Tablet (`apps/mobile`):** Tap the top **Hub: ... Connect** bar or open **Profile → Hub Server Domain**, enter your domain, tap **Save & Test Domain** or **Save Domain & Sign In**.
-    - **Android TV (`apps/tv`):** Press D-pad **Select** on the **Server & Sign In** button in the top header bar.
-    - **Desktop (`apps/desktop`):** Open **Settings → Server Endpoint & Prober**, enter your domain, and click **Save Domain** (or **Sign In / Switch Hub**).
-  - *Compile-time default override:* Bake your domain directly into custom builds with:
-    `flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com`
-- **Device Pairing (`Pair Device`):** Generate a 6-character pairing code / QR payload from the Web UI and connect from:
-  - **Desktop App (`apps/desktop`):** Windows/Linux/macOS app with custom titlebar, system tray minimize/restore, keyboard shortcuts (`Ctrl+1..5`, `Ctrl+B`, `F11`), `media_kit` hardware decoding, and Drift encrypted offline downloads.
-  - **Mobile App (`apps/mobile`):** Swipe gestures (brightness/volume/seek/double-tap), PiP on Android/iOS, camera-roll photo auto-backup toggle, and Airplane-Mode offline playback with queued progress sync.
-  - **Android TV App (`apps/tv`):** 10-foot leanback D-pad UI, Spotlight hero banner, and hardware media key transport controls.
+### Why Use One Domain Name Everywhere?
+Instead of updating changing LAN IPs or ports every time you move between Home Wi-Fi, another Wi-Fi network, and 4G/5G mobile data, put **one ingress domain** in front of your **Primary Hub** and save it once inside each app.
+
+Choose **one** of these remote-access methods on your Primary Hub PC:
+
+1. **Tailscale MagicDNS HTTPS (Free, Private, Zero Router Port Forwarding — Recommended):**
+   - Install **Tailscale** on your Primary Hub PC, phone, tablet, Android TV, and laptop (all signed into the same Tailscale account).
+   - Open [Tailscale DNS Settings](https://login.tailscale.com/admin/dns), confirm **MagicDNS** is on, and click **Enable HTTPS** under **HTTPS Certificates**.
+   - On your Primary Hub PC, open **Apps & Hub → Remote Access & Single-Domain Setup → Enable Tailscale HTTPS** (or run `tailscale serve --bg 8080` in an Administrator terminal).
+   - Your constant domain `https://<pc-name>.<tailnet>.ts.net` (port `443`, no `:8080` needed) now routes directly to local `umh-host:8080` on every network while Tailscale is connected.
+2. **Cloudflare Tunnel (Public Domain, Zero Port Forwarding, Best for Smart TVs without VPN):**
+   - Point a Cloudflare Tunnel (`cloudflared`, or `docker-compose.cloudflare.yml --profile cloudflare`) at `http://127.0.0.1:8080` under a custom hostname such as `https://media.yourdomain.com`.
+3. **Caddy / Nginx / Traefik Auto-HTTPS Proxy:**
+   - If you control a public IP/domain with ports `80`/`443` open, use the included [Caddyfile](../packaging/reverse-proxy/Caddyfile) (`docker-compose.cloudflare.yml --profile caddy`).
+
+### Visual Setup & One-Step Quick-Connect (`QR` / `XXXX-XXXX` / `umh://connect`)
+1. Open the Hub Web UI → **Apps & Hub** → **Remote Access & Single-Domain Setup**.
+2. Click your detected **Tailscale** or **Home Wi-Fi** endpoint (or type `https://media.yourdomain.com`) and click **Save Canonical Domain**. UMH saves it across restarts and embeds it into every QR code.
+3. Click **Show Quick-Connect QR & Code** (or **Pair Device** in the top header) to generate:
+   - A real scannable **QR code**,
+   - An **8-character single-use Quick-Connect code** (`XXXX-XXXX`, valid 5 minutes), and
+   - A **`umh://connect?url=...&code=...` onboarding link**.
+4. Open the **UMH app** on Phone, Tablet, Android TV, or Desktop:
+   - **Phone / Tablet (`apps/mobile`):** Tap the top **Hub: ... Connect** bar or open **Profile → Hub Domain (`Edit` / `Sign In`)**.
+   - **Android TV (`apps/tv`):** Press D-pad **Select** on **Server & Sign In** in the top header bar.
+   - **Desktop (`apps/desktop`):** Open **Settings → Server Endpoint & Prober** or click **Sign In / Switch Hub**.
+5. Choose **Quick Pair Code** and enter the 8-character code (or paste the `umh://connect?...` link), or sign in with **Password**. The app persists the domain locally in SQLite across all future launches.
+
+*Compile-time custom build override (optional):*
+```bash
+flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com
+```
+
+### Native Client Highlights
+- **Desktop App (`apps/desktop`):** Windows/Linux/macOS app with custom titlebar, system tray minimize/restore, keyboard shortcuts (`Ctrl+1..5`, `Ctrl+B`, `F11`), `media_kit` hardware decoding, and Drift encrypted offline downloads.
+- **Mobile & Tablet App (`apps/mobile`):** Responsive phone/tablet rail, swipe gestures (brightness/volume/seek/double-tap), PiP on Android/iOS, Camera Roll auto-backup, and Airplane-Mode offline playback with queued progress sync.
+- **Android TV App (`apps/tv`):** 10-foot leanback D-pad UI, Spotlight hero banner, D-pad **Server & Sign In** header action, and hardware media key transport controls.
 - **Developer & Folder Sync CLI (`umh-cli`):**
   ```bash
   # Check server connectivity
-  umh-cli ping --url http://127.0.0.1:8080
+  umh-cli ping --url https://media.yourdomain.com
 
   # Bidirectional BLAKE3 chunk-delta folder sync (creates .conflict copies safely on conflicts)
-  umh-cli sync --url http://127.0.0.1:8080 --token "<JWT>" --root "<ROOT_ID>" --dir ./MySyncFolder
+  umh-cli sync --url https://media.yourdomain.com --token "<JWT>" --root "<ROOT_ID>" --dir ./MySyncFolder
   ```
 
 ---

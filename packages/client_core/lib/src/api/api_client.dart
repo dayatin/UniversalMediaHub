@@ -241,6 +241,21 @@ class ApiClient {
     return tokenPair;
   }
 
+  /// Claims a single-use 8-character Quick-Connect code (`XXXX-XXXX`) generated in the Hub Web UI.
+  Future<TokenPair> claimQuickConnectCode({
+    required String code,
+    String? deviceName,
+  }) async {
+    final res = await post('/api/v1/pairing/quick-connect/claim', body: {
+      'code': code.trim(),
+      'device_name': ?deviceName,
+    });
+    final map = res as Map<String, dynamic>;
+    final tokenPair = TokenPair.fromJson(map['token_pair'] as Map<String, dynamic>);
+    setTokens(accessToken: tokenPair.accessToken, refreshToken: tokenPair.refreshToken);
+    return tokenPair;
+  }
+
   Future<Account> getMe() async {
     final res = await get('/api/v1/auth/me');
     return Account.fromJson(res as Map<String, dynamic>);

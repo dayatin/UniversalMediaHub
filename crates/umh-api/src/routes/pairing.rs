@@ -70,6 +70,8 @@ pub fn router() -> Router<AppState> {
             post(reject_pairing_challenge),
         )
         .route("/pairing/redeem", post(redeem_enrollment_ticket))
+        .route("/pairing/quick-connect", post(create_quick_connect_code))
+        .route("/pairing/quick-connect/claim", post(claim_quick_connect_code))
         .route("/devices", get(list_enrolled_devices))
         .route("/devices/{device_id}", get(get_enrolled_device))
         .route("/devices/{device_id}", delete(revoke_enrolled_device))
@@ -764,4 +766,260 @@ pub async fn revoke_enrolled_device(
         "status": "revoked",
         "device_id": device_id,
     })))
+}
+
+/// Stored 5-minute single-use Quick-Connect pairing record bound to an authenticated user account.
+#[derive(Debug, Clone)]
+pub struct QuickConnectCodeRecord {
+    /// Human-readable 8-character `XXXX-XXXX` code.
+    pub code: String,
+    /// Owning account identifier.
+    pub account_id: String,
+    /// Optional active profile identifier.
+    pub profile_id: Option<String>,
+    /// Account username shown in confirmation UI.
+    pub username: String,
+    /// Account role string.
+    pub role: AccountRole,
+    /// Expiration epoch seconds.
+    pub expires_at_epoch_secs: u64,
+    /// True once claimed so replay attempts fail.
+    pub consumed: bool,
+}
+
+/// Response returned by `POST /api/v1/pairing/quick-connect`.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuickConnectCreateResponse {
+    /// Human-friendly single-use pairing code formatted as `XXXX-XXXX`.
+    pub code: String,
+    /// Canonical Hub URL encoded inside the onboarding link.
+    pub hub_url: String,
+    /// Complete client onboarding URI (`umh://connect?url=...&code=...`) suitable for QR or paste.
+    pub connect_uri: String,
+    /// Account username this code will sign into.
+    pub username: String,
+    /// Remaining validity window in seconds (300).
+    pub remaining_secs: u64,
+    /// Unix epoch expiration timestamp.
+    pub expires_at_epoch_secs: u64,
+}
+
+/// Request body for `POST /api/v1/pairing/quick-connect/claim`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClaimQuickConnectRequest {
+    /// 8-character `XXXX-XXXX` code (dashes/spaces ignored).
+    pub code: String,
+    /// Friendly name for the newly linked client device (e.g. "Living Room TV").
+    pub device_name: Option<String>,
+}
+
+/// Response returned when a client claims a Quick-Connect code.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuickConnectClaimResponse {
+    /// Authenticated JWT/session token pair ready for `ApiClient.setTokens(...)`.
+    pub token_pair: TokenPair,
+    /// Newly enrolled device identifier.
+    pub device_id: String,
+    /// Canonical Hub URL configured for this Hub.
+    pub hub_url: String,
+}
+
+fn generate_quick_connect_code() -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let random_bytes = rand::random::<[u8; 8]>();
+    let mut out = String::with_capacity(9);
+    for (idx, b) in random_bytes.iter().enumerate() {
+        if idx == 4 {
+            out.push('-');
+        }
+        let ch = CHARSET[(*b as usize) % CHARSET.len()] as char;
+        out.push(ch);
+    }
+    out
+}
+
+fn normalize_quick_code(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if cleaned.len() == 8 {
+        format!("{}-{}", &cleaned[..4], &cleaned[4..])
+    } else {
+        cleaned
+    }
+}
+
+fn percent_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// Generates a single-use 5-minute Quick-Connect code + `umh://connect?...` QR payload (`POST /api/v1/pairing/quick-connect`).
+pub async fn create_quick_connect_code(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    session: AuthenticatedSession,
+) -> Result<(StatusCode, Json<QuickConnectCreateResponse>), ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:pairing:quick-connect",
+        "Too many quick-connect generation requests; please retry later",
+    )
+    .await?;
+
+    if session.claims.role == AccountRole::GuestUser {
+        return Err(ApiErrorResponse::forbidden(
+            "GUEST_PAIRING_PROHIBITED",
+            "Guest accounts cannot generate Quick-Connect codes",
+        ));
+    }
+
+    let account = state
+        .account_manager
+        .get_account(&session.claims.account_id)
+        .ok_or_else(|| ApiErrorResponse::not_found("Account not found"))?;
+
+    let now = now_epoch_secs();
+    let expires_at = now + 300;
+    let code = generate_quick_connect_code();
+    let record = QuickConnectCodeRecord {
+        code: code.clone(),
+        account_id: account.id.clone(),
+        profile_id: session.claims.profile_id.clone(),
+        username: account.username.clone(),
+        role: account.role,
+        expires_at_epoch_secs: expires_at,
+        consumed: false,
+    };
+
+    if let Ok(mut guard) = state.quick_connect_codes.write() {
+        guard.retain(|_, v| !v.consumed && v.expires_at_epoch_secs >= now);
+        guard.insert(code.clone(), record);
+    }
+
+    let hub_url = state.resolve_canonical_hub_url();
+    let connect_uri = format!(
+        "umh://connect?url={}&code={}",
+        percent_encode_component(&hub_url),
+        percent_encode_component(&code)
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(QuickConnectCreateResponse {
+            code,
+            hub_url,
+            connect_uri,
+            username: account.username,
+            remaining_secs: 300,
+            expires_at_epoch_secs: expires_at,
+        }),
+    ))
+}
+
+/// Claims a single-use 5-minute Quick-Connect code on TV, Mobile, or Desktop (`POST /api/v1/pairing/quick-connect/claim`).
+pub async fn claim_quick_connect_code(
+    State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
+    Json(req): Json<ClaimQuickConnectRequest>,
+) -> Result<Json<QuickConnectClaimResponse>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:quick-claim:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:pairing:quick-connect:claim",
+        "Too many quick-connect attempts; please wait before retrying",
+    )
+    .await?;
+
+    let normalized = normalize_quick_code(&req.code);
+    if normalized.len() != 9 {
+        return Err(ApiErrorResponse::bad_request(
+            "Enter a valid 8-character code (e.g. ABCD-2345)",
+        ));
+    }
+
+    let now = now_epoch_secs();
+    let matched_record = {
+        let mut guard = state
+            .quick_connect_codes
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|_, v| !v.consumed && v.expires_at_epoch_secs >= now);
+        match guard.get_mut(&normalized) {
+            Some(rec) if !rec.consumed && rec.expires_at_epoch_secs >= now => {
+                rec.consumed = true;
+                Some(rec.clone())
+            }
+            _ => None,
+        }
+    };
+
+    let rec = matched_record.ok_or_else(|| {
+        ApiErrorResponse::unauthorized(
+            "INVALID_OR_EXPIRED_CODE",
+            "Quick-Connect code is invalid, expired, or already used",
+        )
+    })?;
+
+    let account = state
+        .account_manager
+        .get_account(&rec.account_id)
+        .ok_or_else(|| ApiErrorResponse::not_found("Assigned account not found"))?;
+
+    let dev_key_bytes = rand::random::<[u8; 32]>();
+    let device_id = format!("dev_qc_{}", &hex::encode(&dev_key_bytes[..8]));
+    let visual_fp = compute_visual_fingerprint(&dev_key_bytes);
+    let device_name = req
+        .device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Quick-Connected Device")
+        .to_string();
+
+    let enrolled = EnrolledDevice {
+        device_id: device_id.clone(),
+        device_name,
+        role: DeviceRole::Client,
+        visual_fingerprint: visual_fp,
+        signing_public_hex: hex::encode(dev_key_bytes),
+        agreement_public_hex: hex::encode(dev_key_bytes),
+        enrolled_by_account_id: account.id.clone(),
+        granted_root_ids: Vec::new(),
+        enrolled_at_epoch_secs: now,
+        last_seen_epoch_secs: now,
+        is_revoked: false,
+    };
+
+    state.device_manager.enroll_device(enrolled.clone()).await;
+    state.persist_device(&enrolled).await;
+
+    let token_pair = state
+        .session_token_manager
+        .create_session(&account.id, rec.profile_id, &device_id, account.role)
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    state.persist_session(&token_pair.session_id).await;
+
+    let hub_url = state.resolve_canonical_hub_url();
+    Ok(Json(QuickConnectClaimResponse {
+        token_pair,
+        device_id,
+        hub_url,
+    }))
 }

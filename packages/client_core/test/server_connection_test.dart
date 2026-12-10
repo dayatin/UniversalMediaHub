@@ -135,5 +135,17 @@ void main() {
       expect(find.text('Connected to hub.example.net (9ms)'), findsOneWidget);
       expect(await cache.getString(kServerUrlCacheKey), 'https://hub.example.net');
     });
+
+    test('parseUmhConnectUri extracts persistent domain and Quick-Connect code', () {
+      final parsed = parseUmhConnectUri(
+        'umh://connect?url=https%3A%2F%2Fdaya.tail393c57.ts.net&code=abcd-2345',
+      );
+      expect(parsed.url, 'https://daya.tail393c57.ts.net');
+      expect(parsed.code, 'ABCD-2345');
+
+      final invalid = parseUmhConnectUri('https://media.example.com');
+      expect(invalid.url, isNull);
+      expect(invalid.code, isNull);
+    });
   });
 }

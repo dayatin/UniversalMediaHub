@@ -163,6 +163,41 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Signs in using a single-use `XXXX-XXXX` Quick-Connect pairing code without typing a password.
+  Future<bool> loginWithQuickCode(String code, {String? deviceName}) async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final tokens = await apiClient.claimQuickConnectCode(
+        code: code,
+        deviceName: deviceName,
+      );
+      await cacheRepository.saveAuthTokens(tokens);
+
+      final account = await apiClient.getMe();
+      await cacheRepository.saveAccount(account);
+
+      final profile = account.profiles.isNotEmpty ? account.profiles.first : null;
+      if (profile != null) {
+        await cacheRepository.saveActiveProfileId(profile.id);
+      }
+
+      state = state.copyWith(
+        account: account,
+        activeProfile: profile,
+        tokenPair: tokens,
+        isAuthenticated: true,
+        isLoading: false,
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: e.toString(),
+      );
+      return false;
+    }
+  }
+
   Future<bool> bootstrap(String token, String username, String password) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {

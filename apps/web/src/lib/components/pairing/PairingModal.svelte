@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { pairingStore } from '../../stores/pairing.svelte';
+	import { encodeQrSvg } from '../../utils/qr';
+	import { toast } from '../../stores/toast.svelte';
 	import Button from '../Button.svelte';
 	import Badge from '../Badge.svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
@@ -24,11 +26,25 @@
 		shortCodeValue = val;
 	}
 
-	function copyToClipboard(text: string) {
+	function copyToClipboard(text: string, label = 'Copied') {
 		if (typeof navigator !== 'undefined' && navigator.clipboard) {
 			void navigator.clipboard.writeText(text);
+			toast.info(label, text);
 		}
 	}
+
+	let renderedQr = $derived.by(() => {
+		const payload =
+			pairingStore.quickConnectMode === 'quick' && pairingStore.quickConnect
+				? pairingStore.quickConnect.connect_uri
+				: pairingStore.activeChallenge?.qr_payload;
+		if (!payload) return null;
+		try {
+			return encodeQrSvg(payload);
+		} catch {
+			return null;
+		}
+	});
 </script>
 
 {#if pairingStore.isPairingModalOpen}
@@ -96,62 +112,120 @@
 				</button>
 			</div>
 
-			<!-- Tab 1: QR & Short-Code Display -->
+			<!-- Tab 1: Quick-Connect QR & Pairing Code -->
 			{#if pairingStore.activeTab === 'qr'}
-				<div class="py-6 flex flex-col items-center text-center space-y-4 overflow-y-auto">
-					{#if pairingStore.activeChallenge}
+				<div class="py-5 flex flex-col items-center text-center space-y-4 overflow-y-auto">
+					<!-- Mode Switcher -->
+					<div class="inline-flex p-1 rounded-xl bg-surface-inset border border-edge text-xs">
+						<button
+							type="button"
+							class="px-3 py-1 rounded-lg font-semibold transition-colors {pairingStore.quickConnectMode === 'quick' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
+							onclick={() => {
+								pairingStore.quickConnectMode = 'quick';
+								if (!pairingStore.quickConnect) void pairingStore.generateQuickConnect();
+							}}
+						>
+							Quick-Link Phone / TV
+						</button>
+						<button
+							type="button"
+							class="px-3 py-1 rounded-lg font-semibold transition-colors {pairingStore.quickConnectMode === 'challenge' ? 'bg-accent text-accent-ink' : 'text-ink-muted hover:text-ink'}"
+							onclick={() => {
+								pairingStore.quickConnectMode = 'challenge';
+								if (!pairingStore.activeChallenge) void pairingStore.startNewChallenge();
+							}}
+						>
+							ECDH Device Challenge
+						</button>
+					</div>
+
+					{#if pairingStore.quickConnectMode === 'quick' && pairingStore.quickConnect}
+						{@const qc = pairingStore.quickConnect}
+
+						<!-- Real Scannable ISO-18004 SVG QR Code -->
+						{#if renderedQr}
+							<div class="p-3 bg-white rounded-2xl shadow-xl inline-flex items-center justify-center">
+								<svg
+									class="w-44 h-44 text-[#090d16]"
+									viewBox={`0 0 ${renderedQr.viewBoxSize} ${renderedQr.viewBoxSize}`}
+									shape-rendering="crispEdges"
+									aria-label="Universal Media Hub Quick-Connect QR Code"
+								>
+									<rect width={renderedQr.viewBoxSize} height={renderedQr.viewBoxSize} fill="#ffffff" />
+									<path d={renderedQr.path} fill="#090d16" />
+								</svg>
+							</div>
+						{/if}
+
+						<div class="text-xs text-ink-muted max-w-md">
+							Open <strong class="text-ink">Server &amp; Sign In → Quick Pair Code</strong> on Mobile, Tablet, Android TV, or Desktop and enter this code (sets <span class="font-mono text-accent">{qc.hub_url}</span> automatically):
+						</div>
+
+						<!-- 8-Character Quick-Connect Code -->
+						<div class="flex items-center justify-center gap-2">
+							<span class="text-3xl font-extrabold tracking-widest font-mono text-ink bg-surface-inset px-4 py-2 rounded-xl border border-edge">
+								{qc.code}
+							</span>
+							<Button variant="secondary" size="sm" onclick={() => copyToClipboard(qc.code, 'Copied Code')}>
+								Copy Code
+							</Button>
+						</div>
+
+						<!-- Full Auto-Connect Link -->
+						<div class="w-full max-w-md flex items-center gap-2 bg-surface-inset px-3 py-2 rounded-xl border border-edge text-left">
+							<span class="text-[11px] font-mono text-ink-secondary truncate flex-1">{qc.connect_uri}</span>
+							<Button
+								variant="ghost"
+								size="sm"
+								onclick={() => copyToClipboard(qc.connect_uri, 'Copied Auto-Connect Link')}
+							>
+								Copy Link
+							</Button>
+						</div>
+
+						<div class="w-full max-w-xs space-y-1.5 pt-1">
+							<div class="flex justify-between text-xs text-ink-muted font-medium">
+								<span>Signing in as <strong class="text-ink">{qc.username}</strong> • Expires in:</span>
+								<span class="font-mono {pairingStore.quickConnectCountdownSecs < 60 ? 'text-status-danger font-bold' : 'text-accent'}">
+									{formatRemainingTime(pairingStore.quickConnectCountdownSecs)}
+								</span>
+							</div>
+							<div class="w-full h-1.5 bg-surface-elevated rounded-full overflow-hidden">
+								<div
+									class="h-full bg-accent transition-all duration-1000"
+									style="width: {(pairingStore.quickConnectCountdownSecs / 300) * 100}%"
+								></div>
+							</div>
+						</div>
+
+						<Button variant="ghost" size="sm" onclick={() => void pairingStore.generateQuickConnect()}>
+							Generate Fresh Code
+						</Button>
+					{:else if pairingStore.activeChallenge}
 						{@const ch = pairingStore.activeChallenge}
 
-						<!-- SVG Stylized QR Code Matrix Graphic -->
-						<div class="relative p-4 bg-white rounded-2xl shadow-xl flex items-center justify-center">
-							<svg class="w-44 h-44" viewBox="0 0 100 100" fill="currentColor">
-								<!-- Finder Pattern Top-Left -->
-								<rect x="5" y="5" width="26" height="26" rx="4" fill="#090d16" />
-								<rect x="9" y="9" width="18" height="18" rx="2" fill="white" />
-								<rect x="13" y="13" width="10" height="10" rx="2" fill="#090d16" />
-
-								<!-- Finder Pattern Top-Right -->
-								<rect x="69" y="5" width="26" height="26" rx="4" fill="#090d16" />
-								<rect x="73" y="9" width="18" height="18" rx="2" fill="white" />
-								<rect x="77" y="13" width="10" height="10" rx="2" fill="#090d16" />
-
-								<!-- Finder Pattern Bottom-Left -->
-								<rect x="5" y="69" width="26" height="26" rx="4" fill="#090d16" />
-								<rect x="9" y="73" width="18" height="18" rx="2" fill="white" />
-								<rect x="13" y="77" width="10" height="10" rx="2" fill="#090d16" />
-
-								<!-- Data Bits Simulation -->
-								<rect x="36" y="8" width="6" height="6" fill="#090d16" />
-								<rect x="46" y="8" width="6" height="6" fill="#090d16" />
-								<rect x="56" y="8" width="6" height="6" fill="#090d16" />
-								<rect x="36" y="18" width="6" height="6" fill="#090d16" />
-								<rect x="46" y="24" width="6" height="6" fill="#090d16" />
-								<rect x="56" y="18" width="6" height="6" fill="#090d16" />
-								<rect x="8" y="36" width="6" height="6" fill="#090d16" />
-								<rect x="18" y="46" width="6" height="6" fill="#090d16" />
-								<rect x="8" y="56" width="6" height="6" fill="#090d16" />
-								<rect x="36" y="36" width="6" height="6" fill="#090d16" />
-								<rect x="46" y="46" width="8" height="8" rx="2" fill="#2563eb" />
-								<rect x="58" y="36" width="6" height="6" fill="#090d16" />
-								<rect x="68" y="46" width="6" height="6" fill="#090d16" />
-								<rect x="78" y="36" width="6" height="6" fill="#090d16" />
-								<rect x="88" y="46" width="6" height="6" fill="#090d16" />
-								<rect x="36" y="68" width="6" height="6" fill="#090d16" />
-								<rect x="48" y="76" width="6" height="6" fill="#090d16" />
-								<rect x="60" y="68" width="6" height="6" fill="#090d16" />
-								<rect x="72" y="76" width="6" height="6" fill="#090d16" />
-								<rect x="84" y="84" width="6" height="6" fill="#090d16" />
-							</svg>
-						</div>
+						{#if renderedQr}
+							<div class="p-3 bg-white rounded-2xl shadow-xl inline-flex items-center justify-center">
+								<svg
+									class="w-44 h-44 text-[#090d16]"
+									viewBox={`0 0 ${renderedQr.viewBoxSize} ${renderedQr.viewBoxSize}`}
+									shape-rendering="crispEdges"
+									aria-label="Universal Media Hub Device Challenge QR Code"
+								>
+									<rect width={renderedQr.viewBoxSize} height={renderedQr.viewBoxSize} fill="#ffffff" />
+									<path d={renderedQr.path} fill="#090d16" />
+								</svg>
+							</div>
+						{/if}
 
 						<!-- 8-Character Short Code -->
 						<div class="space-y-1">
-							<div class="text-xs text-ink-muted">Or enter 8-character pairing code:</div>
+							<div class="text-xs text-ink-muted">Or enter 8-character challenge code:</div>
 							<div class="flex items-center justify-center space-x-2">
 								<span class="text-3xl font-extrabold tracking-widest font-mono text-ink bg-surface-inset px-4 py-2 rounded-xl border border-edge">
 									{ch.short_code}
 								</span>
-								<Button variant="secondary" size="sm" onclick={() => copyToClipboard(ch.short_code)}>
+								<Button variant="secondary" size="sm" onclick={() => copyToClipboard(ch.short_code, 'Copied Challenge Code')}>
 									Copy
 								</Button>
 							</div>
@@ -192,10 +266,12 @@
 							</Button>
 						</div>
 					{:else}
-						<div class="py-12 space-y-3">
-							<p class="text-sm text-ink-muted">No active pairing challenge.</p>
-							<Button variant="primary" onclick={() => void pairingStore.startNewChallenge()}>
-								Start Pairing Challenge
+						<div class="py-10 space-y-3">
+							<p class="text-sm text-ink-muted">
+								{pairingStore.isGeneratingQuickConnect ? 'Generating onboarding code...' : 'Generate a one-time QR & pairing code.'}
+							</p>
+							<Button variant="primary" onclick={() => void pairingStore.generateQuickConnect()}>
+								Generate Onboarding Code
 							</Button>
 						</div>
 					{/if}

@@ -1,0 +1,227 @@
+//! Integration tests for Visual Folder Browser, Remote Access Configurator, and Quick-Connect Onboarding.
+
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use tower::ServiceExt;
+use umh_api::{build_router, ApiServerConfig, AppState};
+use umh_crypto::identity::DeviceIdentityKeypair;
+use umh_identity::AccountRole;
+
+struct TestTempDir {
+    path: PathBuf,
+}
+
+impl TestTempDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("umh_auto_test_{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+async fn setup_app() -> (axum::Router, String, String, TestTempDir) {
+    let dir = TestTempDir::new();
+    let kp = DeviceIdentityKeypair::generate();
+    let state = AppState::new(ApiServerConfig::test_config(), kp, None).with_data_dir(dir.path());
+
+    let admin = state
+        .account_manager
+        .create_account("admin", "AdminPass123!", AccountRole::SuperAdmin)
+        .unwrap();
+    let admin_tok = state
+        .session_token_manager
+        .create_session(&admin.id, None, "dev_admin", AccountRole::SuperAdmin)
+        .unwrap()
+        .access_token;
+
+    let std_user = state
+        .account_manager
+        .create_account("viewer", "ViewerPass123!", AccountRole::StandardUser)
+        .unwrap();
+    let viewer_tok = state
+        .session_token_manager
+        .create_session(&std_user.id, None, "dev_viewer", AccountRole::StandardUser)
+        .unwrap()
+        .access_token;
+
+    (build_router(state), admin_tok, viewer_tok, dir)
+}
+
+async fn read_json(resp: axum::response::Response) -> (StatusCode, Value) {
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let val = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, val)
+}
+
+#[tokio::test]
+async fn browse_host_lists_subfolders_and_enforces_admin_access() {
+    let (app, admin_tok, viewer_tok, temp) = setup_app().await;
+    let sub_ok = temp.path().join("Movies");
+    std::fs::create_dir_all(&sub_ok).unwrap();
+
+    // Standard user must be denied host directory browsing
+    let deny_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/storage/browse-host")
+                .header("Authorization", format!("Bearer {viewer_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(deny_resp.status(), StatusCode::FORBIDDEN);
+
+    // Admin listing shortcuts without query succeeds
+    let root_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/storage/browse-host")
+                .header("Authorization", format!("Bearer {admin_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (st, root_json) = read_json(root_resp).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(root_json["entries"].is_array());
+    assert_eq!(root_json["can_enroll_current"], false);
+
+    // Admin drilling into temp directory finds created "Movies" subfolder safely
+    let path_str = temp.path().to_string_lossy().into_owned();
+    let sub_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "/api/v1/storage/browse-host?path={}",
+                    path_str.replace('\\', "/").replace(' ', "%20")
+                ))
+                .header("Authorization", format!("Bearer {admin_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (st2, sub_json) = read_json(sub_resp).await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(sub_json["can_enroll_current"], true);
+    let entries = sub_json["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["name"] == "Movies"));
+}
+
+#[tokio::test]
+async fn remote_access_saves_canonical_domain_and_quick_connect_claims_once() {
+    let (app, admin_tok, _viewer_tok, dir) = setup_app().await;
+
+    // 1. Admin configures canonical HTTPS domain
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/admin/remote-access")
+                .header("Authorization", format!("Bearer {admin_tok}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "public_url": "daya.tail393c57.ts.net/",
+                        "preferred_mode": "tailscale"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (st, put_json) = read_json(put_resp).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(put_json["canonical_url"], "https://daya.tail393c57.ts.net");
+    assert!(dir.path().join("remote_access.json").exists());
+
+    // 2. Generate Quick-Connect link & code; verify canonical domain is embedded
+    let qc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/pairing/quick-connect")
+                .header("Authorization", format!("Bearer {admin_tok}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (st2, qc_json) = read_json(qc_resp).await;
+    assert_eq!(st2, StatusCode::CREATED);
+    let code = qc_json["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 9);
+    assert_eq!(qc_json["hub_url"], "https://daya.tail393c57.ts.net");
+    assert!(qc_json["connect_uri"]
+        .as_str()
+        .unwrap()
+        .starts_with("umh://connect?url=https%3A%2F%2Fdaya.tail393c57.ts.net&code="));
+
+    // 3. TV/Phone claims code (dash-insensitive) and receives JWT session tokens
+    let raw_code_no_dash = code.replace('-', "").to_lowercase();
+    let claim_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/pairing/quick-connect/claim")
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "code": raw_code_no_dash,
+                        "device_name": "Living Room TV"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let (st3, claim_json) = read_json(claim_resp).await;
+    assert_eq!(st3, StatusCode::OK);
+    assert!(!claim_json["token_pair"]["access_token"]
+        .as_str()
+        .unwrap()
+        .is_empty());
+
+    // 4. Replay of the same single-use code is rejected
+    let replay_resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/pairing/quick-connect/claim")
+                .header("Content-Type", "application/json")
+                .body(Body::from(json!({ "code": code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+}

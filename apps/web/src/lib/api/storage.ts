@@ -13,7 +13,8 @@ import type {
 	UpdateRootRequest,
 	RootAclGrant,
 	UpsertRootAclRequest,
-	AclPrincipalType
+	AclPrincipalType,
+	HostBrowseResponse
 } from '$lib/types/storage';
 
 export const storageApi = {
@@ -110,5 +111,13 @@ export const storageApi = {
 		return api.delete<{ root_id: string; deleted: boolean }>(
 			`/api/v1/storage/roots/${encodeURIComponent(rootId)}/acl/${encodeURIComponent(principalType)}/${encodeURIComponent(principalId)}`
 		);
+	},
+
+	/**
+	 * Lists safe OS drives, quick library folders, or child directories on the host (Admin only).
+	 */
+	async browseHost(path?: string): Promise<HostBrowseResponse> {
+		const q = path && path.trim().length > 0 ? `?path=${encodeURIComponent(path.trim())}` : '';
+		return api.get<HostBrowseResponse>(`/api/v1/storage/browse-host${q}`);
 	}
 };

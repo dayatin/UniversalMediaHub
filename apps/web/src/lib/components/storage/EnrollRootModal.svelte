@@ -4,8 +4,9 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import { storage } from '$lib/stores/storage.svelte';
+	import { storageApi } from '$lib/api/storage';
 	import { auth } from '$lib/stores/auth.svelte';
-	import type { StorageAccessMode, StorageClass } from '$lib/types/storage';
+	import type { HostBrowseResponse, StorageAccessMode, StorageClass } from '$lib/types/storage';
 
 	interface Props {
 		isOpen: boolean;
@@ -25,6 +26,12 @@
 	let isSubmitting = $state(false);
 	let errorMessage = $state<string | null>(null);
 
+	// Visual Host Drive & Folder Picker state
+	let showFolderBrowser = $state(true);
+	let browseLoading = $state(false);
+	let browseError = $state<string | null>(null);
+	let browseData = $state<HostBrowseResponse | null>(null);
+
 	// Inline Auth State (if user is not yet Admin)
 	let authGateMode = $state<'login' | 'bootstrap'>('login');
 	let loginUsername = $state('admin');
@@ -40,8 +47,32 @@
 		if (isOpen) {
 			errorMessage = null;
 			authGateMode = auth.bootstrapPending ? 'bootstrap' : 'login';
+			if (auth.isAdmin && !browseData) {
+				void loadHostDirectory();
+			}
 		}
 	});
+
+	async function loadHostDirectory(targetPath?: string) {
+		browseLoading = true;
+		browseError = null;
+		try {
+			browseData = await storageApi.browseHost(targetPath);
+		} catch (err: any) {
+			browseError = err?.message || 'Unable to list host folders';
+		} finally {
+			browseLoading = false;
+		}
+	}
+
+	function selectFolderPath(selectedPath: string, suggestedLabel?: string) {
+		path = selectedPath;
+		if (!name.trim()) {
+			const cleanSegments = selectedPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+			const tail = cleanSegments[cleanSegments.length - 1];
+			name = suggestedLabel || tail || 'Media Library';
+		}
+	}
 
 	// Client-side forbidden path detection mirroring containment.rs
 	let isPathSuspicious = $derived.by(() => {
@@ -362,14 +393,109 @@
 						required={true}
 					/>
 
-					<!-- Directory Path -->
+					<!-- Directory Path + Visual Drive & Folder Browser -->
 					<div class="flex flex-col gap-2">
-						<Input
-							label="Host Directory Canonical Path"
-							placeholder="e.g. D:\Media (Windows), /mnt/storage (Linux), or /storage (Docker)"
-							bind:value={path}
-							required={true}
-						/>
+						<div class="flex items-end gap-2">
+							<div class="flex-1">
+								<Input
+									label="Host Directory Canonical Path"
+									placeholder="e.g. D:\Media (Windows), /mnt/storage (Linux), or /storage (Docker)"
+									bind:value={path}
+									required={true}
+								/>
+							</div>
+							<Button
+								variant="secondary"
+								size="sm"
+								type="button"
+								onclick={() => {
+									showFolderBrowser = !showFolderBrowser;
+									if (showFolderBrowser && !browseData) {
+										void loadHostDirectory();
+									}
+								}}
+							>
+								{showFolderBrowser ? 'Hide Browser' : 'Browse Folders'}
+							</Button>
+						</div>
+
+						{#if showFolderBrowser}
+							<div class="rounded-xl border border-edge bg-surface-inset p-3 flex flex-col gap-2.5">
+								<div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-edge">
+									<div class="flex items-center gap-1.5 min-w-0">
+										<button
+											type="button"
+											onclick={() => void loadHostDirectory()}
+											class="px-2 py-1 rounded-md text-[11px] font-semibold bg-surface-elevated border border-edge text-ink-secondary hover:text-ink"
+										>
+											Drives
+										</button>
+										{#if browseData?.current_path}
+											<button
+												type="button"
+												onclick={() => void loadHostDirectory(browseData?.parent_path ?? undefined)}
+												class="px-2 py-1 rounded-md text-[11px] font-semibold bg-surface-elevated border border-edge text-ink-secondary hover:text-ink"
+											>
+												↑ Up
+											</button>
+											<span class="text-[11px] font-mono text-accent truncate" title={browseData.current_path}>
+												{browseData.current_path}
+											</span>
+										{:else}
+											<span class="text-[11px] text-ink-muted">Click a drive or library folder below</span>
+										{/if}
+									</div>
+									{#if browseData?.current_path}
+										<Button
+											type="button"
+											variant="primary"
+											size="sm"
+											disabled={!browseData.can_enroll_current}
+											onclick={() => browseData?.current_path && selectFolderPath(browseData.current_path)}
+										>
+											{browseData.can_enroll_current ? 'Use This Folder' : 'Pick a Subfolder'}
+										</Button>
+									{/if}
+								</div>
+
+								{#if browseLoading}
+									<div class="py-4 text-center text-xs text-ink-muted">Loading host folders...</div>
+								{:else if browseError}
+									<div class="text-xs text-status-danger">{browseError}</div>
+								{:else if browseData && browseData.entries.length > 0}
+									<div class="max-h-44 overflow-y-auto flex flex-col gap-1 pr-1">
+										{#each browseData.entries as entry (entry.path)}
+											<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-surface-elevated border border-transparent hover:border-edge transition-colors">
+												<button
+													type="button"
+													onclick={() => void loadHostDirectory(entry.path)}
+													class="flex items-center gap-2 text-left min-w-0 flex-1"
+												>
+													<span class="text-xs {entry.is_drive_root ? 'text-accent' : 'text-amber-400'}">
+														{entry.is_drive_root ? '💽' : '📁'}
+													</span>
+													<span class="text-xs text-ink font-medium truncate">{entry.name}</span>
+													{#if entry.is_forbidden}
+														<Badge variant="warning" size="sm">Open Folder</Badge>
+													{/if}
+												</button>
+												{#if !entry.is_forbidden}
+													<button
+														type="button"
+														onclick={() => selectFolderPath(entry.path, entry.name.replace(/^(User|Home)\s+/, ''))}
+														class="px-2 py-0.5 rounded text-[11px] font-semibold bg-accent/15 text-accent hover:bg-accent hover:text-accent-ink transition-colors"
+													>
+														Select
+													</button>
+												{/if}
+											</div>
+										{/each}
+									</div>
+								{:else}
+									<div class="py-3 text-center text-xs text-ink-muted">No subfolders inside this directory. Click "Use This Folder" above to select it.</div>
+								{/if}
+							</div>
+						{/if}
 
 						<!-- Quick-Fill Presets -->
 						<div class="flex flex-col gap-1.5 pt-1">

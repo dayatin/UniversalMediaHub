@@ -19,6 +19,7 @@ pub mod metrics;
 pub mod pairing;
 pub mod photos_ops;
 pub mod relay;
+pub mod remote_access;
 pub mod shares;
 pub mod storage;
 pub mod streaming;

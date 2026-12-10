@@ -42,7 +42,7 @@ Run `umh-host --help` for built-in usage output.
 ### B. Persistence, Database & Paths
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `UMH_DATA_DIR` | `data/host` | Directory holding `umh.db`, `umh.db-wal`, `identity.seed`, `setup_token.txt` (when `UMH_DATA_DIR` is set), and `backups/`. |
+| `UMH_DATA_DIR` | `data/host` | Directory holding `umh.db`, `umh.db-wal`, `identity.seed`, `remote_access.json`, `setup_token.txt` (when `UMH_DATA_DIR` is set), and `backups/`. |
 | `UMH_ARTWORK_DIR` | `data/artwork` | Disk cache directory storing extracted poster/fanart and downloaded metadata artwork. |
 | `UMH_SCRATCH_ROOT` | System temp / `.umh-scratch` | Root directory for ephemeral HLS segments, trickplay JPEG frames, and bounded segment cache. |
 | `UMH_TRANSCODE_CACHE_MB` | `256` (capped `<= 512`) | Maximum disk size in MiB for the bounded LRU HLS transcode segment cache (`X-UMH-Segment-Cache`). |
@@ -98,7 +98,45 @@ Run `umh-host --help` for built-in usage output.
 
 ---
 
-## 3. `umh-relay` & `umh-cli` Configuration
+## 3. Remote Access, Visual Onboarding & Client App Configuration
+
+### A. Canonical Domain Persistence (`remote_access.json` vs `UMH_PUBLIC_URL`)
+UMH resolves its advertised canonical Hub URL in strict precedence order:
+1. **`UMH_PUBLIC_URL`** environment variable (if set and non-empty),
+2. **`<UMH_DATA_DIR>/remote_access.json`** (`public_url` persisted atomically via **Apps & Hub → Remote Access & Single-Domain Setup** or `PUT /api/v1/admin/remote-access`),
+3. Derived bind address (`http://127.0.0.1:<port>`).
+
+This resolved canonical URL is embedded automatically inside generated Quick-Connect links (`umh://connect?url=...&code=...`), pairing QR payloads, and federation invites.
+
+### B. Visual Onboarding & Remote Access API Endpoints
+| Endpoint | Auth | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/v1/storage/browse-host?path=...` | `RequireAdmin` | Lists host drives, quick media folders, and safe child subdirectories for the Web UI folder picker (`is_forbidden` marks OS-restricted system roots). |
+| `GET /api/v1/system/remote-access` | `RequireAdmin` | Inspects `bind_addr`, local Wi-Fi IPv4 LAN URL, live Tailscale CLI state (`MagicDNS`, `CertDomains`, `tailscale serve`), and step-by-step setup hints. |
+| `PUT /api/v1/admin/remote-access` | `RequireSuperAdmin` | Normalizes bare domains (defaults non-local hosts to `https://`), saves `<UMH_DATA_DIR>/remote_access.json`, updates federation advertise URL, and records an audit event. |
+| `POST /api/v1/admin/remote-access/apply-tailscale` | `RequireSuperAdmin` | Executes `tailscale serve --bg <port>` on the host (returns exact Administrator CLI command if host elevation is required). |
+| `POST /api/v1/pairing/quick-connect` | Authenticated (non-Guest) | Issues a 5-minute single-use `XXXX-XXXX` code and `umh://connect?url=...&code=...` onboarding URI for scannable QR / copy-paste linking. |
+| `POST /api/v1/pairing/quick-connect/claim` | Public (rate-limited) | Redeems a single-use `XXXX-XXXX` code from Mobile, Tablet, Android TV, or Desktop, enrolling the device and returning a `TokenPair`. |
+
+### C. Native Flutter App Configuration (`apps/mobile`, `apps/tv`, `apps/desktop`)
+- **Runtime Persistence (`packages/client_core`):** Entering a domain in **Hub Domain & Sign In** (or Desktop **Settings**) normalizes bare hostnames (`media.yourdomain.com` → `https://media.yourdomain.com`; LAN/localhost/CGNAT IPs → `http://...`), persists the URL in local SQLite (`umh_server_url`), updates `ApiClient` live without clearing active tokens, and restores it before auth/media initialization on every launch.
+- **Quick-Connect Deep-Link URI:** Clients accept `umh://connect?url=<ENCODED_HUB_URL>&code=<XXXX-XXXX>` directly inside the **Hub Domain & Sign In** dialog to configure both domain and authentication in one step.
+- **Compile-Time Default Override:** Pass `--dart-define=UMH_DEFAULT_SERVER_URL=<URL>` when building custom APKs/desktop binaries:
+  ```bash
+  flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com
+  ```
+
+### D. Windows & Tailscale Host Checklist
+- Run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) in an **Administrator PowerShell** to:
+  1. Set machine-wide `UMH_BIND_ADDR=0.0.0.0:8080`,
+  2. Open Windows Firewall inbound TCP port `8080`,
+  3. Enable `tailscale serve --bg 8080` when **HTTPS Certificates** are enabled on your tailnet (or display the Tailscale DNS settings URL), and
+  4. Optionally register auto-start via [install_service.ps1](../packaging/services/windows/install_service.ps1).
+- Disable automatic host sleep in **Windows Settings → System → Power & battery** when streaming remotely while away.
+
+---
+
+## 4. `umh-relay` & `umh-cli` Configuration
 
 ### `umh-relay` (Zero-Knowledge Blind Relay Daemon)
 Both `RELAY_*` and `UMH_RELAY_*` variable prefixes are accepted:
@@ -121,7 +159,7 @@ Both `RELAY_*` and `UMH_RELAY_*` variable prefixes are accepted:
 
 ---
 
-## 4. Production Hosting Recipes & Templates
+## 5. Production Hosting Recipes & Templates
 
 - **Environment Template:** Copy [umh.env.example](file:///g:/universalMediaHub/packaging/reverse-proxy/umh.env.example) to `.env` and lock down file permissions (`chmod 600 .env`).
 - **Docker Compose Profiles:**
@@ -134,5 +172,5 @@ Both `RELAY_*` and `UMH_RELAY_*` variable prefixes are accepted:
   - Strict `values.schema.json` enforces single-writer safety (`replicas: 1`) for `sqlite` & `litestream` S3 WAL replication and unlocks horizontal `Deployment` + `HPA` + `PDB` under `postgres` mode: [deploy/helm/umh/values.yaml](file:///g:/universalMediaHub/deploy/helm/umh/values.yaml) & [DEPLOYMENT_KUBERNETES_HA.md](file:///g:/universalMediaHub/docs/DEPLOYMENT_KUBERNETES_HA.md).
 - **Reverse Proxies & OS Services:**
   - Turnkey configs for Caddy, Nginx, Traefik: [packaging/reverse-proxy/](file:///g:/universalMediaHub/packaging/reverse-proxy/Caddyfile)
-  - Windows Service (`install_service.ps1`), Linux `systemd` (`umh-host.service`, `umh-relay.service`), and macOS `launchd` plists: [packaging/services/](file:///g:/universalMediaHub/packaging/services/systemd/umh-host.service)
+  - Windows One-Click Automated Setup (`setup-windows.ps1`), Windows Service (`install_service.ps1`), Linux `systemd` (`umh-host.service`, `umh-relay.service`), and macOS `launchd` plists: [packaging/services/](file:///g:/universalMediaHub/packaging/services/windows/setup-windows.ps1)
 - **Telemetry & Backups Runbook:** [DEPLOYMENT_OBSERVABILITY_BACKUPS.md](file:///g:/universalMediaHub/docs/DEPLOYMENT_OBSERVABILITY_BACKUPS.md)

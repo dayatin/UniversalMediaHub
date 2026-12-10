@@ -67,3 +67,12 @@ export interface DevicesListResponse {
 	devices: EnrolledDevice[];
 	total_count: number;
 }
+
+export interface QuickConnectCreateResponse {
+	code: string;
+	hub_url: string;
+	connect_uri: string;
+	username: string;
+	remaining_secs: number;
+	expires_at_epoch_secs: number;
+}

@@ -10,7 +10,8 @@ import type {
 	VerifyCodeResponse,
 	ApproveChallengeRequest,
 	DevicesListResponse,
-	EnrolledDevice
+	EnrolledDevice,
+	QuickConnectCreateResponse
 } from '../types/pairing';
 
 export class PairingApi {
@@ -92,6 +93,13 @@ export class PairingApi {
 		return api.delete<{ status: string; device_id: string }>(
 			`/api/v1/devices/${encodeURIComponent(deviceId)}`
 		);
+	}
+
+	/**
+	 * Creates a single-use 5-minute Quick-Connect code + `umh://connect?...` QR link for TV/mobile/desktop onboarding.
+	 */
+	async createQuickConnect(): Promise<QuickConnectCreateResponse> {
+		return api.post<QuickConnectCreateResponse>('/api/v1/pairing/quick-connect', {});
 	}
 }
 

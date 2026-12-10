@@ -4,7 +4,13 @@
  */
 
 import { api } from './client';
-import type { HealthStatus, PingResponse, SystemInfo } from '$lib/types/system';
+import type {
+	ApplyTailscaleResponse,
+	HealthStatus,
+	PingResponse,
+	RemoteAccessStatus,
+	SystemInfo
+} from '$lib/types/system';
 
 export const systemApi = {
 	/**
@@ -26,5 +32,29 @@ export const systemApi = {
 	 */
 	getHealth(): Promise<HealthStatus> {
 		return api.get<HealthStatus>('/health');
+	},
+
+	/**
+	 * Fetches host LAN, Tailscale MagicDNS, and canonical Hub domain diagnostics (Admin).
+	 */
+	getRemoteAccess(): Promise<RemoteAccessStatus> {
+		return api.get<RemoteAccessStatus>('/api/v1/system/remote-access');
+	},
+
+	/**
+	 * Saves the canonical Hub domain URL used across QR pairing links and federation (SuperAdmin).
+	 */
+	updateRemoteAccess(publicUrl: string, preferredMode?: string): Promise<RemoteAccessStatus> {
+		return api.put<RemoteAccessStatus>('/api/v1/admin/remote-access', {
+			public_url: publicUrl,
+			preferred_mode: preferredMode
+		});
+	},
+
+	/**
+	 * Attempts to configure `tailscale serve --bg <port>` automatically on the host (SuperAdmin).
+	 */
+	applyTailscaleServe(): Promise<ApplyTailscaleResponse> {
+		return api.post<ApplyTailscaleResponse>('/api/v1/admin/remote-access/apply-tailscale', {});
 	}
 };

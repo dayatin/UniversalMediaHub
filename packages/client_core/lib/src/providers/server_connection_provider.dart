@@ -102,6 +102,23 @@ String _stripTrailingSlash(String url) {
   return url.replaceFirst(RegExp(r'/+$'), '');
 }
 
+/// Parses an onboarding link or pasted QR payload (`umh://connect?url=...&code=...`).
+/// Returns null fields if `raw` is not a UMH connect URI.
+({String? url, String? code}) parseUmhConnectUri(String raw) {
+  final trimmed = raw.trim();
+  if (!trimmed.toLowerCase().startsWith('umh://')) {
+    return (url: null, code: null);
+  }
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed == null) return (url: null, code: null);
+  final rawUrl = parsed.queryParameters['url'];
+  final rawCode = parsed.queryParameters['code'];
+  return (
+    url: (rawUrl != null && rawUrl.trim().isNotEmpty) ? rawUrl.trim() : null,
+    code: (rawCode != null && rawCode.trim().isNotEmpty) ? rawCode.trim().toUpperCase() : null,
+  );
+}
+
 String _defaultSchemeForHost(String rawHostWithOptionalPort) {
   final hostOnly = rawHostWithOptionalPort
       .split('/')

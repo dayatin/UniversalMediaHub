@@ -159,6 +159,9 @@ pub struct AppState {
     /// Relay configuration and endpoints.
     /// Configured `UMH_RELAY_URL` control/data endpoints tracked for API & UI diagnostics.
     pub relay_config: Arc<RwLock<crate::routes::relay::RelayTunnelEndpointConfig>>,
+    /// Short-lived 5-minute single-use Quick-Connect codes for zero-password TV/mobile pairing.
+    pub quick_connect_codes:
+        Arc<RwLock<HashMap<String, crate::routes::pairing::QuickConnectCodeRecord>>>,
 }
 
 impl AppState {
@@ -273,6 +276,7 @@ impl AppState {
             relay_config: Arc::new(RwLock::new(
                 crate::routes::relay::RelayTunnelEndpointConfig::default(),
             )),
+            quick_connect_codes: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -363,7 +367,30 @@ impl AppState {
     /// Configures an explicit on-disk host data directory (`umh.db`, `identity.seed`, backups).
     pub fn with_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.data_dir = dir.into();
+        crate::routes::remote_access::apply_saved_settings_to_state(&self);
         self
+    }
+
+    /// Resolves the canonical Hub base URL used in QR links, client onboarding, and federation.
+    pub fn resolve_canonical_hub_url(&self) -> String {
+        if let Ok(env_url) = std::env::var("UMH_PUBLIC_URL") {
+            let trimmed = env_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if let Some(saved) = crate::routes::remote_access::load_settings(&self.data_dir) {
+            if let Some(url) = saved.public_url {
+                let trimmed = url.trim().trim_end_matches('/');
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        self.federation_advertise_url
+            .read()
+            .map(|g| g.trim_end_matches('/').to_string())
+            .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string())
     }
 
     /// Configures an explicit on-disk directory for cached poster/backdrop artwork.
