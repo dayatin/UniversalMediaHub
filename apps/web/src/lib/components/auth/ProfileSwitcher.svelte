@@ -4,6 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import PinModal from './PinModal.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { Profile } from '$lib/types/auth';
 
 	interface Props {
@@ -65,7 +66,13 @@
 </script>
 
 {#if isOpen}
-	<div class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
+	<div
+		class="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Profile Switcher"
+		use:focusTrap={{ onClose }}
+	>
 		<div class="w-full max-w-lg rounded-2xl border border-edge bg-surface p-6 sm:p-8 shadow-2xl flex flex-col gap-6">
 			<!-- Header -->
 			<div class="flex items-center justify-between pb-4 border-b border-edge">
@@ -135,7 +142,15 @@
 			<!-- Footer -->
 			<div class="flex items-center justify-between pt-4 border-t border-edge">
 				<Button variant="ghost" onclick={onClose}>Close</Button>
-				<Button variant="danger" onclick={() => auth.logout()}>Sign Out</Button>
+				<Button
+					variant="danger"
+					onclick={() => {
+						auth.logout();
+						onClose();
+					}}
+				>
+					Sign Out
+				</Button>
 			</div>
 		</div>
 	</div>

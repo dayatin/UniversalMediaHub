@@ -412,6 +412,9 @@ pub struct PlaybackRequestOptions {
     pub has_gpu_accel: bool,
     /// Explicit request to force video transcoding (e.g. debugging or testing).
     pub force_transcode: bool,
+    /// Opt-in server-side FFmpeg Lanczos/libplacebo upscaling filter hook (off by default).
+    #[serde(default)]
+    pub server_upscale: bool,
 }
 
 /// Deterministic 4-stage playback decision cascade outputs (`ADR-006`).

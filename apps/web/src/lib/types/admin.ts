@@ -145,3 +145,39 @@ export interface SystemRestartResponse {
 	delay_secs: number;
 	message: string;
 }
+
+export type AdminUserRole = 'super_admin' | 'host_admin' | 'standard_user' | 'guest_user';
+export type AdminUserStatus = 'active' | 'suspended';
+
+export interface AdminUserView {
+	id: string;
+	username: string;
+	role: AdminUserRole;
+	status: AdminUserStatus;
+	mfa_enabled: boolean;
+	created_at: number;
+	updated_at: number;
+	profile_count: number;
+	active_sessions: number;
+}
+
+export interface CreateAdminUserRequest {
+	username: string;
+	password: string;
+	role: AdminUserRole;
+	profile_name?: string;
+}
+
+export interface UpdateAdminUserRequest {
+	role?: AdminUserRole;
+	status?: AdminUserStatus;
+}
+
+export interface AdminResetPasswordRequest {
+	new_password: string;
+}
+
+export interface DeleteAdminUserResponse {
+	account_id: string;
+	deleted: boolean;
+}

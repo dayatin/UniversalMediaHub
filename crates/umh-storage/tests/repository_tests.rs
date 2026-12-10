@@ -496,3 +496,242 @@ async fn test_wal_checkpoint_manager() {
     db.close().await;
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_media_fts5_benchmark_10000_items_under_30ms() {
+    use std::time::Instant;
+    use umh_storage::{MediaFtsDocument, MediaSearchFilter, MediaSearchRepository};
+
+    let temp_dir = unique_temp_dir("umh_fts5_10k");
+    let db_path = temp_dir.join("test_fts5_10k.db");
+    let db = SqliteDb::open_and_migrate(&db_path).await.unwrap();
+    let repo = MediaSearchRepository::new(db.clone());
+
+    let mut docs = Vec::with_capacity(10_000);
+    for i in 0..10_000 {
+        let domain = match i % 4 {
+            0 => "Movie",
+            1 => "Series",
+            2 => "Track",
+            _ => "Photo",
+        };
+        let genre = if i % 5 == 0 {
+            "Sci-Fi, Action"
+        } else {
+            "Drama"
+        };
+        let year = Some(2000 + (i % 26));
+        let res = if i % 3 == 0 { "4K" } else { "1080p" };
+        let codec = if i % 2 == 0 { "hevc" } else { "h264" };
+        docs.push(MediaFtsDocument {
+            entity_id: format!("item_{i:05}"),
+            domain: domain.to_string(),
+            title: if i == 7777 {
+                "Hyperion Nebulae Documentary".to_string()
+            } else {
+                format!("Catalog Entry {i}")
+            },
+            sort_title: format!("catalog entry {i}"),
+            overview: format!("Full-text corpus summary for item {i} in archive."),
+            cast_crew: if i == 7777 {
+                "Elena Vance, Marcus Sterling".to_string()
+            } else {
+                "Cast Member".to_string()
+            },
+            genres: genre.to_string(),
+            tags: String::new(),
+            filename: format!("media_{i:05}.mkv"),
+            exif_meta: if domain == "Photo" {
+                "Sony ILCE-7M4 ISO400 Tokyo".to_string()
+            } else {
+                String::new()
+            },
+            release_year: year,
+            resolution: res.to_string(),
+            codec: codec.to_string(),
+            updated_at: 1_750_000_000 + i as i64,
+        });
+    }
+
+    repo.upsert_media_documents_batch(&docs).await.unwrap();
+    repo.add_tag(
+        "prof_admin",
+        "item_07777",
+        "must-watch",
+        "2026-12-09T00:00:00Z",
+    )
+    .await
+    .unwrap();
+
+    // Benchmark 20 repeated FTS5 BM25 + facet filter queries across 10,000 items
+    let mut latencies_ms = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let t0 = Instant::now();
+        let hits = repo
+            .query_media(&MediaSearchFilter {
+                q: Some("Hyperion Vance".to_string()),
+                domain: Some("Series".to_string()),
+                genre: Some("drama".to_string()),
+                year: Some(2000 + (7777 % 26)),
+                resolution: Some("1080p".to_string()),
+                tag: Some("must-watch".to_string()),
+                profile_id: Some("prof_admin".to_string()),
+                codec: Some("h264".to_string()),
+                limit: 25,
+            })
+            .await
+            .unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        latencies_ms.push(elapsed_ms);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entity_id, "item_07777");
+    }
+
+    latencies_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p95 = latencies_ms[18];
+    assert!(
+        p95 < 30.0,
+        "Expected 10k-item FTS5 + facet query p95 < 30ms, observed {p95:.2}ms"
+    );
+
+    db.close().await;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_collections_and_playlists_crud_reorder_and_profile_isolation() {
+    use umh_storage::{
+        CollectionsPlaylistsRepository, PersistedCollection, PersistedPlaylist, SqliteDb,
+    };
+
+    let temp_dir = unique_temp_dir("umh_collections_playlists_repo");
+    let db_path = temp_dir.join("test.db");
+    let db = SqliteDb::open_and_migrate(&db_path).await.unwrap();
+    let repo = CollectionsPlaylistsRepository::new(db.clone());
+
+    let col = PersistedCollection {
+        id: "col_scifi".to_string(),
+        profile_id: "prof_alice".to_string(),
+        name: "Sci-Fi Classics".to_string(),
+        description: "Space & cyberpunk vault".to_string(),
+        poster_media_id: None,
+        is_shared: false,
+        created_at: "2026-12-10T00:00:00Z".to_string(),
+        updated_at: "2026-12-10T00:00:00Z".to_string(),
+    };
+    repo.create_collection(&col).await.unwrap();
+    assert!(repo
+        .add_collection_item(
+            "prof_alice",
+            "col_scifi",
+            "mov_1",
+            "movie",
+            "2026-12-10T00:01:00Z"
+        )
+        .await
+        .unwrap());
+    assert!(repo
+        .add_collection_item(
+            "prof_alice",
+            "col_scifi",
+            "mov_2",
+            "movie",
+            "2026-12-10T00:02:00Z"
+        )
+        .await
+        .unwrap());
+    // Bob cannot add to or read Alice's collection
+    assert!(!repo
+        .add_collection_item(
+            "prof_bob",
+            "col_scifi",
+            "mov_3",
+            "movie",
+            "2026-12-10T00:03:00Z"
+        )
+        .await
+        .unwrap());
+    assert!(repo.list_collections("prof_bob").await.unwrap().is_empty());
+
+    assert!(repo
+        .reorder_collection_items(
+            "prof_alice",
+            "col_scifi",
+            &["mov_2".to_string(), "mov_1".to_string()],
+            "2026-12-10T00:04:00Z"
+        )
+        .await
+        .unwrap());
+    let alice_cols = repo.list_collections("prof_alice").await.unwrap();
+    assert_eq!(alice_cols.len(), 1);
+    assert_eq!(
+        alice_cols[0]
+            .items
+            .iter()
+            .map(|i| i.media_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["mov_2", "mov_1"]
+    );
+
+    // Playlists CRUD & reordering
+    let pl = PersistedPlaylist {
+        id: "pl_friday".to_string(),
+        profile_id: "prof_alice".to_string(),
+        name: "Friday Night Marathon".to_string(),
+        description: "Sequential video & music queue".to_string(),
+        media_domain: "mixed".to_string(),
+        created_at: "2026-12-10T00:00:00Z".to_string(),
+        updated_at: "2026-12-10T00:00:00Z".to_string(),
+    };
+    repo.create_playlist(&pl).await.unwrap();
+    let e1 = repo
+        .add_playlist_item(
+            "prof_alice",
+            "pl_friday",
+            "pli_1",
+            "ep_1",
+            "episode",
+            "2026-12-10T00:01:00Z",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let e2 = repo
+        .add_playlist_item(
+            "prof_alice",
+            "pl_friday",
+            "pli_2",
+            "mov_1",
+            "movie",
+            "2026-12-10T00:02:00Z",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(e1.position, 0);
+    assert_eq!(e2.position, 1);
+
+    assert!(repo
+        .reorder_playlist_items(
+            "prof_alice",
+            "pl_friday",
+            &["pli_2".to_string(), "pli_1".to_string()],
+            "2026-12-10T00:05:00Z",
+        )
+        .await
+        .unwrap());
+
+    assert!(!repo.delete_playlist("prof_bob", "pl_friday").await.unwrap());
+    let alice_pls = repo.list_playlists("prof_alice").await.unwrap();
+    assert_eq!(
+        alice_pls[0]
+            .items
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["pli_2", "pli_1"]
+    );
+
+    db.close().await;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

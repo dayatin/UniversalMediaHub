@@ -7,12 +7,20 @@
 //! - Zero-knowledge Layer 4 blind forwarding (`NFR-SEC-002`): relay never possesses private keys and forwards raw uninspectable byte streams.
 //! - Bandwidth rate-limiting and stream capacity governance (`NFR-PERF-006`).
 
+use crate::discovery::{hex_decode, hex_encode};
 use crate::error::{NetworkError, Result};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, Mutex};
 use umh_crypto::identity::DeviceIdentityKeypair;
+use umh_crypto::tunnel::EncryptedTunnelStream;
 
 /// Maximum buffer size allocated per direction (256 KB per NFR-RES-001).
 pub const RELAY_BUFFER_SIZE_PER_DIRECTION: usize = 256 * 1024;
@@ -310,11 +318,213 @@ impl Default for RelayConfig {
     }
 }
 
+/// Maximum line size accepted during relay control/data JSON handshakes.
+const MAX_CONTROL_LINE_BYTES: usize = 8192;
+
+fn epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn decode_fixed<const N: usize>(hex_str: &str, label: &str) -> Result<[u8; N]> {
+    let raw = hex_decode(hex_str)
+        .ok_or_else(|| NetworkError::Relay(format!("invalid hex encoding for {label}")))?;
+    raw.try_into()
+        .map_err(|_| NetworkError::Relay(format!("expected {N} bytes for {label}")))
+}
+
+/// Reads a single `\n`-terminated line up to `MAX_CONTROL_LINE_BYTES` byte-by-byte without
+/// buffering beyond `\n`, ensuring subsequent stream bytes belong cleanly to `EncryptedTunnelStream`.
+async fn read_header_line<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<String>> {
+    let mut line = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    loop {
+        let read_fut = reader.read(&mut byte);
+        let n = tokio::time::timeout(Duration::from_secs(10), read_fut)
+            .await
+            .map_err(|_| NetworkError::Relay("Timed out waiting for relay header".to_string()))??;
+        if n == 0 {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            return Err(NetworkError::Relay(
+                "Unexpected EOF before relay header newline".to_string(),
+            ));
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            if line.len() >= MAX_CONTROL_LINE_BYTES {
+                return Err(NetworkError::Relay(
+                    "Relay handshake header exceeded size cap".to_string(),
+                ));
+            }
+            line.push(byte[0]);
+        }
+    }
+    let s = String::from_utf8(line)
+        .map_err(|_| NetworkError::Relay("Non-UTF8 relay control header".to_string()))?;
+    Ok(Some(s))
+}
+
+async fn write_header_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result<()> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Wire message sent by a UMH Host over the outbound control channel to register with a Blind Relay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayControlRegister {
+    /// Host Ed25519 signing public key (32 bytes hex).
+    pub node_id_hex: String,
+    /// UTC epoch seconds at registration time.
+    pub timestamp: u64,
+    /// Random 16-byte nonce hex preventing signature replay.
+    pub nonce_hex: String,
+    /// Ed25519 signature over `UMH-RELAY-HOST-REG-V1 || node_id || timestamp_be || nonce`.
+    pub signature_hex: String,
+}
+
+impl RelayControlRegister {
+    fn canonical_bytes(node_id: &[u8; 32], timestamp: u64, nonce: &[u8; 16]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(80);
+        buf.extend_from_slice(b"UMH-RELAY-HOST-REG-V1");
+        buf.extend_from_slice(node_id);
+        buf.extend_from_slice(&timestamp.to_be_bytes());
+        buf.extend_from_slice(nonce);
+        buf
+    }
+
+    /// Creates and cryptographically signs a host control registration payload.
+    pub fn signed(keypair: &DeviceIdentityKeypair) -> Self {
+        let node_id = keypair.signing_public();
+        let timestamp = epoch_secs();
+        let mut nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let msg = Self::canonical_bytes(&node_id, timestamp, &nonce);
+        let sig = keypair.sign(&msg);
+        Self {
+            node_id_hex: hex_encode(&node_id),
+            timestamp,
+            nonce_hex: hex_encode(&nonce),
+            signature_hex: hex_encode(&sig),
+        }
+    }
+
+    /// Verifies the Ed25519 host signature and clock freshness, returning the host public key.
+    pub fn verify(&self, now_epoch: u64) -> Result<[u8; 32]> {
+        let skew = now_epoch.abs_diff(self.timestamp);
+        if skew > 300 {
+            return Err(NetworkError::Relay(format!(
+                "Host control registration timestamp skew {skew}s exceeds 300s"
+            )));
+        }
+        let node_id: [u8; 32] = decode_fixed(&self.node_id_hex, "node_id_hex")?;
+        let nonce: [u8; 16] = decode_fixed(&self.nonce_hex, "nonce_hex")?;
+        let sig: [u8; 64] = decode_fixed(&self.signature_hex, "signature_hex")?;
+        let msg = Self::canonical_bytes(&node_id, self.timestamp, &nonce);
+        DeviceIdentityKeypair::verify(&node_id, &msg, &sig)
+            .map_err(|e| NetworkError::Relay(format!("Invalid host control signature: {e}")))?;
+        Ok(node_id)
+    }
+}
+
+/// Server-to-Host control frame pushed down the persistent outbound control socket.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RelayControlCommand {
+    /// Registration acknowledgement from the relay.
+    Registered {
+        /// Configured concurrent stream cap on the relay.
+        max_streams: usize,
+    },
+    /// Notification to open a matching data socket for an incoming client admission ticket.
+    SessionOffer {
+        /// Unique rendezvous token (hex of single-use `ticket_id`).
+        rendezvous_id: String,
+        /// Ticket expiration epoch seconds.
+        expires_at: u64,
+    },
+    /// Periodic keep-alive ping frame.
+    Ping,
+}
+
+/// First JSON header sent on `data_port` to establish either a client pipe or a host rendezvous half.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum RelayDataOpen {
+    /// Incoming external client presenting a Hub-signed `RelayAdmissionTicket`.
+    Client {
+        /// Admission ticket issued by the Primary Hub.
+        ticket: RelayAdmissionTicket,
+    },
+    /// Outbound UMH Host answering a `SessionOffer`.
+    Host {
+        /// Matching `rendezvous_id` received on the control socket.
+        rendezvous_id: String,
+        /// Host Ed25519 public key (32 bytes hex).
+        node_id_hex: String,
+        /// Ed25519 signature over `UMH-RELAY-DATA-HOST-V1 || rendezvous_id || node_id`.
+        signature_hex: String,
+    },
+}
+
+impl RelayDataOpen {
+    fn host_sign_bytes(rendezvous_id: &str, node_id: &[u8; 32]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(64 + rendezvous_id.len());
+        buf.extend_from_slice(b"UMH-RELAY-DATA-HOST-V1");
+        buf.extend_from_slice(rendezvous_id.as_bytes());
+        buf.extend_from_slice(node_id);
+        buf
+    }
+
+    /// Creates a signed `RelayDataOpen::Host` header answering a relay rendezvous offer.
+    pub fn signed_host(rendezvous_id: String, keypair: &DeviceIdentityKeypair) -> Self {
+        let node_id = keypair.signing_public();
+        let msg = Self::host_sign_bytes(&rendezvous_id, &node_id);
+        let sig = keypair.sign(&msg);
+        Self::Host {
+            rendezvous_id,
+            node_id_hex: hex_encode(&node_id),
+            signature_hex: hex_encode(&sig),
+        }
+    }
+}
+
+/// Status acknowledgement written by the relay on `data_port` immediately before zero-knowledge forwarding.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayDataReady {
+    /// `"ready"` on success or `"error"` on rejection.
+    pub status: String,
+    /// Optional human-readable error message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+struct RegisteredHostEntry {
+    conn_seq: u64,
+    offer_tx: mpsc::Sender<RelayControlCommand>,
+}
+
+struct PendingRendezvousEntry {
+    expected_node_id: [u8; 32],
+    host_tx: oneshot::Sender<TcpStream>,
+}
+
 /// Standalone zero-knowledge blind relay server.
 pub struct RelayServer {
     config: RelayConfig,
-    session_manager: std::sync::Arc<tokio::sync::Mutex<RelaySessionManager>>,
-    bridge: std::sync::Arc<RelayBridge>,
+    session_manager: Arc<Mutex<RelaySessionManager>>,
+    bridge: Arc<RelayBridge>,
+    registered_hosts: Arc<RwLock<HashMap<[u8; 32], RegisteredHostEntry>>>,
+    pending_rendezvous: Arc<Mutex<HashMap<String, PendingRendezvousEntry>>>,
+    total_bytes_forwarded: Arc<AtomicU64>,
+    next_conn_seq: Arc<AtomicU64>,
 }
 
 impl RelayServer {
@@ -324,10 +534,12 @@ impl RelayServer {
         let buffer_size = config.buffer_size_kb * 1024;
         Self {
             config,
-            session_manager: std::sync::Arc::new(tokio::sync::Mutex::new(
-                RelaySessionManager::new(max_streams),
-            )),
-            bridge: std::sync::Arc::new(RelayBridge::new(buffer_size)),
+            session_manager: Arc::new(Mutex::new(RelaySessionManager::new(max_streams))),
+            bridge: Arc::new(RelayBridge::new(buffer_size)),
+            registered_hosts: Arc::new(RwLock::new(HashMap::new())),
+            pending_rendezvous: Arc::new(Mutex::new(HashMap::new())),
+            total_bytes_forwarded: Arc::new(AtomicU64::new(0)),
+            next_conn_seq: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -337,13 +549,23 @@ impl RelayServer {
     }
 
     /// Shared session manager.
-    pub fn session_manager(&self) -> std::sync::Arc<tokio::sync::Mutex<RelaySessionManager>> {
-        std::sync::Arc::clone(&self.session_manager)
+    pub fn session_manager(&self) -> Arc<Mutex<RelaySessionManager>> {
+        Arc::clone(&self.session_manager)
     }
 
     /// Reference to the underlying bridge.
     pub fn bridge(&self) -> &RelayBridge {
         &self.bridge
+    }
+
+    /// Number of UMH Hosts currently holding an active outbound control tunnel.
+    pub fn registered_host_count(&self) -> usize {
+        self.registered_hosts.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    /// Total bidirectional ciphertext bytes forwarded across all relay streams.
+    pub fn total_bytes_forwarded(&self) -> u64 {
+        self.total_bytes_forwarded.load(Ordering::Relaxed)
     }
 
     /// Forward streams between client and host under capacity management.
@@ -364,6 +586,12 @@ impl RelayServer {
 
         // 2. Perform zero-knowledge forwarding
         let result = self.bridge.forward_streams(client, host).await;
+        if let Ok(ref metrics) = result {
+            self.total_bytes_forwarded.fetch_add(
+                metrics.bytes_client_to_host + metrics.bytes_host_to_client,
+                Ordering::Relaxed,
+            );
+        }
 
         // 3. Release stream slot
         {
@@ -379,9 +607,8 @@ impl RelayServer {
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        let control_addr =
-            std::net::SocketAddr::new(self.config.bind_addr, self.config.control_port);
-        let data_addr = std::net::SocketAddr::new(self.config.bind_addr, self.config.data_port);
+        let control_addr = SocketAddr::new(self.config.bind_addr, self.config.control_port);
+        let data_addr = SocketAddr::new(self.config.bind_addr, self.config.data_port);
 
         let control_listener = tokio::net::TcpListener::bind(control_addr).await?;
         let data_listener = tokio::net::TcpListener::bind(data_addr).await?;
@@ -404,8 +631,15 @@ impl RelayServer {
                 }
                 res = control_listener.accept() => {
                     match res {
-                        Ok((_socket, peer_addr)) => {
+                        Ok((socket, peer_addr)) => {
+                            let _ = socket.set_nodelay(true);
                             tracing::debug!(peer = %peer_addr, "Accepted relay control connection");
+                            let hosts = Arc::clone(&self.registered_hosts);
+                            let seq = self.next_conn_seq.fetch_add(1, Ordering::Relaxed);
+                            let max_streams = self.config.max_streams;
+                            tokio::spawn(async move {
+                                handle_control_connection(socket, hosts, seq, max_streams).await;
+                            });
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "Failed to accept control connection");
@@ -414,8 +648,25 @@ impl RelayServer {
                 }
                 res = data_listener.accept() => {
                     match res {
-                        Ok((_socket, peer_addr)) => {
+                        Ok((socket, peer_addr)) => {
+                            let _ = socket.set_nodelay(true);
                             tracing::debug!(peer = %peer_addr, "Accepted relay data connection");
+                            let hosts = Arc::clone(&self.registered_hosts);
+                            let rendezvous = Arc::clone(&self.pending_rendezvous);
+                            let session_mgr = Arc::clone(&self.session_manager);
+                            let bridge = Arc::clone(&self.bridge);
+                            let total_bytes = Arc::clone(&self.total_bytes_forwarded);
+                            tokio::spawn(async move {
+                                handle_data_connection(
+                                    socket,
+                                    hosts,
+                                    rendezvous,
+                                    session_mgr,
+                                    bridge,
+                                    total_bytes,
+                                )
+                                .await;
+                            });
                         }
                         Err(err) => {
                             tracing::warn!(error = %err, "Failed to accept data connection");
@@ -427,6 +678,547 @@ impl RelayServer {
 
         Ok(())
     }
+}
+
+async fn handle_control_connection(
+    mut socket: TcpStream,
+    registered_hosts: Arc<RwLock<HashMap<[u8; 32], RegisteredHostEntry>>>,
+    conn_seq: u64,
+    max_streams: usize,
+) {
+    let header_line = match read_header_line(&mut socket).await {
+        Ok(Some(line)) if !line.trim().is_empty() => line,
+        _ => return,
+    };
+    let reg: RelayControlRegister = match serde_json::from_str(&header_line) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "Malformed relay host registration JSON");
+            return;
+        }
+    };
+    let node_id = match reg.verify(epoch_secs()) {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(error = %e, "Rejected unauthenticated relay host control registration");
+            return;
+        }
+    };
+
+    let (offer_tx, mut offer_rx) = mpsc::channel::<RelayControlCommand>(64);
+    if let Ok(mut guard) = registered_hosts.write() {
+        guard.insert(node_id, RegisteredHostEntry { conn_seq, offer_tx });
+    }
+
+    let ack = RelayControlCommand::Registered { max_streams };
+    if let Ok(line) = serde_json::to_string(&ack) {
+        if write_header_line(&mut socket, &line).await.is_err() {
+            cleanup_registered_host(&registered_hosts, &node_id, conn_seq);
+            return;
+        }
+    }
+
+    let (mut sock_read, mut sock_write) = tokio::io::split(socket);
+    let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
+    ping_interval.tick().await;
+    let mut eof_buf = [0u8; 64];
+
+    loop {
+        tokio::select! {
+            cmd = offer_rx.recv() => {
+                let Some(cmd) = cmd else {
+                    break;
+                };
+                let Ok(line) = serde_json::to_string(&cmd) else {
+                    continue;
+                };
+                if write_header_line(&mut sock_write, &line).await.is_err() {
+                    break;
+                }
+            }
+            _ = ping_interval.tick() => {
+                if let Ok(line) = serde_json::to_string(&RelayControlCommand::Ping) {
+                    if write_header_line(&mut sock_write, &line).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            read_res = sock_read.read(&mut eof_buf) => {
+                match read_res {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+
+    cleanup_registered_host(&registered_hosts, &node_id, conn_seq);
+}
+
+fn cleanup_registered_host(
+    registered_hosts: &Arc<RwLock<HashMap<[u8; 32], RegisteredHostEntry>>>,
+    node_id: &[u8; 32],
+    conn_seq: u64,
+) {
+    if let Ok(mut guard) = registered_hosts.write() {
+        if let Some(entry) = guard.get(node_id) {
+            if entry.conn_seq == conn_seq {
+                guard.remove(node_id);
+            }
+        }
+    }
+}
+
+async fn send_data_error(socket: &mut TcpStream, msg: &str) {
+    let payload = RelayDataReady {
+        status: "error".to_string(),
+        error: Some(msg.to_string()),
+    };
+    if let Ok(line) = serde_json::to_string(&payload) {
+        let _ = write_header_line(socket, &line).await;
+    }
+}
+
+async fn handle_data_connection(
+    mut socket: TcpStream,
+    registered_hosts: Arc<RwLock<HashMap<[u8; 32], RegisteredHostEntry>>>,
+    pending_rendezvous: Arc<Mutex<HashMap<String, PendingRendezvousEntry>>>,
+    session_manager: Arc<Mutex<RelaySessionManager>>,
+    bridge: Arc<RelayBridge>,
+    total_bytes_forwarded: Arc<AtomicU64>,
+) {
+    let header_line = match read_header_line(&mut socket).await {
+        Ok(Some(line)) if !line.trim().is_empty() => line,
+        _ => return,
+    };
+    let open: RelayDataOpen = match serde_json::from_str(&header_line) {
+        Ok(o) => o,
+        Err(e) => {
+            send_data_error(&mut socket, &format!("Invalid relay open header: {e}")).await;
+            return;
+        }
+    };
+
+    match open {
+        RelayDataOpen::Host {
+            rendezvous_id,
+            node_id_hex,
+            signature_hex,
+        } => {
+            let Ok(node_id) = decode_fixed::<32>(&node_id_hex, "node_id_hex") else {
+                send_data_error(&mut socket, "Invalid host node_id_hex").await;
+                return;
+            };
+            let Ok(sig) = decode_fixed::<64>(&signature_hex, "signature_hex") else {
+                send_data_error(&mut socket, "Invalid host signature_hex").await;
+                return;
+            };
+            let msg = RelayDataOpen::host_sign_bytes(&rendezvous_id, &node_id);
+            if DeviceIdentityKeypair::verify(&node_id, &msg, &sig).is_err() {
+                send_data_error(
+                    &mut socket,
+                    "Host data channel signature verification failed",
+                )
+                .await;
+                return;
+            }
+            let entry = {
+                let mut guard = pending_rendezvous.lock().await;
+                guard.remove(&rendezvous_id)
+            };
+            let Some(pending) = entry else {
+                send_data_error(&mut socket, "Unknown or expired rendezvous ID").await;
+                return;
+            };
+            if pending.expected_node_id != node_id {
+                send_data_error(&mut socket, "Target host node mismatch").await;
+                return;
+            }
+            let _ = pending.host_tx.send(socket);
+        }
+        RelayDataOpen::Client { ticket } => {
+            let now = epoch_secs();
+            {
+                let mut mgr = session_manager.lock().await;
+                if let Err(e) = mgr.validate_ticket(&ticket, now) {
+                    send_data_error(&mut socket, &format!("{e}")).await;
+                    return;
+                }
+            }
+
+            let offer_tx = {
+                registered_hosts
+                    .read()
+                    .ok()
+                    .and_then(|g| g.get(&ticket.target_node_id).map(|e| e.offer_tx.clone()))
+            };
+            let Some(offer_tx) = offer_tx else {
+                send_data_error(&mut socket, "Target UMH host is not connected to relay").await;
+                return;
+            };
+
+            let rendezvous_id = hex_encode(&ticket.ticket_id);
+            let (host_tx, host_rx) = oneshot::channel();
+            {
+                let mut guard = pending_rendezvous.lock().await;
+                guard.insert(
+                    rendezvous_id.clone(),
+                    PendingRendezvousEntry {
+                        expected_node_id: ticket.target_node_id,
+                        host_tx,
+                    },
+                );
+            }
+
+            if offer_tx
+                .send(RelayControlCommand::SessionOffer {
+                    rendezvous_id: rendezvous_id.clone(),
+                    expires_at: ticket.expires_at,
+                })
+                .await
+                .is_err()
+            {
+                pending_rendezvous.lock().await.remove(&rendezvous_id);
+                send_data_error(
+                    &mut socket,
+                    "Failed dispatching offer to host control channel",
+                )
+                .await;
+                return;
+            }
+
+            let mut host_socket = match tokio::time::timeout(Duration::from_secs(5), host_rx).await
+            {
+                Ok(Ok(hs)) => hs,
+                _ => {
+                    pending_rendezvous.lock().await.remove(&rendezvous_id);
+                    send_data_error(&mut socket, "Timed out waiting for host relay rendezvous")
+                        .await;
+                    return;
+                }
+            };
+
+            let ready = RelayDataReady {
+                status: "ready".to_string(),
+                error: None,
+            };
+            let ready_line =
+                serde_json::to_string(&ready).unwrap_or_else(|_| "{\"status\":\"ready\"}".into());
+            if write_header_line(&mut socket, &ready_line).await.is_err()
+                || write_header_line(&mut host_socket, &ready_line)
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+
+            {
+                let mut mgr = session_manager.lock().await;
+                if mgr.acquire_stream_slot().is_err() {
+                    return;
+                }
+            }
+            if let Ok(metrics) = bridge.forward_streams(&mut socket, &mut host_socket).await {
+                total_bytes_forwarded.fetch_add(
+                    metrics.bytes_client_to_host + metrics.bytes_host_to_client,
+                    Ordering::Relaxed,
+                );
+            }
+            session_manager.lock().await.release_stream_slot();
+        }
+    }
+}
+
+/// Parses `UMH_RELAY_URL` (`umh-relay://host:9090`, `umh-relay://host:9090?data_port=9091`, or `host:9090`)
+/// into resolved control & data TCP socket addresses.
+pub async fn resolve_relay_addrs(
+    relay_url: &str,
+    data_addr_override: Option<&str>,
+) -> Result<(SocketAddr, SocketAddr)> {
+    let trimmed = relay_url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("umh-relay://")
+        .or_else(|| trimmed.strip_prefix("relay://"))
+        .or_else(|| trimmed.strip_prefix("tcp://"))
+        .unwrap_or(trimmed);
+
+    let (authority, query) = without_scheme
+        .split_once('?')
+        .map_or((without_scheme, ""), |(a, q)| (a, q));
+    let host_port = authority.split('/').next().unwrap_or(authority);
+
+    let mut data_port_opt: Option<u16> = None;
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "data_port" {
+                data_port_opt = v.parse::<u16>().ok();
+            }
+        }
+    }
+
+    let control_addr = tokio::net::lookup_host(host_port)
+        .await
+        .map_err(|e| {
+            NetworkError::Relay(format!("Failed resolving relay host '{host_port}': {e}"))
+        })?
+        .next()
+        .ok_or_else(|| NetworkError::Relay(format!("No IP resolved for '{host_port}'")))?;
+
+    let data_addr = if let Some(ov) = data_addr_override.filter(|s| !s.trim().is_empty()) {
+        tokio::net::lookup_host(ov.trim())
+            .await
+            .map_err(|e| NetworkError::Relay(format!("Failed resolving relay data '{ov}': {e}")))?
+            .next()
+            .ok_or_else(|| NetworkError::Relay(format!("No IP resolved for '{ov}'")))?
+    } else {
+        let port = data_port_opt.unwrap_or_else(|| control_addr.port().saturating_add(1));
+        SocketAddr::new(control_addr.ip(), port)
+    };
+
+    Ok((control_addr, data_addr))
+}
+
+/// Dials through a zero-knowledge `umh-relay` data port and establishes an E2E encrypted tunnel to the target UMH Host.
+pub async fn dial_client_via_blind_relay(
+    relay_data_addr: SocketAddr,
+    ticket: RelayAdmissionTicket,
+    client_identity: &DeviceIdentityKeypair,
+    expected_host_signing_public: Option<[u8; 32]>,
+) -> Result<EncryptedTunnelStream> {
+    let mut socket = TcpStream::connect(relay_data_addr).await?;
+    let _ = socket.set_nodelay(true);
+
+    let open = RelayDataOpen::Client { ticket };
+    let open_line = serde_json::to_string(&open)
+        .map_err(|e| NetworkError::Relay(format!("Failed serializing relay open request: {e}")))?;
+    write_header_line(&mut socket, &open_line).await?;
+
+    let ready_line = read_header_line(&mut socket).await?.ok_or_else(|| {
+        NetworkError::Relay("Relay closed socket before ready signal".to_string())
+    })?;
+    let ready: RelayDataReady = serde_json::from_str(&ready_line)
+        .map_err(|e| NetworkError::Relay(format!("Invalid relay ready header: {e}")))?;
+    if ready.status != "ready" {
+        return Err(NetworkError::Relay(ready.error.unwrap_or_else(|| {
+            "Relay rejected client tunnel open".to_string()
+        })));
+    }
+
+    EncryptedTunnelStream::connect_client(socket, client_identity, expected_host_signing_public)
+        .await
+        .map_err(|e| NetworkError::Relay(format!("Encrypted tunnel handshake failed: {e}")))
+}
+
+/// Live callbacks/counters updated by the host outbound relay tunnel worker.
+#[derive(Debug, Default)]
+pub struct HostRelayTunnelTelemetry {
+    /// Whether an outbound control registration is currently active.
+    pub connected: std::sync::atomic::AtomicBool,
+    /// Active concurrent end-to-end encrypted data tunnels.
+    pub active_tunnels: AtomicU64,
+    /// Cumulative number of encrypted relay tunnels served.
+    pub total_tunnels_served: AtomicU64,
+    /// Cumulative plaintext bytes bridged across encrypted tunnels.
+    pub bytes_forwarded: AtomicU64,
+    /// Latest connection/heartbeat epoch seconds.
+    pub last_heartbeat_sec: AtomicU64,
+    /// Last error message recorded when reconnecting.
+    pub last_error: RwLock<Option<String>>,
+}
+
+impl HostRelayTunnelTelemetry {
+    /// Creates zero-initialized telemetry trackers.
+    #[must_use]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+}
+
+/// Runs a persistent outbound `umh-relay` control dialer for `umh-host`, automatically
+/// establishing E2E encrypted `EncryptedTunnelStream` sessions and bridging them to `local_http_addr`.
+pub async fn run_host_relay_dialer<F>(
+    control_addr: SocketAddr,
+    data_addr: SocketAddr,
+    local_http_addr: SocketAddr,
+    host_identity: Arc<DeviceIdentityKeypair>,
+    telemetry: Arc<HostRelayTunnelTelemetry>,
+    shutdown: F,
+) where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::pin!(shutdown);
+    let mut backoff_ms = 250u64;
+
+    loop {
+        let conn_res = tokio::select! {
+            _ = &mut shutdown => return,
+            res = run_single_relay_control_session(
+                control_addr,
+                data_addr,
+                local_http_addr,
+                Arc::clone(&host_identity),
+                Arc::clone(&telemetry),
+            ) => res,
+        };
+
+        telemetry.connected.store(false, Ordering::Relaxed);
+        match conn_res {
+            Ok(()) => {
+                backoff_ms = 250;
+                if let Ok(mut err_g) = telemetry.last_error.write() {
+                    *err_g = None;
+                }
+            }
+            Err(e) => {
+                if let Ok(mut err_g) = telemetry.last_error.write() {
+                    *err_g = Some(e.to_string());
+                }
+                tracing::debug!(error = %e, backoff_ms, "Relay control tunnel disconnected; retrying");
+            }
+        }
+
+        tokio::select! {
+            _ = &mut shutdown => return,
+            _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
+        }
+        backoff_ms = (backoff_ms * 2).min(10_000);
+    }
+}
+
+async fn run_single_relay_control_session(
+    control_addr: SocketAddr,
+    data_addr: SocketAddr,
+    local_http_addr: SocketAddr,
+    host_identity: Arc<DeviceIdentityKeypair>,
+    telemetry: Arc<HostRelayTunnelTelemetry>,
+) -> Result<()> {
+    let mut socket = TcpStream::connect(control_addr).await?;
+    let _ = socket.set_nodelay(true);
+
+    let reg = RelayControlRegister::signed(&host_identity);
+    let reg_line = serde_json::to_string(&reg)
+        .map_err(|e| NetworkError::Relay(format!("Failed serializing registration: {e}")))?;
+    write_header_line(&mut socket, &reg_line).await?;
+
+    let ack_line = read_header_line(&mut socket).await?.ok_or_else(|| {
+        NetworkError::Relay("Relay closed control channel during registration".into())
+    })?;
+    let ack: RelayControlCommand = serde_json::from_str(&ack_line)
+        .map_err(|e| NetworkError::Relay(format!("Invalid relay control ack: {e}")))?;
+    if !matches!(ack, RelayControlCommand::Registered { .. }) {
+        return Err(NetworkError::Relay(
+            "Unexpected initial relay control response".into(),
+        ));
+    }
+
+    telemetry.connected.store(true, Ordering::Relaxed);
+    telemetry
+        .last_heartbeat_sec
+        .store(epoch_secs(), Ordering::Relaxed);
+    if let Ok(mut err_g) = telemetry.last_error.write() {
+        *err_g = None;
+    }
+
+    while let Some(line) = read_header_line_long_lived(&mut socket).await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        telemetry
+            .last_heartbeat_sec
+            .store(epoch_secs(), Ordering::Relaxed);
+        let cmd: RelayControlCommand = serde_json::from_str(&line)
+            .map_err(|e| NetworkError::Relay(format!("Invalid relay control command: {e}")))?;
+        match cmd {
+            RelayControlCommand::SessionOffer { rendezvous_id, .. } => {
+                let kp = Arc::clone(&host_identity);
+                let tel = Arc::clone(&telemetry);
+                tokio::spawn(async move {
+                    tel.active_tunnels.fetch_add(1, Ordering::Relaxed);
+                    tel.total_tunnels_served.fetch_add(1, Ordering::Relaxed);
+                    let _ = handle_host_session_offer(
+                        data_addr,
+                        local_http_addr,
+                        rendezvous_id,
+                        kp,
+                        Arc::clone(&tel),
+                    )
+                    .await;
+                    tel.active_tunnels.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+            RelayControlCommand::Ping | RelayControlCommand::Registered { .. } => {}
+        }
+    }
+
+    Ok(())
+}
+
+async fn read_header_line_long_lived<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<String>> {
+    let mut line = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    loop {
+        let n = reader.read(&mut byte).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        if byte[0] != b'\r' {
+            if line.len() >= MAX_CONTROL_LINE_BYTES {
+                return Err(NetworkError::Relay(
+                    "Relay control command exceeded size cap".into(),
+                ));
+            }
+            line.push(byte[0]);
+        }
+    }
+    let s = String::from_utf8(line)
+        .map_err(|_| NetworkError::Relay("Non-UTF8 relay control command".into()))?;
+    Ok(Some(s))
+}
+
+async fn handle_host_session_offer(
+    data_addr: SocketAddr,
+    local_http_addr: SocketAddr,
+    rendezvous_id: String,
+    host_identity: Arc<DeviceIdentityKeypair>,
+    telemetry: Arc<HostRelayTunnelTelemetry>,
+) -> Result<()> {
+    let mut relay_sock = TcpStream::connect(data_addr).await?;
+    let _ = relay_sock.set_nodelay(true);
+
+    let open = RelayDataOpen::signed_host(rendezvous_id, &host_identity);
+    let open_line = serde_json::to_string(&open)
+        .map_err(|e| NetworkError::Relay(format!("Failed serializing host open: {e}")))?;
+    write_header_line(&mut relay_sock, &open_line).await?;
+
+    let ready_line = read_header_line(&mut relay_sock)
+        .await?
+        .ok_or_else(|| NetworkError::Relay("Relay closed host data socket prematurely".into()))?;
+    let ready: RelayDataReady = serde_json::from_str(&ready_line)
+        .map_err(|e| NetworkError::Relay(format!("Invalid host data ready header: {e}")))?;
+    if ready.status != "ready" {
+        return Err(NetworkError::Relay(
+            ready
+                .error
+                .unwrap_or_else(|| "Relay host rendezvous failed".to_string()),
+        ));
+    }
+
+    let mut tunnel = EncryptedTunnelStream::accept_host(relay_sock, &host_identity, None)
+        .await
+        .map_err(|e| NetworkError::Relay(format!("Host tunnel decrypt handshake failed: {e}")))?;
+    let mut local_sock = TcpStream::connect(local_http_addr).await?;
+    let _ = local_sock.set_nodelay(true);
+
+    let (c2h, h2c) = tokio::io::copy_bidirectional(&mut tunnel, &mut local_sock).await?;
+    telemetry
+        .bytes_forwarded
+        .fetch_add(c2h + h2c, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Operational health status of an enrolled blind relay node in a cluster pool.

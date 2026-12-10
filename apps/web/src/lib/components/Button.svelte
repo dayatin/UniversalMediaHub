@@ -9,6 +9,7 @@
 		class?: string;
 		title?: string;
 		ariaLabel?: string;
+		'data-testid'?: string;
 		type?: 'button' | 'submit' | 'reset';
 		onclick?: (event: MouseEvent) => void;
 		children?: Snippet;
@@ -22,6 +23,7 @@
 		class: className = '',
 		title,
 		ariaLabel,
+		'data-testid': dataTestId,
 		type = 'button',
 		onclick,
 		children
@@ -49,6 +51,7 @@
 	{type}
 	{title}
 	aria-label={ariaLabel}
+	data-testid={dataTestId}
 	disabled={disabled || loading}
 	{onclick}
 	class="{baseClasses} {sizeClasses[size]} {variantClasses[variant]} {className}"

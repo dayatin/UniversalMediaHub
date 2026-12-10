@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
 import '../theme/tv_theme.dart';
@@ -15,23 +16,76 @@ class TvHomeScreen extends ConsumerStatefulWidget {
 }
 
 class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
+  String _selectedCategory = 'All';
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(authNotifierProvider.notifier).initialize();
       ref.read(mediaNotifierProvider.notifier).loadAll();
+      ref.read(offlineModeProvider.notifier).initialize();
     });
   }
 
-  void _navigateToPlayer(String mediaId, String title, int duration) {
+  void _navigateToPlayer(
+    String mediaId,
+    String title,
+    int duration, {
+    int startPositionSeconds = 0,
+  }) {
     Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TvPlayerScreen(
           mediaId: mediaId,
           title: title,
+          startPositionSeconds: startPositionSeconds,
           durationSeconds: duration,
         ),
+      ),
+    );
+  }
+
+  void _showMovieInfoDialog(Movie movie) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: TvTheme.surface,
+        title: Text(movie.title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${movie.releaseYear ?? 'N/A'} • ${movie.resolution}${movie.isHdr ? ' • HDR' : ''}',
+              style: const TextStyle(color: TvTheme.accent, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              movie.overview ?? 'No synopsis indexed yet.',
+              style: const TextStyle(color: TvTheme.textSecondary),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+          ElevatedButton.icon(
+            autofocus: true,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: TvTheme.accent,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _navigateToPlayer(movie.id, movie.title, movie.durationSeconds);
+            },
+            icon: const Icon(Icons.play_arrow),
+            label: const Text('Play'),
+          ),
+        ],
       ),
     );
   }
@@ -51,7 +105,12 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
         title: item.title,
         subtitle: item.subtitle,
         progress: item.progress,
-        onSelect: () => _navigateToPlayer(item.mediaId, item.title, item.durationSeconds),
+        onSelect: () => _navigateToPlayer(
+          item.mediaId,
+          item.title,
+          item.durationSeconds,
+          startPositionSeconds: item.positionSeconds,
+        ),
       );
     }).toList();
 
@@ -66,103 +125,180 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
     }).toList();
 
     final seriesItems = mediaState.series.map((s) {
+      final firstEp = s.seasons.isNotEmpty && s.seasons.first.episodes.isNotEmpty
+          ? s.seasons.first.episodes.first
+          : null;
       return TvSwimlaneItem(
         id: s.id,
         title: s.title,
         subtitle: '${s.seasonsCount} Season${s.seasonsCount > 1 ? 's' : ''}',
-        onSelect: () => _navigateToPlayer(s.id, s.title, 3600),
+        onSelect: () => _navigateToPlayer(
+          firstEp?.id ?? s.id,
+          firstEp != null ? '${s.title} • ${firstEp.title}' : s.title,
+          firstEp?.durationSeconds ?? 3600,
+        ),
       );
     }).toList();
 
-    return Scaffold(
-      backgroundColor: TvTheme.background,
-      body: mediaState.isLoading
-          ? const Center(child: CircularProgressIndicator(color: TvTheme.accent))
-          : FocusTraversalGroup(
-              policy: ReadingOrderTraversalPolicy(),
-              child: ListView(
-                padding: const EdgeInsets.only(bottom: 60),
-                children: [
-                  // Top D-Pad Quick Actions Bar (respects overscan margins)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(hPadding, 20, hPadding, 12),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.live_tv, color: TvTheme.accent, size: 24),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Universal Media Hub TV',
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                              color: TvTheme.textPrimary,
-                            ),
-                          ),
-                        ),
-                        DPadFocusBuilder(
-                          onSelect: () {
-                            ref.read(mediaNotifierProvider.notifier).loadAll();
-                          },
-                          borderRadius: BorderRadius.circular(8),
-                          builder: (context, isFocused) => OutlinedButton.icon(
-                            onPressed: () {
-                              ref.read(mediaNotifierProvider.notifier).loadAll();
-                            },
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: isFocused ? TvTheme.accent : TvTheme.textPrimary,
-                              side: BorderSide(
-                                color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.mediaPlay): () {
+          if (spotlightMovie != null) {
+            _navigateToPlayer(
+              spotlightMovie.id,
+              spotlightMovie.title,
+              spotlightMovie.durationSeconds,
+            );
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.mediaPlayPause): () {
+          if (spotlightMovie != null) {
+            _navigateToPlayer(
+              spotlightMovie.id,
+              spotlightMovie.title,
+              spotlightMovie.durationSeconds,
+            );
+          }
+        },
+      },
+      child: Scaffold(
+        backgroundColor: TvTheme.background,
+        body: mediaState.isLoading
+            ? const Center(child: CircularProgressIndicator(color: TvTheme.accent))
+            : FocusTraversalGroup(
+                policy: ReadingOrderTraversalPolicy(),
+                child: ListView(
+                  padding: const EdgeInsets.only(bottom: 60),
+                  children: [
+                    const OfflineStatusBanner(accentColor: TvTheme.accent),
+                    // Top D-Pad Quick Actions Bar (respects overscan margins)
+                    FocusTraversalGroup(
+                      policy: ReadingOrderTraversalPolicy(),
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(hPadding, 20, hPadding, 8),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.live_tv, color: TvTheme.accent, size: 24),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Universal Media Hub TV',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                  color: TvTheme.textPrimary,
+                                ),
                               ),
                             ),
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: const Text('Refresh Library'),
-                          ),
+                            DPadFocusBuilder(
+                              onSelect: () {
+                                ref.read(mediaNotifierProvider.notifier).loadAll();
+                              },
+                              borderRadius: BorderRadius.circular(8),
+                              builder: (context, isFocused) => OutlinedButton.icon(
+                                onPressed: () {
+                                  ref.read(mediaNotifierProvider.notifier).loadAll();
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor:
+                                      isFocused ? TvTheme.accent : TvTheme.textPrimary,
+                                  side: BorderSide(
+                                    color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: const Text('Refresh Library'),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  ),
-
-                  // TV Hero Spotlight
-                  TvHeroSpotlight(
-                    movie: spotlightMovie,
-                    onPlay: spotlightMovie != null
-                        ? () => _navigateToPlayer(
-                              spotlightMovie.id,
-                              spotlightMovie.title,
-                              spotlightMovie.durationSeconds,
-                            )
-                        : null,
-                  ),
-
-                  // Continue Watching Swimlane
-                  if (continueWatchingItems.isNotEmpty)
-                    TvSwimlane(
-                      title: 'Continue Watching',
-                      items: continueWatchingItems,
-                      cardWidth: (260 * tvScale).roundToDouble(),
-                      cardHeight: (200 * tvScale).roundToDouble(),
+                      ),
                     ),
 
-                  // Movies Swimlane
-                  TvSwimlane(
-                    title: 'Featured Movies',
-                    items: moviesItems,
-                    cardWidth: (190 * tvScale).roundToDouble(),
-                    cardHeight: (270 * tvScale).roundToDouble(),
-                  ),
+                    // Leanback Category Filter Rail
+                    FocusTraversalGroup(
+                      policy: ReadingOrderTraversalPolicy(),
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(hPadding, 4, hPadding, 8),
+                        child: Wrap(
+                          spacing: 12,
+                          children: ['All', 'Movies', 'TV Shows'].map((cat) {
+                            final active = _selectedCategory == cat;
+                            return DPadFocusBuilder(
+                              onSelect: () => setState(() => _selectedCategory = cat),
+                              borderRadius: BorderRadius.circular(20),
+                              builder: (context, isFocused) => GestureDetector(
+                                onTap: () => setState(() => _selectedCategory = cat),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? TvTheme.accent
+                                        : (isFocused ? TvTheme.surfaceLight : TvTheme.surface),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Text(
+                                    cat,
+                                    style: TextStyle(
+                                      color: active ? Colors.black : TvTheme.textPrimary,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                    ),
 
-                  // Series Swimlane
-                  TvSwimlane(
-                    title: 'Popular TV Series',
-                    items: seriesItems,
-                    cardWidth: (190 * tvScale).roundToDouble(),
-                    cardHeight: (270 * tvScale).roundToDouble(),
-                  ),
-                ],
+                    // TV Hero Spotlight
+                    TvHeroSpotlight(
+                      movie: spotlightMovie,
+                      onPlay: spotlightMovie != null
+                          ? () => _navigateToPlayer(
+                                spotlightMovie.id,
+                                spotlightMovie.title,
+                                spotlightMovie.durationSeconds,
+                              )
+                          : null,
+                      onDetails: spotlightMovie != null
+                          ? () => _showMovieInfoDialog(spotlightMovie)
+                          : null,
+                    ),
+
+                    // Continue Watching Swimlane
+                    if (_selectedCategory == 'All' && continueWatchingItems.isNotEmpty)
+                      TvSwimlane(
+                        title: 'Continue Watching',
+                        items: continueWatchingItems,
+                        cardWidth: (260 * tvScale).roundToDouble(),
+                        cardHeight: (200 * tvScale).roundToDouble(),
+                      ),
+
+                    // Movies Swimlane
+                    if (_selectedCategory == 'All' || _selectedCategory == 'Movies')
+                      TvSwimlane(
+                        title: 'Featured Movies',
+                        items: moviesItems,
+                        cardWidth: (190 * tvScale).roundToDouble(),
+                        cardHeight: (270 * tvScale).roundToDouble(),
+                      ),
+
+                    // Series Swimlane
+                    if (_selectedCategory == 'All' || _selectedCategory == 'TV Shows')
+                      TvSwimlane(
+                        title: 'Popular TV Series',
+                        items: seriesItems,
+                        cardWidth: (190 * tvScale).roundToDouble(),
+                        cardHeight: (270 * tvScale).roundToDouble(),
+                      ),
+                  ],
+                ),
               ),
-            ),
+      ),
     );
   }
 }

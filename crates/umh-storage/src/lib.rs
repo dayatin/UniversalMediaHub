@@ -50,22 +50,35 @@ pub use containment::{
 pub use db::{SqliteDb, WalCheckpointMode, WalCheckpointResult};
 pub use local_provider::{guess_mime_type, LocalFileSystemVfs};
 pub use manager::{
-    EnrollRootRequest, StorageRootProbeResult, StorageRootView, StorageStudioManager,
-    StorageTelemetrySummary, UpdateRootRequest,
+    EnrollRootRequest, OsDiskVolumeStats, StorageRootProbeResult, StorageRootView,
+    StorageStudioManager, StorageTelemetrySummary, UpdateRootRequest,
 };
 pub use metadata::{
     StorageAccessMode, StorageCapabilities, StorageClass, StorageRootDescriptor, StorageRootId,
     VfsDirEntry, VfsFileType, VfsMetadata, VfsPath,
 };
-pub use migrations::{run_migrations, MIGRATOR};
+pub use migrations::{
+    inspect_migration_preflight, run_migrations, run_preflight_checks, MigrationPreflightReport,
+    MIGRATOR,
+};
 pub use mutation::{
     ActiveUploadSession, FileVersionRecord, MutationEngine, StagingSession, UploadManager,
     VersioningConfig,
 };
 pub use pool::{DbConfig, DualPool, PoolStats};
 pub use repository::{
-    AuditLogRecord, AuditLogRepository, FileBlobRecord, FileCatalogRepository, FileRecord,
-    SearchIndexRepository, SearchResultRecord, StorageRootRecord, StorageRootRepository,
-    WalCheckpointManager,
+    decode_f32_blob, encode_f32_blob, AiFaceDetectionInput, AiIndexStats, AiPhotoTagInput,
+    AiSemanticHit, AuditLogRecord, AuditLogRepository, CatalogStateRepository, CollectionWithItems,
+    CollectionsPlaylistsRepository, FederationRepository, FileBlobRecord, FileCatalogRepository,
+    FileRecord, HydratedFaceCluster, IdentityRepository, LocalAiRepository, MediaFtsDocument,
+    MediaFtsHit, MediaSearchFilter, MediaSearchRepository, PersistedAccountRecord,
+    PersistedAuditChainRecord, PersistedCatalogEntity, PersistedCollection,
+    PersistedCollectionItem, PersistedDeviceRecord, PersistedFavoriteRecord,
+    PersistedFederatedNode, PersistedMediaTag, PersistedPhotoAlbum, PersistedPhotoAlbumItem,
+    PersistedPlaylist, PersistedPlaylistItem, PersistedProfileRecord, PersistedRevocationRecord,
+    PersistedRootAclRecord, PersistedScannedMtime, PersistedSessionRecord, PersistedShareLink,
+    PersistedTrustedHub, PersistedWatchHistoryRecord, PhotoAlbumWithItems, PhotoAlbumsRepository,
+    PlaylistWithItems, RootAclRepository, SearchIndexRepository, SearchResultRecord,
+    ShareLinksRepository, StorageRootRecord, StorageRootRepository, WalCheckpointManager,
 };
 pub use vfs::{MemoryVfs, VirtualFileSystem};

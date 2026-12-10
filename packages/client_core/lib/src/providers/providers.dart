@@ -1,16 +1,45 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/api_client.dart';
 import '../cache/cache_repository.dart';
+import '../cache/drift_offline_cache.dart';
+import '../os/desktop_window_tray.dart';
+import '../playback/bridges/media_kit_bridge.dart';
+import '../playback/playback_engine.dart';
+import '../sync/download_manager.dart';
+import '../sync/offline_provider.dart';
+import '../sync/photo_backup_provider.dart';
 import 'auth_provider.dart';
 import 'storage_provider.dart';
 import 'media_provider.dart';
 import 'files_provider.dart';
 import 'player_provider.dart';
 
+typedef PlaybackBridgeFactory = NativePlaybackBridge Function();
+
 final serverUrlProvider = Provider<String>((ref) => 'http://127.0.0.1:8080');
 
 final cacheRepositoryProvider = Provider<OfflineCacheRepository>((ref) {
-  return InMemoryOfflineCacheRepository();
+  final repo = DriftOfflineCacheRepository();
+  ref.onDispose(() {
+    repo.close();
+  });
+  return repo;
+});
+
+final offlineDownloadManagerProvider = Provider<OfflineDownloadManager>((ref) {
+  final cache = ref.watch(cacheRepositoryProvider);
+  final manager = OfflineDownloadManager(cacheRepository: cache);
+  ref.onDispose(manager.dispose);
+  return manager;
+});
+
+final offlineModeProvider =
+    NotifierProvider<OfflineModeNotifier, OfflineModeState>(
+  OfflineModeNotifier.new,
+);
+
+final playbackBridgeFactoryProvider = Provider<PlaybackBridgeFactory>((ref) {
+  return () => MediaKitPlaybackBridge();
 });
 
 final apiClientProvider = Provider<ApiClient>((ref) {
@@ -27,3 +56,17 @@ final mediaNotifierProvider = NotifierProvider<MediaNotifier, MediaState>(MediaN
 final filesNotifierProvider = NotifierProvider<FilesNotifier, FilesState>(FilesNotifier.new);
 
 final playerNotifierProvider = NotifierProvider<PlayerNotifier, PlayerState>(PlayerNotifier.new);
+
+final desktopWindowTrayBridgeProvider = Provider<DesktopWindowTrayBridge>((ref) {
+  return MethodChannelDesktopWindowTrayBridge();
+});
+
+final desktopWindowTrayProvider =
+    NotifierProvider<DesktopWindowTrayNotifier, DesktopWindowState>(
+  DesktopWindowTrayNotifier.new,
+);
+
+final photoBackupProvider =
+    NotifierProvider<PhotoBackupNotifier, PhotoBackupState>(
+  PhotoBackupNotifier.new,
+);

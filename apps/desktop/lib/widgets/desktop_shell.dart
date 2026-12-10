@@ -20,9 +20,10 @@ class DesktopShell extends ConsumerStatefulWidget {
 class _DesktopShellState extends ConsumerState<DesktopShell> {
   int _selectedIndex = 0;
   bool _isSidebarExpanded = true;
+  final FocusNode _mediaSearchFocusNode = FocusNode();
 
   List<Widget> get _views => [
-        const DesktopMediaView(),
+        DesktopMediaView(searchFocusNode: _mediaSearchFocusNode),
         const DesktopFilesView(),
         const DesktopStorageView(),
         DesktopHubView(
@@ -32,17 +33,27 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
       ];
 
   @override
+  void dispose() {
+    _mediaSearchFocusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(authNotifierProvider.notifier).initialize();
       ref.read(mediaNotifierProvider.notifier).loadAll();
       ref.read(storageNotifierProvider.notifier).loadRoots();
+      ref.read(offlineModeProvider.notifier).initialize();
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final windowState = ref.watch(desktopWindowTrayProvider);
+    final trayNotifier = ref.read(desktopWindowTrayProvider.notifier);
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
@@ -55,6 +66,21 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
             setState(() => _selectedIndex = 3),
         const SingleActivator(LogicalKeyboardKey.digit5, control: true): () =>
             setState(() => _selectedIndex = 4),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+            setState(() => _isSidebarExpanded = !_isSidebarExpanded),
+        const SingleActivator(LogicalKeyboardKey.f11): () => trayNotifier.toggleFullscreen(),
+        const SingleActivator(LogicalKeyboardKey.keyM, control: true): () =>
+            trayNotifier.minimizeToTray(),
+        const SingleActivator(LogicalKeyboardKey.keyR, control: true): () {
+          ref.read(mediaNotifierProvider.notifier).loadAll();
+          ref.read(storageNotifierProvider.notifier).loadRoots();
+        },
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          setState(() => _selectedIndex = 0);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _mediaSearchFocusNode.requestFocus();
+          });
+        },
       },
       child: FocusTraversalGroup(
         policy: ReadingOrderTraversalPolicy(),
@@ -73,9 +99,32 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                   // Frameless Custom Titlebar
                   CustomTitlebar(
                     currentTier: ConnectionTier.directLan,
-                    onMinimize: () {},
-                    onMaximize: () {},
-                    onClose: () {},
+                    isMaximized: windowState.isMaximized,
+                    isMinimizedToTray: windowState.isMinimizedToTray,
+                    onMinimize: () => trayNotifier.minimizeWindow(),
+                    onMaximize: () => trayNotifier.toggleMaximize(),
+                    onMinimizeToTray: () => trayNotifier.minimizeToTray(),
+                    onClose: () => trayNotifier.handleClosePressed(),
+                    onQuit: () => trayNotifier.quitApplication(),
+                  ),
+                  if (windowState.isMinimizedToTray)
+                    MaterialBanner(
+                      backgroundColor: const Color(0xFF1F2937),
+                      leading: const Icon(Icons.notifications_active, color: Color(0xFF00E5FF)),
+                      content: const Text(
+                        'Universal Media Hub is minimized to the system tray (background server sync active).',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => trayNotifier.restoreFromTray(),
+                          child: const Text('Restore Window'),
+                        ),
+                      ],
+                    ),
+                  OfflineStatusBanner(
+                    accentColor: const Color(0xFF00E5FF),
+                    onOpenDownloads: () => setState(() => _selectedIndex = 4),
                   ),
                   // Main Body
                   Expanded(

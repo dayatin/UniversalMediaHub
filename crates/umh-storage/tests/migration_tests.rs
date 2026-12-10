@@ -44,16 +44,103 @@ async fn test_migration_execution_and_idempotency() {
         .await
         .expect("Subsequent migration run must be idempotent and succeed");
 
-    // 3. Verify _sqlx_migrations table has exactly 1 applied migration
+    // 3. Verify _sqlx_migrations table has all applied migrations (0001..0010)
     let migration_count: i64 = sqlx::query("SELECT COUNT(*) FROM _sqlx_migrations;")
         .fetch_one(db.read_pool())
         .await
         .unwrap()
         .get(0);
 
-    assert_eq!(migration_count, 1);
+    assert_eq!(migration_count, 10);
+
+    // 4. Pre-flight check after migration must report zero pending and no snapshot needed
+    let report = db
+        .preflight_check()
+        .await
+        .expect("preflight_check should succeed");
+    assert!(report.integrity_ok);
+    assert_eq!(report.current_version, 10);
+    assert_eq!(report.target_version, 10);
+    assert_eq!(report.pending_migrations, 0);
 
     db.close().await;
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_migration_preflight_snapshot_rollback_and_downgrade_guard() {
+    let temp_dir = unique_temp_dir("umh_mig_preflight_rollback");
+    let db_path = temp_dir.join("preflight.db");
+
+    // 1. Seed a database containing only initial migration v1 and an account row
+    let db = SqliteDb::open_file(&db_path).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
+            version BIGINT PRIMARY KEY,
+            description TEXT NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            success BOOLEAN NOT NULL,
+            checksum BLOB NOT NULL,
+            execution_time BIGINT NOT NULL
+        );",
+    )
+    .execute(db.write_pool())
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL);")
+        .execute(db.write_pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO accounts (id, username) VALUES ('acc-1', 'admin');")
+        .execute(db.write_pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (1, 'initial_schema', 1, X'00', 1);",
+    )
+    .execute(db.write_pool())
+    .await
+    .unwrap();
+
+    // 2. Pre-flight detects pending migrations (v2..v10) and creates a VACUUM INTO v1 snapshot
+    let report = umh_storage::run_preflight_checks(db.write_pool(), Some(&db_path))
+        .await
+        .expect("preflight snapshot should succeed");
+    assert_eq!(report.current_version, 1);
+    assert_eq!(report.target_version, 10);
+    assert_eq!(report.pending_migrations, 9);
+    let snap_path = report
+        .pre_upgrade_snapshot
+        .expect("expected pre-upgrade snapshot path");
+    assert!(std::path::Path::new(&snap_path).exists());
+
+    // 3. Simulate unsafe downgrade: pretend DB schema version is ahead of binary (v999 > 10)
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (999, 'future_schema', 1, X'00', 1);",
+    )
+    .execute(db.write_pool())
+    .await
+    .unwrap();
+
+    let err = db.preflight_check().await.unwrap_err().to_string();
+    assert!(err.contains("downgrade"));
+
+    // 4. Verify rollback restore from snapshot recovers clean pre-upgrade state
+    db.close().await;
+    std::fs::copy(&snap_path, &db_path).expect("rollback copy from snapshot should succeed");
+    let restored = SqliteDb::open_file(&db_path).await.unwrap();
+    let restored_report = restored.preflight_check().await.unwrap();
+    assert_eq!(restored_report.current_version, 1);
+    let username: String = sqlx::query("SELECT username FROM accounts WHERE id='acc-1';")
+        .fetch_one(restored.read_pool())
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(username, "admin");
+    restored.close().await;
+
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
@@ -75,10 +162,25 @@ async fn test_core_tables_existence_and_schema() {
         "file_blobs",
         "files",
         "file_search_index",
+        "media_fts_index",
+        "media_search_meta",
+        "media_user_tags",
         "file_trigram_index",
         "media_items",
         "watch_history",
         "audit_logs",
+        "auth_sessions",
+        "auth_revocations",
+        "catalog_entities",
+        "scanned_file_mtimes",
+        "profile_watch_history",
+        "user_favorites",
+        "audit_chain_records",
+        "root_acl_grants",
+        "media_collections",
+        "media_collection_items",
+        "media_playlists",
+        "media_playlist_items",
     ];
 
     for table in expected_tables {

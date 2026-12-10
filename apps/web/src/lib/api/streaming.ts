@@ -8,10 +8,18 @@ import type {
 	EvaluateDecisionResponse,
 	StartSessionRequest,
 	StreamingSession,
+	StreamingCapabilities,
 	HeartbeatResponse
 } from '../types/streaming';
 
 export class StreamingApi {
+	/**
+	 * Queries host hardware acceleration, segment cache, and upscaling capabilities.
+	 */
+	async getCapabilities(): Promise<StreamingCapabilities> {
+		return api.get<StreamingCapabilities>('/api/v1/streaming/capabilities');
+	}
+
 	/**
 	 * Evaluates the 4-stage decision cascade without starting an active session (`FR-STM-001`).
 	 */
@@ -54,7 +62,8 @@ export class StreamingApi {
 							selected_subtitle_index: req.options?.selected_subtitle_index ?? null,
 							bandwidth_limit_kbps: req.options?.max_bitrate_kbps ?? null,
 							has_gpu_accel: false,
-							force_transcode: req.options?.force_transcode ?? false
+							force_transcode: req.options?.force_transcode ?? false,
+							server_upscale: req.options?.server_upscale ?? false
 						},
 						duration_secs: req.duration_secs ?? null,
 						replace_session_id: req.replace_session_id ?? null,
@@ -157,6 +166,34 @@ export class StreamingApi {
 		const path = `/api/v1/streaming/subtitles/${encodeURIComponent(mediaId)}/${streamIndex}`;
 		const token = api.getAccessToken();
 		return token ? `${base}${path}?token=${encodeURIComponent(token)}` : `${base}${path}`;
+	}
+
+	/**
+	 * Quantizes timestamp into discrete trickplay bucket and constructs preview frame URL.
+	 */
+	getTrickplayUrl(mediaId: string, timeSecs: number, intervalSecs = 5): string {
+		const step = Math.min(Math.max(2, Math.round(intervalSecs)), 30);
+		const safeSecs = Number.isFinite(timeSecs) && timeSecs > 0 ? timeSecs : 0;
+		const bucket = Math.floor(safeSecs / step) * step;
+		const base = api.getBaseUrl();
+		const path = `/api/v1/streaming/trickplay/${encodeURIComponent(mediaId)}`;
+		const token = api.getAccessToken();
+		const qs = new URLSearchParams({ t: String(bucket), interval: String(step) });
+		if (token) qs.set('token', token);
+		return `${base}${path}?${qs.toString()}`;
+	}
+
+	/**
+	 * Constructs WebVTT trickplay cues index URL for a media item.
+	 */
+	getTrickplayCuesUrl(mediaId: string, intervalSecs = 5): string {
+		const step = Math.min(Math.max(2, Math.round(intervalSecs)), 30);
+		const base = api.getBaseUrl();
+		const path = `/api/v1/streaming/trickplay/${encodeURIComponent(mediaId)}/cues.vtt`;
+		const token = api.getAccessToken();
+		const qs = new URLSearchParams({ interval: String(step) });
+		if (token) qs.set('token', token);
+		return `${base}${path}?${qs.toString()}`;
 	}
 }
 

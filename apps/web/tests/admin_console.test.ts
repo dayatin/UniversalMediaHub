@@ -9,7 +9,9 @@ import type {
 	AuditRecord,
 	AuditChainVerificationResult,
 	ClearCachesResponse,
-	SystemRestartResponse
+	SystemRestartResponse,
+	AdminUserView,
+	DeleteAdminUserResponse
 } from '../src/lib/types/admin';
 
 const mockDashboard: AdminDashboardResponse = {
@@ -261,5 +263,66 @@ describe('Admin REST API Client (Subphase 2.2.8)', () => {
 		expect(res.delay_secs).toBe(5);
 
 		spy.mockRestore();
+	});
+
+	it('calls /api/v1/admin/users CRUD endpoints', async () => {
+		const mockUser: AdminUserView = {
+			id: 'acc_guest1',
+			username: 'guest_viewer',
+			role: 'guest_user',
+			status: 'active',
+			mfa_enabled: false,
+			created_at: 1700000000,
+			updated_at: 1700000000,
+			profile_count: 1,
+			active_sessions: 0
+		};
+
+		const getSpy = vi.spyOn(api, 'get').mockResolvedValue([mockUser]);
+		const listed = await adminApi.listUsers();
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/admin/users');
+		expect(listed).toHaveLength(1);
+		getSpy.mockRestore();
+
+		const postSpy = vi.spyOn(api, 'post').mockResolvedValue(mockUser);
+		await adminApi.createUser({
+			username: 'guest_viewer',
+			password: 'ValidPassword123!',
+			role: 'guest_user'
+		});
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/users', {
+			username: 'guest_viewer',
+			password: 'ValidPassword123!',
+			role: 'guest_user'
+		});
+		await adminApi.resetUserPassword('acc_guest1', 'UpdatedPass123!');
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/users/acc_guest1/reset-password', {
+			new_password: 'UpdatedPass123!'
+		});
+		postSpy.mockRestore();
+
+		const putSpy = vi.spyOn(api, 'put').mockResolvedValue({
+			...mockUser,
+			role: 'standard_user',
+			status: 'suspended'
+		});
+		const updated = await adminApi.updateUser('acc_guest1', {
+			role: 'standard_user',
+			status: 'suspended'
+		});
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/users/acc_guest1', {
+			role: 'standard_user',
+			status: 'suspended'
+		});
+		expect(updated.status).toBe('suspended');
+		putSpy.mockRestore();
+
+		const delSpy = vi
+			.spyOn(api, 'delete')
+			.mockResolvedValue({ account_id: 'acc_guest1', deleted: true } as DeleteAdminUserResponse);
+		const delRes = await adminApi.deleteUser('acc_guest1');
+		expect(delSpy).toHaveBeenCalledWith('/api/v1/admin/users/acc_guest1');
+		expect(delRes.deleted).toBe(true);
+		delSpy.mockRestore();
 	});
 });

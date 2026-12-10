@@ -9,7 +9,11 @@ import type {
 	StorageRootProbeResult,
 	StorageRootView,
 	StorageTelemetrySummary,
-	UpdateRootRequest
+	StorageAnalyticsResponse,
+	UpdateRootRequest,
+	RootAclGrant,
+	UpsertRootAclRequest,
+	AclPrincipalType
 } from '$lib/types/storage';
 
 export const storageApi = {
@@ -64,5 +68,47 @@ export const storageApi = {
 	 */
 	async getTelemetry(): Promise<StorageTelemetrySummary> {
 		return api.get<StorageTelemetrySummary>('/api/v1/storage/telemetry');
+	},
+
+	/**
+	 * Retrieves cached physical OS volume stats, category breakdown, largest files, and duplicate candidates.
+	 */
+	async getAnalytics(refresh = false): Promise<StorageAnalyticsResponse> {
+		const suffix = refresh ? '?refresh=true' : '';
+		return api.get<StorageAnalyticsResponse>(`/api/v1/storage/analytics${suffix}`);
+	},
+
+	/**
+	 * Forces a synchronous rebuild of cached Storage Analytics.
+	 */
+	async refreshAnalytics(): Promise<StorageAnalyticsResponse> {
+		return api.post<StorageAnalyticsResponse>('/api/v1/storage/analytics/refresh');
+	},
+
+	/**
+	 * Lists all ACL grants configured for a storage root (SuperAdmin only).
+	 */
+	async listRootAcls(rootId: string): Promise<RootAclGrant[]> {
+		return api.get<RootAclGrant[]>(`/api/v1/storage/roots/${encodeURIComponent(rootId)}/acl`);
+	},
+
+	/**
+	 * Upserts a principal ACL grant on a storage root (SuperAdmin only).
+	 */
+	async upsertRootAcl(rootId: string, data: UpsertRootAclRequest): Promise<RootAclGrant> {
+		return api.put<RootAclGrant>(`/api/v1/storage/roots/${encodeURIComponent(rootId)}/acl`, data);
+	},
+
+	/**
+	 * Deletes an ACL grant from a storage root (SuperAdmin only).
+	 */
+	async deleteRootAcl(
+		rootId: string,
+		principalType: AclPrincipalType,
+		principalId: string
+	): Promise<{ root_id: string; deleted: boolean }> {
+		return api.delete<{ root_id: string; deleted: boolean }>(
+			`/api/v1/storage/roots/${encodeURIComponent(rootId)}/acl/${encodeURIComponent(principalType)}/${encodeURIComponent(principalId)}`
+		);
 	}
 };

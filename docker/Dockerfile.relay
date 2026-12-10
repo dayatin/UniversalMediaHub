@@ -1,57 +1,36 @@
-# syntax=docker/dockerfile:1.4
+# syntax=docker/dockerfile:1.7
 # ==============================================================================
-# Universal Media Hub (UMH) — Zero-Knowledge Standalone Blind Relay Dockerfile
-# Multi-stage build producing an ultra-lightweight, non-root daemon container.
-#
-# Target Footprint: < 50 MB
-# Memory Bound:     <= 100 MB RSS (NFR-RES-001)
-# Storage Budget:   <= 30 GB Podman Budget (NFR-RES-005)
+# Universal Media Hub (UMH) — Zero-Knowledge Blind Relay Distroless Dockerfile
+# Multi-arch (linux/amd64, linux/arm64), non-root (UID 65532), < 30 MB runtime.
 # ==============================================================================
 
-# ------------------------------------------------------------------------------
-# Stage 1: Build Environment
-# ------------------------------------------------------------------------------
-FROM rust:1-bookworm AS builder
+FROM rust:1.86-bookworm AS builder
 
 WORKDIR /build
 
-# Pre-cache dependencies
 COPY Cargo.toml Cargo.lock deny.toml ./
 COPY crates/ crates/
 COPY services/ services/
 
-# Build standalone relay binary in release mode
-RUN cargo build --release --bin umh-relay
+RUN cargo build --release --bin umh-relay && \
+    strip /build/target/release/umh-relay
 
-# ------------------------------------------------------------------------------
-# Stage 2: Hardened Minimal Runtime
-# ------------------------------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder --chown=65532:65532 /build/target/release/umh-relay /usr/local/bin/umh-relay
 
-# Create unprivileged application user and group (UID/GID 10002)
-RUN groupadd -g 10002 umh-relay && \
-    useradd -u 10002 -g umh-relay -m -s /bin/false umh-relay
-
-RUN mkdir -p /data && chown -R umh-relay:umh-relay /data
-
-COPY --from=builder --chown=umh-relay:umh-relay /build/target/release/umh-relay /usr/local/bin/umh-relay
-
-ENV UMH_RELAY_CONTROL_PORT=9090 \
-    UMH_RELAY_DATA_PORT=9091 \
+ENV RELAY_BIND_ADDR=0.0.0.0 \
+    RELAY_CONTROL_PORT=9090 \
+    RELAY_DATA_PORT=9091 \
     RUST_LOG=info \
     RUST_BACKTRACE=1
 
 EXPOSE 9090 9091
 
-USER umh-relay:umh-relay
-WORKDIR /data
+USER 65532:65532
+WORKDIR /tmp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD bash -c "</dev/tcp/127.0.0.1/9090" || exit 1
+    CMD ["/usr/local/bin/umh-relay", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/umh-relay"]

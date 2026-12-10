@@ -1,0 +1,58 @@
+{
+  "title": "UMH — Auth, Security & Tamper-Evident Audit",
+  "uid": "umh-auth-security-audit",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "tags": ["umh", "security", "audit"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Audit Chain Events (BLAKE3)",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_audit_chain_events_total", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Auth Login Failures (401)",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_auth_failures_total", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Rate Limit Rejections (429)",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_rate_limit_rejections_total", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "RBAC / Root ACL Denials (403)",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_acl_denials_total", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Security Rejections Over Time",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(umh_auth_failures_total[5m])", "legendFormat": "Auth Failures/s", "refId": "A" },
+        { "expr": "rate(umh_rate_limit_rejections_total[5m])", "legendFormat": "429 Throttles/s", "refId": "B" },
+        { "expr": "rate(umh_acl_denials_total[5m])", "legendFormat": "ACL 403 Denials/s", "refId": "C" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "OTLP Trace Batches Exported",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_otlp_batches_exported_total", "legendFormat": "OTLP Batches", "refId": "A" }
+      ]
+    }
+  ]
+}

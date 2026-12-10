@@ -270,7 +270,7 @@ async fn handle_ws_socket(
                                 // Record watch history
                                 let now_ts = format!("{}", now_epoch_secs());
                                 let profile_id = claims.profile_id.as_deref().unwrap_or("default");
-                                state.watch_history.update_progress(
+                                let wp = state.watch_history.update_progress(
                                     profile_id,
                                     &session_id,
                                     position_secs as u32,
@@ -281,6 +281,7 @@ async fn handle_ws_socket(
                                     false,
                                     &now_ts,
                                 );
+                                state.persist_watch_progress(&wp).await;
 
                                 // Broadcast playback heartbeat on the bus
                                 let event = WsEvent::playback_heartbeat(PlaybackHeartbeatPayload {

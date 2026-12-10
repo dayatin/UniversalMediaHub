@@ -27,6 +27,6 @@ pub use password::{
     PasswordHasherConfig,
 };
 pub use session::{
-    SessionClaims, SessionInfo, SessionTokenManager, TokenPair, DEFAULT_ACCESS_TOKEN_TTL_SECS,
-    DEFAULT_REFRESH_TOKEN_TTL_SECS,
+    PersistedSessionSnapshot, SessionClaims, SessionInfo, SessionTokenManager, TokenPair,
+    DEFAULT_ACCESS_TOKEN_TTL_SECS, DEFAULT_REFRESH_TOKEN_TTL_SECS,
 };

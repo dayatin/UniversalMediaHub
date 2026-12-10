@@ -35,7 +35,9 @@ class _DPadFocusBuilderState extends State<DPadFocusBuilder> {
     return Semantics(
       button: true,
       focused: _isFocused,
-      child: Focus(
+      child: GestureDetector(
+        onTap: widget.onSelect,
+        child: Focus(
         autofocus: widget.autoFocus,
         onFocusChange: (focused) {
           setState(() {
@@ -88,6 +90,7 @@ class _DPadFocusBuilderState extends State<DPadFocusBuilder> {
             child: widget.builder(context, _isFocused),
           ),
         ),
+      ),
       ),
     );
   }

@@ -107,7 +107,7 @@ class SimulatedMedia3PlatformChannel implements Media3PlatformChannel {
   }
 }
 
-class Media3PlaybackBridge implements NativePlaybackBridge {
+class Media3PlaybackBridge extends NativePlaybackBridge {
   final Media3PlatformChannel channel;
 
   @override

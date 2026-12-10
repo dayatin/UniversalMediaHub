@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { files } from '../src/lib/stores/files.svelte';
 import { filesApi } from '../src/lib/api/files';
+import { sharesApi } from '../src/lib/api/shares';
 import { api } from '../src/lib/api/client';
+import { classifyPreviewKind, parseMarkdownBlocks } from '../src/lib/utils/filePreview';
 import type {
 	BrowseDirectoryResponse,
 	FileItemView,
@@ -313,5 +315,125 @@ describe('FilesStore (Svelte 5 Runes Reactive Store)', () => {
 
 		delSpy.mockRestore();
 		navSpy.mockRestore();
+	});
+
+	it('constructs inline preview URLs and calls POST /api/v1/files/transfer for dual-pane moves/copies', async () => {
+		const inlineUrl = filesApi.getDownloadUrl('root-1', '/Docs/Spec.pdf', true);
+		expect(inlineUrl).toBe('/api/v1/files/download?root_id=root-1&path=%2FDocs%2FSpec.pdf&inline=true');
+
+		const fetchMock = vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				status: 'moved',
+				mode: 'move',
+				source_root_id: 'root-1',
+				from: '/Docs/Spec.pdf',
+				dest_root_id: 'root-2',
+				to: '/Archive/Spec.pdf',
+				files_transferred: 1,
+				bytes_transferred: 2048
+			})
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		const res = await filesApi.transferFile({
+			source_root_id: 'root-1',
+			source_path: '/Docs/Spec.pdf',
+			dest_root_id: 'root-2',
+			dest_path: '/Archive/Spec.pdf',
+			mode: 'move'
+		});
+		expect(res.status).toBe('moved');
+		expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/files/transfer');
+
+		expect(classifyPreviewKind('spec.pdf', 'application/pdf')).toBe('pdf');
+		expect(classifyPreviewKind('README.md', 'text/markdown')).toBe('markdown');
+		expect(classifyPreviewKind('main.rs', null)).toBe('code');
+		expect(classifyPreviewKind('photo.webp', 'image/webp')).toBe('image');
+
+		const mdBlocks = parseMarkdownBlocks('# Heading\n- First item\n- Second item\n\nParagraph text');
+		expect(mdBlocks.map((b) => b.type)).toEqual(['h1', 'list', 'paragraph']);
+
+		files.toggleDualPane(true);
+		expect(files.dualPaneEnabled).toBe(true);
+		files.toggleDualPane(false);
+		expect(files.dualPaneEnabled).toBe(false);
+	});
+
+	it('handles Share Links CRUD, public share unlock, and admin global toggle contracts', async () => {
+		const createdShare = {
+			share_id: 'shr_01',
+			token: 'umhs_abc',
+			share_url: '/s/umhs_abc',
+			root_id: 'root-1',
+			vfs_path: '/Docs/Spec.pdf',
+			entry_kind: 'file',
+			target_name: 'Spec.pdf',
+			label: 'Review',
+			created_by_account_id: 'acc_1',
+			has_password: true,
+			max_downloads: 5,
+			download_count: 0,
+			remaining_downloads: 5,
+			created_at_epoch_secs: 1700000000,
+			expires_at_epoch_secs: 1700086400,
+			revoked_at_epoch_secs: null,
+			status: 'active'
+		};
+
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 201,
+				json: async () => createdShare
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => [createdShare]
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ unlocked: true, unlock_ticket: 'ticket_xyz', expires_at_epoch_secs: 1700000900 })
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ revoked: true, share: { ...createdShare, status: 'revoked' } })
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ public_shares_enabled: false })
+			});
+		vi.stubGlobal('fetch', fetchMock);
+
+		const created = await sharesApi.createShare({
+			root_id: 'root-1',
+			path: '/Docs/Spec.pdf',
+			password: 'SecretPassword123',
+			expires_in_hours: 24,
+			max_downloads: 5
+		});
+		expect(created.share_url).toBe('/s/umhs_abc');
+		expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/shares');
+
+		const list = await sharesApi.listShares({ rootId: 'root-1', path: '/Docs/Spec.pdf' });
+		expect(list).toHaveLength(1);
+
+		const unlocked = await sharesApi.unlockPublicShare('umhs_abc', 'SecretPassword123');
+		expect(unlocked.unlock_ticket).toBe('ticket_xyz');
+
+		const dlUrl = sharesApi.getPublicDownloadUrl('umhs_abc', { unlockTicket: 'ticket_xyz', inline: true });
+		expect(dlUrl).toBe('/api/v1/public/shares/umhs_abc/download?unlock=ticket_xyz&inline=true');
+
+		const revoked = await sharesApi.revokeShare('shr_01');
+		expect(revoked.revoked).toBe(true);
+
+		const toggled = await sharesApi.updateAdminShareSettings(false);
+		expect(toggled.public_shares_enabled).toBe(false);
 	});
 });

@@ -400,6 +400,15 @@ pub struct Photo {
     pub focal_length_mm: Option<f32>,
     /// Whether EXIF contains GPS coordinates.
     pub has_gps: bool,
+    /// Optional decimal WGS84 latitude extracted from EXIF GPS tags.
+    #[serde(default)]
+    pub gps_latitude: Option<f64>,
+    /// Optional decimal WGS84 longitude extracted from EXIF GPS tags.
+    #[serde(default)]
+    pub gps_longitude: Option<f64>,
+    /// Optional altitude in meters extracted from EXIF GPS tags.
+    #[serde(default)]
+    pub gps_altitude_m: Option<f32>,
     /// Pre-rendered thumbnail path.
     pub thumbnail_path: Option<String>,
 }

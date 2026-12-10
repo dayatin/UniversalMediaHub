@@ -261,13 +261,17 @@ class _MovieGrid extends StatelessWidget {
   }
 }
 
-class _MovieCard extends StatelessWidget {
+class _MovieCard extends ConsumerWidget {
   final Movie movie;
 
   const _MovieCard({required this.movie});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final offlineDownloads = ref.watch(offlineModeProvider).downloads;
+    final isOfflineReady = offlineDownloads.any(
+      (d) => d.mediaId == movie.id && d.status == DownloadStatus.completed,
+    );
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -334,9 +338,37 @@ class _MovieCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    '${movie.releaseYear ?? ''} • ${movie.resolution}',
-                    style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${movie.releaseYear ?? ''} • ${movie.resolution}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                        ),
+                      ),
+                      InkWell(
+                        onTap: () {
+                          if (isOfflineReady) {
+                            ref.read(offlineModeProvider.notifier).deleteDownload(movie.id);
+                          } else {
+                            ref.read(offlineModeProvider.notifier).enqueueDownload(
+                                  mediaId: movie.id,
+                                  title: movie.title,
+                                  totalBytes: 0,
+                                );
+                          }
+                        },
+                        child: Icon(
+                          isOfflineReady
+                              ? Icons.offline_pin
+                              : Icons.download_for_offline_outlined,
+                          size: 16,
+                          color: isOfflineReady ? AppTheme.accent : AppTheme.textMuted,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

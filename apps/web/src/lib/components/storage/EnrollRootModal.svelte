@@ -2,6 +2,7 @@
 	import Button from '$lib/components/Button.svelte';
 	import Input from '$lib/components/Input.svelte';
 	import Badge from '$lib/components/Badge.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import { storage } from '$lib/stores/storage.svelte';
 	import { auth } from '$lib/stores/auth.svelte';
 	import type { StorageAccessMode, StorageClass } from '$lib/types/storage';
@@ -177,6 +178,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Enroll Storage Root"
+		use:focusTrap={{ onClose }}
 	>
 		<div class="relative w-full max-w-xl rounded-2xl border border-edge bg-surface shadow-2xl overflow-hidden flex flex-col">
 			<!-- Modal Header -->
@@ -189,7 +191,7 @@
 					</div>
 					<div class="flex flex-col">
 						<h3 class="text-base font-bold text-ink tracking-tight">Enroll Storage Device Root</h3>
-						<span class="text-xs text-ink-muted">Directory containment & VFS volume enrollment (FR-STR-001)</span>
+						<span class="text-xs text-ink-muted">Directory containment &amp; VFS volume enrollment</span>
 					</div>
 				</div>
 
@@ -429,7 +431,7 @@
 
 						{#if isPathSuspicious}
 							<div class="p-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-								Warning: This path resides in operating system root territory. The backend StorageSandbox will reject enrollment to protect system integrity (NFR-SEC-001).
+								Warning: This path resides in operating system root territory. The backend StorageSandbox will reject enrollment to protect system integrity.
 							</div>
 						{/if}
 					</div>
@@ -489,7 +491,7 @@
 						<div class="flex flex-col gap-0.5">
 							<span class="text-xs font-semibold text-ink">Historical Versioning (.umh-versions)</span>
 							<span class="text-[11px] text-ink-muted leading-relaxed">
-								Retain delta revisions of overwritten files in a hidden directory for zero-data-loss rollback safety (AMB-03).
+								Retain delta revisions of overwritten files in a hidden directory for zero-data-loss rollback safety.
 							</span>
 						</div>
 						<input

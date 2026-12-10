@@ -25,7 +25,7 @@
 </script>
 
 <span
-	class="inline-flex items-center gap-1 font-medium rounded-full border {sizeClasses[size]} {variantClasses[variant]} {className}"
+	class="inline-flex items-center gap-1 font-medium rounded-full border whitespace-nowrap shrink-0 {sizeClasses[size]} {variantClasses[variant]} {className}"
 >
 	{#if children}
 		{@render children()}

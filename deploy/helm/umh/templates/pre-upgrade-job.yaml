@@ -1,0 +1,71 @@
+{{- if .Values.preUpgradeHook.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "umh.fullname" . }}-pre-upgrade-check
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.preUpgradeHook.backoffLimit }}
+  ttlSecondsAfterFinished: {{ .Values.preUpgradeHook.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "umh.host.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "umh.serviceAccountName" . }}
+      restartPolicy: Never
+      securityContext:
+        {{- toYaml .Values.host.podSecurityContext | nindent 8 }}
+      {{- if ne .Values.database.mode "postgres" }}
+      # Co-locate with the active StatefulSet Pod when using ReadWriteOnce storage.
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "umh.host.selectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
+      containers:
+        - name: migrate-check
+          image: {{ include "umh.host.image" . }}
+          imagePullPolicy: {{ .Values.host.image.pullPolicy }}
+          command: ["/usr/local/bin/umh-host", "--migrate-check"]
+          envFrom:
+            - configMapRef:
+                name: {{ include "umh.fullname" . }}-config
+          {{- if eq .Values.database.mode "postgres" }}
+          env:
+            - name: UMH_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "umh.postgresSecretName" . }}
+                  key: {{ .Values.database.postgres.existingSecretKey }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.host.env.UMH_DATA_DIR }}
+            - name: cache
+              mountPath: {{ .Values.host.env.UMH_CACHE_DIR }}
+          resources:
+            {{- toYaml .Values.preUpgradeHook.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.host.containerSecurityContext | nindent 12 }}
+      volumes:
+        - name: data
+          {{- if and .Values.storage.data.enabled (ne .Values.database.mode "postgres") }}
+          persistentVolumeClaim:
+            claimName: {{ include "umh.dataPvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: cache
+          emptyDir: {}
+{{- end }}

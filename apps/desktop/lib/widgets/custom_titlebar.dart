@@ -4,16 +4,24 @@ import '../theme/desktop_theme.dart';
 
 class CustomTitlebar extends StatelessWidget {
   final ConnectionTier currentTier;
+  final bool isMaximized;
+  final bool isMinimizedToTray;
   final VoidCallback? onMinimize;
   final VoidCallback? onMaximize;
+  final VoidCallback? onMinimizeToTray;
   final VoidCallback? onClose;
+  final VoidCallback? onQuit;
 
   const CustomTitlebar({
     super.key,
     this.currentTier = ConnectionTier.directLan,
+    this.isMaximized = false,
+    this.isMinimizedToTray = false,
     this.onMinimize,
     this.onMaximize,
+    this.onMinimizeToTray,
     this.onClose,
+    this.onQuit,
   });
 
   @override
@@ -86,16 +94,57 @@ class CustomTitlebar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          // Window Control Buttons
+          // System Tray Menu & Window Control Buttons
+          PopupMenuButton<String>(
+            tooltip: 'System Tray',
+            color: DesktopTheme.surface,
+            onSelected: (action) {
+              if (action == 'tray') {
+                onMinimizeToTray?.call();
+              } else if (action == 'quit') {
+                onQuit?.call();
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'tray',
+                child: Row(
+                  children: [
+                    Icon(Icons.vertical_align_bottom, size: 16),
+                    SizedBox(width: 8),
+                    Text('Minimize to System Tray'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'quit',
+                child: Row(
+                  children: [
+                    Icon(Icons.power_settings_new, size: 16, color: DesktopTheme.danger),
+                    SizedBox(width: 8),
+                    Text('Quit Universal Media Hub'),
+                  ],
+                ),
+              ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Icon(
+                Icons.notifications_none,
+                size: 16,
+                color: isMinimizedToTray ? DesktopTheme.accent : DesktopTheme.textSecondary,
+              ),
+            ),
+          ),
           _WindowButton(
             icon: Icons.minimize,
             onPressed: onMinimize ?? () {},
             tooltip: 'Minimize',
           ),
           _WindowButton(
-            icon: Icons.crop_square,
+            icon: isMaximized ? Icons.filter_none : Icons.crop_square,
             onPressed: onMaximize ?? () {},
-            tooltip: 'Maximize',
+            tooltip: isMaximized ? 'Restore' : 'Maximize',
           ),
           _WindowButton(
             icon: Icons.close,

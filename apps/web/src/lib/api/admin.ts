@@ -13,7 +13,11 @@ import type {
 	AuditExportResponse,
 	SystemMetricsSnapshot,
 	ClearCachesResponse,
-	SystemRestartResponse
+	SystemRestartResponse,
+	AdminUserView,
+	CreateAdminUserRequest,
+	UpdateAdminUserRequest,
+	DeleteAdminUserResponse
 } from '../types/admin';
 
 export class AdminApi {
@@ -110,6 +114,49 @@ export class AdminApi {
 		return api.post<SystemRestartResponse>('/api/v1/admin/system/restart', {
 			delay_secs: delaySecs
 		});
+	}
+
+	/**
+	 * Lists all user accounts (SuperAdmin only).
+	 */
+	async listUsers(): Promise<AdminUserView[]> {
+		return api.get<AdminUserView[]>('/api/v1/admin/users');
+	}
+
+	/**
+	 * Creates a new account with an assigned RBAC role (SuperAdmin only).
+	 */
+	async createUser(payload: CreateAdminUserRequest): Promise<AdminUserView> {
+		return api.post<AdminUserView>('/api/v1/admin/users', payload);
+	}
+
+	/**
+	 * Updates an account's RBAC role or active/suspended status (SuperAdmin only).
+	 */
+	async updateUser(accountId: string, payload: UpdateAdminUserRequest): Promise<AdminUserView> {
+		return api.put<AdminUserView>(
+			`/api/v1/admin/users/${encodeURIComponent(accountId)}`,
+			payload
+		);
+	}
+
+	/**
+	 * Resets an account's password administratively (SuperAdmin only).
+	 */
+	async resetUserPassword(accountId: string, newPassword: string): Promise<AdminUserView> {
+		return api.post<AdminUserView>(
+			`/api/v1/admin/users/${encodeURIComponent(accountId)}/reset-password`,
+			{ new_password: newPassword }
+		);
+	}
+
+	/**
+	 * Deletes an account permanently and revokes active sessions (SuperAdmin only).
+	 */
+	async deleteUser(accountId: string): Promise<DeleteAdminUserResponse> {
+		return api.delete<DeleteAdminUserResponse>(
+			`/api/v1/admin/users/${encodeURIComponent(accountId)}`
+		);
 	}
 }
 

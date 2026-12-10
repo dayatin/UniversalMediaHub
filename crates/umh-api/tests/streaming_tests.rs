@@ -891,3 +891,311 @@ async fn test_session_returns_track_lists_and_sidecar_vtt_subtitles() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_trickplay_frame_caching_cues_and_rbac() {
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "tp_viewer", AccountRole::StandardUser);
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "umh_trickplay_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let media_file = temp_dir.join("sample_movie.mkv");
+    std::fs::write(&media_file, b"synthetic-video-placeholder").unwrap();
+
+    let mut v1 = sample_version(
+        "v_tp",
+        "h264",
+        ResolutionLabel::Res1080p,
+        8000,
+        AudioCodec::Aac,
+    );
+    v1.file_id = media_file.to_string_lossy().to_string();
+    let mut movie = sample_movie("mov_tp_1", "Trickplay Feature", vec![v1]);
+    movie.duration_secs = 22;
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    // Pre-populate cached trickplay frame bucket t=10 for quantized request t=12.4
+    let cache_dir = state
+        .scratch_manager
+        .scratch_root()
+        .join("trickplay")
+        .join("mov_tp_1");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let fake_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0]
+        .into_iter()
+        .chain(std::iter::repeat_n(0x42u8, 256))
+        .collect();
+    std::fs::write(cache_dir.join("10.jpg"), &fake_jpeg).unwrap();
+
+    let app = build_router(state);
+
+    // 1. Unauthenticated access must fail with 401
+    let (status_unauth, _, _) = send_raw_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/trickplay/mov_tp_1?t=12.4",
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status_unauth, StatusCode::UNAUTHORIZED);
+
+    // 2. Quantized t=12.4 resolves bucket t=10 cache hit in <50ms
+    let (status_hit, headers_hit, body_hit) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/trickplay/mov_tp_1?t=12.4&token={user_token}"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status_hit, StatusCode::OK);
+    assert_eq!(headers_hit.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+    assert_eq!(headers_hit.get("x-umh-trickplay-cache").unwrap(), "hit");
+    assert_eq!(body_hit.len(), fake_jpeg.len());
+
+    // 3. WebVTT cues manifest generates valid cues for 22s duration @ 5s step
+    let (status_vtt, headers_vtt, body_vtt) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/trickplay/mov_tp_1/cues.vtt?token={user_token}"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status_vtt, StatusCode::OK);
+    assert_eq!(
+        headers_vtt.get(header::CONTENT_TYPE).unwrap(),
+        "text/vtt; charset=utf-8"
+    );
+    let vtt_str = String::from_utf8_lossy(&body_vtt);
+    assert!(vtt_str.starts_with("WEBVTT"));
+    assert!(vtt_str.contains("/api/v1/streaming/trickplay/mov_tp_1?t=0"));
+    assert!(vtt_str.contains("/api/v1/streaming/trickplay/mov_tp_1?t=20"));
+
+    // 4. Unknown media returns 404
+    let (status_missing, _, _) = send_raw_request(
+        &app,
+        "GET",
+        &format!("/api/v1/streaming/trickplay/unknown_id?t=0&token={user_token}"),
+        vec![],
+        None,
+    )
+    .await;
+    assert_eq!(status_missing, StatusCode::NOT_FOUND);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_segment_cache_warm_hit_latency_and_lru_cap() {
+    use std::sync::Arc;
+    use umh_streaming::cache::{SegmentCacheConfig, TranscodeSegmentCache};
+
+    let cache_dir = std::env::temp_dir().join(format!(
+        "umh_api_segcache_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let seg_cache = Arc::new(TranscodeSegmentCache::new(
+        SegmentCacheConfig::with_max_bytes(cache_dir.clone(), 16 * 1024 * 1024),
+    ));
+    let state = AppState::test_state().with_segment_cache(seg_cache);
+    let user_token = create_auth_token(&state, "seg_cache_user", AccountRole::StandardUser);
+
+    let v1 = sample_version(
+        "v_seg",
+        "hevc",
+        ResolutionLabel::Res1080p,
+        8000,
+        AudioCodec::Aac,
+    );
+    let movie = sample_movie("mov_seg_1", "Segment Cache Film", vec![v1]);
+    state.media_catalog.write().unwrap().insert_movie(movie);
+
+    let app = build_router(state.clone());
+    let (status, sess_json) = send_request(
+        &app,
+        "POST",
+        "/api/v1/streaming/sessions",
+        Some(json!({
+            "media_id": "mov_seg_1",
+            "version_id": "v_seg",
+            "client_profile": umh_streaming::matrix::ClientDeviceProfile::web_chrome(),
+            "duration_secs": 120
+        })),
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let session_id = sess_json["session_id"].as_str().unwrap().to_string();
+
+    // Place a synthetic TS segment in the session's scratch tier_0 folder
+    let tier_dir = state
+        .scratch_manager
+        .session_dir(&session_id)
+        .join("stream_0");
+    std::fs::create_dir_all(&tier_dir).unwrap();
+    let seg_file = tier_dir.join("segment_0.ts");
+    let fake_ts = vec![0x47u8; 4096];
+    std::fs::write(&seg_file, &fake_ts).unwrap();
+
+    // 1. Cold fetch populates LRU cache cleanly -> X-UMH-Segment-Cache: miss
+    let seg_uri = format!("/api/v1/streaming/hls/{session_id}/stream_0/segment_0.ts");
+    let (st1, h1, b1) = send_raw_request(
+        &app,
+        "GET",
+        &seg_uri,
+        vec![("Authorization", format!("Bearer {user_token}"))],
+        None,
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(h1.get("x-umh-segment-cache").unwrap(), "miss");
+    assert_eq!(b1.as_ref(), fake_ts.as_slice());
+
+    // Remove the session scratch segment so warm read MUST be served purely from LRU cache
+    std::fs::remove_file(&seg_file).unwrap();
+
+    // 2. Warm fetch completes in < 10ms with zero FFmpeg invocation -> X-UMH-Segment-Cache: hit
+    let t0 = std::time::Instant::now();
+    let (st2, h2, b2) = send_raw_request(
+        &app,
+        "GET",
+        &seg_uri,
+        vec![("Authorization", format!("Bearer {user_token}"))],
+        None,
+    )
+    .await;
+    let warm_elapsed = t0.elapsed();
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(h2.get("x-umh-segment-cache").unwrap(), "hit");
+    assert_eq!(b2.as_ref(), fake_ts.as_slice());
+    assert!(
+        warm_elapsed < std::time::Duration::from_millis(50),
+        "Warm segment hit unexpectedly slow: {warm_elapsed:?}"
+    );
+
+    // 3. Capabilities endpoint reports segment cache hits and misses
+    let (cap_st, caps) = send_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/capabilities",
+        None,
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(cap_st, StatusCode::OK);
+    assert_eq!(caps["segment_cache"]["hits"].as_u64().unwrap(), 1);
+    assert!(caps["segment_cache"]["current_bytes"].as_u64().unwrap() >= 4096);
+
+    let _ = state.scratch_manager.clean_session_scratch(&session_id);
+    let _ = std::fs::remove_dir_all(&cache_dir);
+}
+
+#[tokio::test]
+async fn test_simulated_gpu_failure_triggers_automatic_libx264_fallback() {
+    use umh_api::routes::streaming::spawn_managed_hls_process;
+    use umh_streaming::hwaccel::HwAccelType;
+
+    let state = AppState::test_state();
+    let user_token = create_auth_token(&state, "gpu_fb_user", AccountRole::StandardUser);
+    let session_id = format!("sess_gpu_fb_{}", std::process::id());
+    let session_dir = state
+        .scratch_manager
+        .create_session_scratch(&session_id)
+        .unwrap();
+    let marker_file = session_dir.join("cpu_fallback_ran.txt");
+
+    #[cfg(windows)]
+    let (primary_prog, fail_args, fallback_prog, fb_args) = {
+        let fb_script = session_dir.join("run_cpu_fallback.cmd");
+        std::fs::write(
+            &fb_script,
+            format!(
+                "@echo off\r\necho libx264_fallback_ok>\"{}\"\r\n",
+                marker_file.display()
+            ),
+        )
+        .unwrap();
+        (
+            "cmd.exe".to_string(),
+            vec!["/C".to_string(), "exit".to_string(), "1".to_string()],
+            fb_script.to_string_lossy().to_string(),
+            Vec::<String>::new(),
+        )
+    };
+
+    #[cfg(not(windows))]
+    let (primary_prog, fail_args, fallback_prog, fb_args) = {
+        use std::os::unix::fs::PermissionsExt;
+        let fb_script = session_dir.join("run_cpu_fallback.sh");
+        std::fs::write(
+            &fb_script,
+            format!(
+                "#!/bin/sh\necho libx264_fallback_ok > \"{}\"\n",
+                marker_file.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&fb_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fb_script, perms).unwrap();
+        (
+            "sh".to_string(),
+            vec!["-c".to_string(), "exit 1".to_string()],
+            fb_script.to_string_lossy().to_string(),
+            Vec::<String>::new(),
+        )
+    };
+
+    assert_eq!(state.gpu_fallback_total(), 0);
+    let ok = spawn_managed_hls_process(
+        state.clone(),
+        session_id.clone(),
+        session_dir.clone(),
+        primary_prog,
+        fail_args,
+        HwAccelType::NvidiaNvenc,
+        fallback_prog,
+        fb_args,
+    )
+    .await;
+    assert!(ok);
+
+    // Wait up to 2.5s for watchdog to observe GPU failure and invoke CPU fallback cleanly
+    for _ in 0..50 {
+        if state.gpu_fallback_total() >= 1 && marker_file.is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(state.gpu_fallback_total(), 1);
+    assert!(marker_file.is_file(), "CPU fallback command never ran");
+
+    let app = build_router(state.clone());
+    let (cap_st, caps) = send_request(
+        &app,
+        "GET",
+        "/api/v1/streaming/capabilities",
+        None,
+        Some(&user_token),
+    )
+    .await;
+    assert_eq!(cap_st, StatusCode::OK);
+    assert_eq!(caps["gpu_fallback_count"].as_u64().unwrap(), 1);
+
+    if let Some(mut guard) = state.hls_processes.lock().await.remove(&session_id) {
+        let _ = guard.kill();
+    }
+    let _ = state.scratch_manager.clean_session_scratch(&session_id);
+}

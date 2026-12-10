@@ -10,6 +10,7 @@
 pub mod client;
 pub mod error;
 pub mod models;
+pub mod sync_engine;
 pub mod transport;
 
 pub use client::UmhClient;

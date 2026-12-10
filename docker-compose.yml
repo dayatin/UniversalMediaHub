@@ -1,12 +1,10 @@
 # ==============================================================================
-# Universal Media Hub (UMH) — Local Deployment Compose Specification
-# Compatible with both Docker Compose and Podman Compose.
+# Universal Media Hub (UMH) — Production Compose Base Stack
+# Compatible with Docker Compose v2 and Podman Compose.
 #
-# Hardware & Resource Ceilings Enforced:
-#   - umh-host:  Memory limit 1.5 GB RSS (NFR-RES-001), 4 CPUs / 50% cap (NFR-RES-003)
-#   - umh-relay: Memory limit 100 MB RSS (NFR-RES-001)
-#   - Scratch:   Transcode buffer quota <= 4 GB (NFR-RES-004)
-#   - Storage:   Total container stack <= 30 GB Podman storage budget (NFR-RES-005)
+# Combine with overlays:
+#   GPU (Intel QSV / NVIDIA): docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#   Caddy HTTPS / Cloudflare: docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml --profile cloudflare up -d
 # ==============================================================================
 
 name: universal-media-hub
@@ -20,34 +18,43 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.host
-    image: universalmediahub/host:latest
+    image: ${UMH_HOST_IMAGE:-ghcr.io/universalmediahub/umh-host:latest}
+    user: "${UMH_UID:-10001}:${UMH_GID:-10001}"
     restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
     ports:
       - "${UMH_HOST_PORT:-8080}:8080"
       - "${UMH_HOST_HTTPS_PORT:-8443}:8443"
     environment:
       - UMH_DATA_DIR=/data
+      - UMH_ARTWORK_DIR=/data/artwork
       - UMH_STORAGE_DIR=/storage
       - UMH_CACHE_DIR=/cache
       - UMH_BIND_ADDR=0.0.0.0:8080
       - UMH_HTTP_PORT=8080
       - UMH_HTTPS_PORT=8443
+      - UMH_ROLE=${UMH_ROLE:-PrimaryHub}
       - UMH_LOG_LEVEL=${UMH_LOG_LEVEL:-info}
       - UMH_LOG_FORMAT=${UMH_LOG_FORMAT:-compact}
       - UMH_MAX_TRANSCODE_CONCURRENCY=${UMH_MAX_TRANSCODE_CONCURRENCY:-1}
       - UMH_MAX_TRANSCODE_DISK_MB=${UMH_MAX_TRANSCODE_DISK_MB:-4096}
+      - UMH_TRANSCODE_CACHE_MB=${UMH_TRANSCODE_CACHE_MB:-512}
+      - UMH_ENABLE_LOCAL_AI=${UMH_ENABLE_LOCAL_AI:-0}
       - RUST_BACKTRACE=1
     volumes:
-      # Data directory (SQLite database, encryption keys, pairing tokens)
       - type: bind
         source: ${UMH_HOST_DATA_DIR:-./data/host}
         target: /data
-      # Primary media & document storage root (read-only default for safety)
       - type: bind
         source: ${UMH_HOST_STORAGE_DIR:-./storage}
         target: /storage
-        read_only: false
-      # Ephemeral transcode scratch space (bounded quota NFR-RES-004)
+        read_only: ${UMH_STORAGE_READ_ONLY:-false}
       - type: volume
         source: transcode_cache
         target: /cache/transcode
@@ -55,11 +62,11 @@ services:
       resources:
         limits:
           cpus: "${UMH_HOST_CPU_LIMIT:-4.0}"
-          memory: 1536M
+          memory: ${UMH_HOST_MEMORY_LIMIT:-1536M}
         reservations:
           memory: 128M
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/v1/health"]
+      test: ["CMD", "/usr/local/bin/umh-host", "--healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -68,27 +75,30 @@ services:
       - umh-net
 
   # ----------------------------------------------------------------------------
-  # Service 2: Standalone Zero-Knowledge Blind Relay Daemon
+  # Service 2: Standalone Zero-Knowledge Blind Relay Daemon (Distroless)
   # ----------------------------------------------------------------------------
   umh-relay:
     container_name: umh-relay
     build:
       context: .
       dockerfile: docker/Dockerfile.relay
-    image: universalmediahub/relay:latest
+    image: ${UMH_RELAY_IMAGE:-ghcr.io/universalmediahub/umh-relay:latest}
+    user: "65532:65532"
     restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     ports:
       - "${UMH_RELAY_CONTROL_PORT:-9090}:9090"
       - "${UMH_RELAY_DATA_PORT:-9091}:9091"
     environment:
-      - UMH_RELAY_CONTROL_PORT=9090
-      - UMH_RELAY_DATA_PORT=9091
+      - RELAY_BIND_ADDR=0.0.0.0
+      - RELAY_CONTROL_PORT=9090
+      - RELAY_DATA_PORT=9091
       - UMH_LOG_LEVEL=${UMH_LOG_LEVEL:-info}
       - RUST_BACKTRACE=1
-    volumes:
-      - type: bind
-        source: ${UMH_RELAY_DATA_DIR:-./data/relay}
-        target: /data
     deploy:
       resources:
         limits:
@@ -97,7 +107,7 @@ services:
         reservations:
           memory: 32M
     healthcheck:
-      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/9090' || exit 1"]
+      test: ["CMD", "/usr/local/bin/umh-relay", "--healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

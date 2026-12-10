@@ -1,10 +1,10 @@
 //! Media Library catalog querying, metadata inspection, incremental scanner, and watch history endpoints (`FR-MED-001`..`008`).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path as FsPath, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -25,19 +25,31 @@ use umh_media::{
     models::{
         AudioStreamSummary, Book, MediaDomain, MediaVersion, Movie, Photo, Season, Series, Track,
     },
+    nfo::parse_nfo,
     probe::MediaProber,
     scanner::{QuarantineEntry, ScannerPhase},
+    sidecar::scan_sidecars_from_entries,
     taxonomy::{
         AudioChannels, AudioCodec, ContentRating, Genre, HdrFormat, ResolutionLabel, SeriesStatus,
     },
 };
+use umh_storage::MediaSearchFilter;
 
 use crate::{
     middleware::{
+        acl::{
+            can_read_file_path, can_read_media_id, filter_movie_for_user, filter_series_for_user,
+        },
         auth::{AuthenticatedSession, RequireAdmin},
         error::ApiErrorResponse,
     },
-    routes::streaming::{authenticate_stream_request, StreamAuthQuery},
+    routes::{
+        enrich::{
+            apply_series_sidecars_and_nfo, cache_local_artwork_file, enrich_movie_from_tmdb,
+            enrich_series_from_tmdb, read_cached_or_local_artwork, tmdb_api_key,
+        },
+        streaming::{authenticate_stream_request, StreamAuthQuery},
+    },
     state::AppState,
 };
 
@@ -59,14 +71,44 @@ pub struct TrackQueryParams {
     pub artist: Option<String>,
 }
 
-/// Query parameters for unified search.
-#[derive(Debug, Clone, Deserialize)]
+/// Query parameters for unified search (`GET /api/v1/search` & `/api/v1/media/search`).
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct SearchQueryParams {
-    /// Search term.
+    /// Free-text search term (optional when filtering purely by facets/tags).
+    #[serde(default)]
     pub q: String,
+    /// Optional domain filter (`movie`, `series`, `track`, `photo`, `all`).
+    pub domain: Option<String>,
+    /// Optional genre filter.
+    pub genre: Option<String>,
+    /// Optional release/air year filter.
+    pub year: Option<i32>,
+    /// Optional resolution filter (`4K`, `1080p`, `720p`, `480p`).
+    pub resolution: Option<String>,
+    /// Optional custom user tag filter.
+    pub tag: Option<String>,
+    /// Optional video/audio codec filter (`h264`, `hevc`, `av1`, etc.).
+    pub codec: Option<String>,
+    /// Maximum result count per query (default 100, capped at 500).
+    pub limit: Option<u32>,
 }
 
-/// Unified cross-domain search response (`FR-MED-004`).
+/// Facet summary returned alongside unified search results.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SearchFacetsSummary {
+    /// Distinct genres across indexed catalog.
+    pub genres: Vec<String>,
+    /// Distinct release years (descending).
+    pub years: Vec<i32>,
+    /// Distinct video resolutions.
+    pub resolutions: Vec<String>,
+    /// Distinct normalized codecs.
+    pub codecs: Vec<String>,
+    /// Custom tags attached by the current user profile.
+    pub tags: Vec<String>,
+}
+
+/// Unified cross-domain search response (`FR-MED-004`, `Subphase 3.2.1`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UnifiedSearchResponse {
     /// Matching movies.
@@ -79,6 +121,18 @@ pub struct UnifiedSearchResponse {
     pub photos: Vec<Photo>,
     /// Matching books.
     pub books: Vec<Book>,
+    /// Available facets for filtering.
+    #[serde(default)]
+    pub facets: SearchFacetsSummary,
+    /// Total matched items across domains.
+    #[serde(default)]
+    pub total: usize,
+    /// Server-side query latency in milliseconds.
+    #[serde(default)]
+    pub elapsed_ms: f64,
+    /// Active search execution engine (`sqlite_fts5` or `in_memory`).
+    #[serde(default)]
+    pub engine: String,
 }
 
 /// Request payload to trigger a media library scan (`FR-MED-001`, `FR-MED-005`).
@@ -133,36 +187,81 @@ fn now_rfc3339() -> String {
     format!("{now}")
 }
 
+fn epoch_secs_to_rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 /// Handler to list indexed movies: `GET /api/v1/media/movies` (`FR-MED-001`, `FR-MED-004`).
 pub async fn list_movies(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Query(params): Query<MovieQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let mut movies: Vec<Movie> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
 
-    let mut movies: Vec<Movie> = if let Some(ref genre_str) = params.genre {
-        if let Some(genre) = Genre::from_str_loose(genre_str) {
+        if let Some(ref genre_str) = params.genre {
+            if let Some(genre) = Genre::from_str_loose(genre_str) {
+                catalog
+                    .movies_by_genre(genre)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else if let Some(max_age) = params.max_age {
             catalog
-                .movies_by_genre(genre)
+                .movies_by_parental_rating(max_age)
                 .into_iter()
                 .cloned()
                 .collect()
         } else {
-            Vec::new()
+            catalog.all_movies().into_iter().cloned().collect()
         }
-    } else if let Some(max_age) = params.max_age {
-        catalog
-            .movies_by_parental_rating(max_age)
-            .into_iter()
-            .cloned()
-            .collect()
-    } else {
-        catalog.all_movies().into_iter().cloned().collect()
     };
+
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_movies in proj.movies_by_node.values() {
+            for m in fed_movies {
+                if let Some(ref genre_str) = params.genre {
+                    if let Some(genre) = Genre::from_str_loose(genre_str) {
+                        if !m.genres.contains(&genre) {
+                            continue;
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                if let Some(max_age) = params.max_age {
+                    if m.content_rating.recommended_min_age() > max_age {
+                        continue;
+                    }
+                }
+                movies.push(m.clone());
+            }
+        }
+    }
 
     if let Some(ref q) = params.q {
         let q_lower = q.to_lowercase();
@@ -172,146 +271,773 @@ pub async fn list_movies(
         });
     }
 
+    let movies: Vec<Movie> = movies
+        .into_iter()
+        .filter_map(|m| filter_movie_for_user(&state, session.account_id(), session.role(), m))
+        .collect();
+
     Ok((StatusCode::OK, Json(movies)).into_response())
 }
 
 /// Handler to retrieve a single movie: `GET /api/v1/media/movies/:id`.
 pub async fn get_movie(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let movie = if crate::routes::federation::is_federated_media_id(&id) {
+        state
+            .federated_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?
+            .movies_by_node
+            .values()
+            .flat_map(|v| v.iter())
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Movie '{id}' not found")))?
+    } else {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
 
-    let movie = catalog
-        .get_movie(&id)
-        .cloned()
-        .ok_or_else(|| ApiErrorResponse::not_found(format!("Movie '{id}' not found")))?;
+        catalog
+            .get_movie(&id)
+            .cloned()
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Movie '{id}' not found")))?
+    };
 
-    Ok((StatusCode::OK, Json(movie)).into_response())
+    let filtered = filter_movie_for_user(&state, session.account_id(), session.role(), movie)
+        .ok_or_else(|| {
+            ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access movie '{id}'"),
+            )
+        })?;
+
+    Ok((StatusCode::OK, Json(filtered)).into_response())
 }
 
 /// Handler to list indexed TV series: `GET /api/v1/media/series`.
 pub async fn list_series(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let mut raw_series: Vec<Series> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog.all_series().into_iter().cloned().collect()
+    };
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_series in proj.series_by_node.values() {
+            raw_series.extend(fed_series.iter().cloned());
+        }
+    }
 
-    let series: Vec<Series> = catalog.all_series().into_iter().cloned().collect();
+    let series: Vec<Series> = raw_series
+        .into_iter()
+        .filter_map(|s| filter_series_for_user(&state, session.account_id(), session.role(), s))
+        .collect();
     Ok((StatusCode::OK, Json(series)).into_response())
 }
 
 /// Handler to retrieve a single TV series: `GET /api/v1/media/series/:id`.
 pub async fn get_series(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let series = if crate::routes::federation::is_federated_media_id(&id) {
+        state
+            .federated_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?
+            .series_by_node
+            .values()
+            .flat_map(|v| v.iter())
+            .find(|s| s.id == id)
+            .cloned()
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Series '{id}' not found")))?
+    } else {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
 
-    let series = catalog
-        .get_series(&id)
-        .cloned()
-        .ok_or_else(|| ApiErrorResponse::not_found(format!("Series '{id}' not found")))?;
+        catalog
+            .get_series(&id)
+            .cloned()
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Series '{id}' not found")))?
+    };
 
-    Ok((StatusCode::OK, Json(series)).into_response())
+    let filtered = filter_series_for_user(&state, session.account_id(), session.role(), series)
+        .ok_or_else(|| {
+            ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access series '{id}'"),
+            )
+        })?;
+
+    Ok((StatusCode::OK, Json(filtered)).into_response())
 }
 
 /// Handler to list music tracks: `GET /api/v1/media/tracks`.
 pub async fn list_tracks(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Query(params): Query<TrackQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let mut tracks: Vec<Track> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
 
-    let tracks: Vec<Track> = if let Some(ref artist) = params.artist {
-        catalog
-            .tracks_by_artist(artist)
-            .into_iter()
-            .cloned()
-            .collect()
-    } else {
-        catalog.all_tracks().into_iter().cloned().collect()
+        if let Some(ref artist) = params.artist {
+            catalog
+                .tracks_by_artist(artist)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            catalog.all_tracks().into_iter().cloned().collect()
+        }
     };
 
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_tracks in proj.tracks_by_node.values() {
+            for t in fed_tracks {
+                if let Some(ref artist) = params.artist {
+                    if !t.artist.to_lowercase().contains(&artist.to_lowercase()) {
+                        continue;
+                    }
+                }
+                tracks.push(t.clone());
+            }
+        }
+    }
+
+    tracks.retain(|t| can_read_file_path(&state, session.account_id(), session.role(), &t.file_id));
     Ok((StatusCode::OK, Json(tracks)).into_response())
 }
 
 /// Handler to list photos: `GET /api/v1/media/photos`.
 pub async fn list_photos(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let mut photos: Vec<Photo> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog.all_photos().into_iter().cloned().collect()
+    };
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_photos in proj.photos_by_node.values() {
+            photos.extend(fed_photos.iter().cloned());
+        }
+    }
 
-    let photos: Vec<Photo> = catalog.all_photos().into_iter().cloned().collect();
+    photos.retain(|p| can_read_file_path(&state, session.account_id(), session.role(), &p.file_id));
     Ok((StatusCode::OK, Json(photos)).into_response())
 }
 
-/// Handler for unified cross-domain search: `GET /api/v1/media/search?q={query}` (`FR-MED-004`).
+fn resolution_label_tag(res: &ResolutionLabel) -> String {
+    match res {
+        ResolutionLabel::Res4320p_8K => "8K".to_string(),
+        ResolutionLabel::Res2160p_4K => "4K".to_string(),
+        ResolutionLabel::Res1440p => "1440p".to_string(),
+        ResolutionLabel::Res1080p => "1080p".to_string(),
+        ResolutionLabel::Res720p => "720p".to_string(),
+        ResolutionLabel::Res480p => "480p".to_string(),
+        ResolutionLabel::ResOther(_, h) => format!("{h}p"),
+    }
+}
+
+fn collect_search_facets(
+    state: &AppState,
+    profile_id: &str,
+    catalog: &MediaCatalog,
+) -> SearchFacetsSummary {
+    let mut genres = BTreeSet::new();
+    let mut years = BTreeSet::new();
+    let mut resolutions = BTreeSet::new();
+    let mut codecs = BTreeSet::new();
+
+    for m in catalog.all_movies() {
+        for g in &m.genres {
+            genres.insert(g.display_name().to_string());
+        }
+        if let Some(y) = m.release_year {
+            years.insert(y);
+        }
+        for v in &m.versions {
+            resolutions.insert(resolution_label_tag(&v.resolution));
+            if !v.video_codec.trim().is_empty() {
+                codecs.insert(v.video_codec.to_lowercase());
+            }
+        }
+    }
+    for s in catalog.all_series() {
+        for g in &s.genres {
+            genres.insert(g.display_name().to_string());
+        }
+        if let Some(y) = s.first_aired_year {
+            years.insert(y);
+        }
+        for sec in &s.seasons {
+            for ep in &sec.episodes {
+                for v in &ep.versions {
+                    resolutions.insert(resolution_label_tag(&v.resolution));
+                    if !v.video_codec.trim().is_empty() {
+                        codecs.insert(v.video_codec.to_lowercase());
+                    }
+                }
+            }
+        }
+    }
+    for t in catalog.all_tracks() {
+        for g in &t.genres {
+            genres.insert(g.display_name().to_string());
+        }
+        if let Some(y) = t.release_year {
+            years.insert(y);
+        }
+    }
+
+    let mut tag_set = BTreeSet::new();
+    if let Ok(tags_map) = state.user_tags.read() {
+        for ((pid, _), vals) in tags_map.iter() {
+            if pid == profile_id {
+                for t in vals {
+                    tag_set.insert(t.clone());
+                }
+            }
+        }
+    }
+
+    SearchFacetsSummary {
+        genres: genres.into_iter().collect(),
+        years: years.into_iter().rev().collect(),
+        resolutions: resolutions.into_iter().collect(),
+        codecs: codecs.into_iter().collect(),
+        tags: tag_set.into_iter().collect(),
+    }
+}
+
+/// Handler for unified cross-domain FTS5 & faceted search:
+/// `GET /api/v1/search` and `GET /api/v1/media/search` (`FR-MED-004`, `Subphase 3.2.1`).
 pub async fn search_media(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Query(params): Query<SearchQueryParams>,
 ) -> Result<Response, ApiErrorResponse> {
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let t0 = Instant::now();
+    let profile_id = session
+        .profile_id()
+        .unwrap_or_else(|| session.account_id())
+        .to_string();
+    let q_trim = params.q.trim().to_string();
+    let domain_filter = params
+        .domain
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let genre_filter = params
+        .genre
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let res_filter = params
+        .resolution
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let tag_filter = params
+        .tag
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let codec_filter = params
+        .codec
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let limit = params.limit.unwrap_or(100).clamp(1, 500);
 
-    let q = params.q.trim().to_lowercase();
     let mut response = UnifiedSearchResponse::default();
+    let facets = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        collect_search_facets(&state, &profile_id, &catalog)
+    };
+    response.facets = facets;
 
-    for movie in catalog.all_movies() {
-        if movie.title.to_lowercase().contains(&q)
-            || movie.sort_title.to_lowercase().contains(&q)
-            || movie
-                .cast
-                .iter()
-                .any(|c| c.name.to_lowercase().contains(&q))
-        {
-            response.movies.push(movie.clone());
+    let profile_tags_snapshot: std::collections::HashMap<String, Vec<String>> = state
+        .user_tags
+        .read()
+        .map(|m| {
+            m.iter()
+                .filter(|((pid, _), _)| pid == &profile_id)
+                .map(|((_, eid), tags)| (eid.clone(), tags.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut used_fts5 = false;
+    if let Some(search_repo) = state.media_search_repo() {
+        let fts_domain = domain_filter.as_deref().map(|d| match d {
+            "movies" | "movie" => "Movie".to_string(),
+            "series" | "tv" => "Series".to_string(),
+            "tracks" | "track" | "music" => "Track".to_string(),
+            "photos" | "photo" => "Photo".to_string(),
+            other => other.to_string(),
+        });
+        let filter = MediaSearchFilter {
+            q: if q_trim.is_empty() {
+                None
+            } else {
+                Some(q_trim.clone())
+            },
+            domain: fts_domain,
+            genre: genre_filter.clone(),
+            year: params.year,
+            resolution: res_filter.clone(),
+            tag: tag_filter.clone(),
+            profile_id: Some(profile_id.clone()),
+            codec: codec_filter.clone(),
+            limit,
+        };
+        if let Ok(hits) = search_repo.query_media(&filter).await {
+            used_fts5 = true;
+            let catalog = state
+                .media_catalog
+                .read()
+                .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+            for hit in hits {
+                match hit.domain.as_str() {
+                    "Movie" => {
+                        if let Some(m) = catalog.get_movie(&hit.entity_id).cloned() {
+                            if let Some(filtered) = filter_movie_for_user(
+                                &state,
+                                session.account_id(),
+                                session.role(),
+                                m,
+                            ) {
+                                response.movies.push(filtered);
+                            }
+                        }
+                    }
+                    "Series" => {
+                        if let Some(s) = catalog.get_series(&hit.entity_id).cloned() {
+                            if let Some(filtered) = filter_series_for_user(
+                                &state,
+                                session.account_id(),
+                                session.role(),
+                                s,
+                            ) {
+                                response.series.push(filtered);
+                            }
+                        }
+                    }
+                    "Track" => {
+                        if let Some(t) = catalog
+                            .all_tracks()
+                            .into_iter()
+                            .find(|t| t.id == hit.entity_id)
+                            .cloned()
+                        {
+                            if can_read_file_path(
+                                &state,
+                                session.account_id(),
+                                session.role(),
+                                &t.file_id,
+                            ) {
+                                response.tracks.push(t);
+                            }
+                        }
+                    }
+                    "Photo" => {
+                        if let Some(p) = catalog
+                            .all_photos()
+                            .into_iter()
+                            .find(|p| p.id == hit.entity_id)
+                            .cloned()
+                        {
+                            if can_read_file_path(
+                                &state,
+                                session.account_id(),
+                                session.role(),
+                                &p.file_id,
+                            ) {
+                                response.photos.push(p);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
-    for series in catalog.all_series() {
-        if series.title.to_lowercase().contains(&q) || series.sort_title.to_lowercase().contains(&q)
-        {
-            response.series.push(series.clone());
+    if !used_fts5 {
+        let (raw_movies, raw_series, raw_tracks, raw_photos) = {
+            let catalog = state
+                .media_catalog
+                .read()
+                .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+            (
+                catalog
+                    .all_movies()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                catalog
+                    .all_series()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                catalog
+                    .all_tracks()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                catalog
+                    .all_photos()
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let ql = q_trim.to_lowercase();
+        let allow_movie = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "movie" || d == "movies");
+        let allow_series = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "series" || d == "tv");
+        let allow_track = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "track" || d == "tracks" || d == "music");
+        let allow_photo = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "photo" || d == "photos");
+
+        if allow_movie {
+            for movie in raw_movies {
+                let tags = profile_tags_snapshot
+                    .get(&movie.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let text_ok = ql.is_empty()
+                    || movie.title.to_lowercase().contains(&ql)
+                    || movie.sort_title.to_lowercase().contains(&ql)
+                    || movie
+                        .overview
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&ql)
+                    || movie
+                        .cast
+                        .iter()
+                        .any(|c| c.name.to_lowercase().contains(&ql))
+                    || movie
+                        .directors
+                        .iter()
+                        .any(|d| d.to_lowercase().contains(&ql))
+                    || movie
+                        .genres
+                        .iter()
+                        .any(|g| format!("{g:?}").to_lowercase().contains(&ql))
+                    || movie.file_id.to_lowercase().contains(&ql)
+                    || tags.iter().any(|t| t.contains(&ql));
+                let genre_ok = genre_filter.as_deref().is_none_or(|g| {
+                    movie
+                        .genres
+                        .iter()
+                        .any(|mg| format!("{mg:?}").to_lowercase().contains(g))
+                });
+                let year_ok = params.year.is_none_or(|y| movie.release_year == Some(y));
+                let res_ok = res_filter.as_deref().is_none_or(|r| {
+                    movie
+                        .versions
+                        .iter()
+                        .any(|v| resolution_label_tag(&v.resolution).to_lowercase() == r)
+                });
+                let codec_ok = codec_filter.as_deref().is_none_or(|c| {
+                    movie
+                        .versions
+                        .iter()
+                        .any(|v| v.video_codec.to_lowercase() == c)
+                });
+                let tag_ok = tag_filter
+                    .as_deref()
+                    .is_none_or(|tg| tags.iter().any(|t| t == tg));
+
+                if text_ok && genre_ok && year_ok && res_ok && codec_ok && tag_ok {
+                    if let Some(m) =
+                        filter_movie_for_user(&state, session.account_id(), session.role(), movie)
+                    {
+                        response.movies.push(m);
+                    }
+                }
+            }
+        }
+
+        if allow_series {
+            for series in raw_series {
+                let tags = profile_tags_snapshot
+                    .get(&series.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let text_ok = ql.is_empty()
+                    || series.title.to_lowercase().contains(&ql)
+                    || series.sort_title.to_lowercase().contains(&ql)
+                    || series
+                        .overview
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&ql)
+                    || series
+                        .genres
+                        .iter()
+                        .any(|g| format!("{g:?}").to_lowercase().contains(&ql))
+                    || tags.iter().any(|t| t.contains(&ql));
+                let genre_ok = genre_filter.as_deref().is_none_or(|g| {
+                    series
+                        .genres
+                        .iter()
+                        .any(|sg| format!("{sg:?}").to_lowercase().contains(g))
+                });
+                let year_ok = params
+                    .year
+                    .is_none_or(|y| series.first_aired_year == Some(y));
+                let res_ok = res_filter.as_deref().is_none_or(|r| {
+                    series.seasons.iter().any(|sec| {
+                        sec.episodes.iter().any(|ep| {
+                            ep.versions
+                                .iter()
+                                .any(|v| resolution_label_tag(&v.resolution).to_lowercase() == r)
+                        })
+                    })
+                });
+                let codec_ok = codec_filter.as_deref().is_none_or(|c| {
+                    series.seasons.iter().any(|sec| {
+                        sec.episodes.iter().any(|ep| {
+                            ep.versions
+                                .iter()
+                                .any(|v| v.video_codec.to_lowercase() == c)
+                        })
+                    })
+                });
+                let tag_ok = tag_filter
+                    .as_deref()
+                    .is_none_or(|tg| tags.iter().any(|t| t == tg));
+
+                if text_ok && genre_ok && year_ok && res_ok && codec_ok && tag_ok {
+                    if let Some(s) =
+                        filter_series_for_user(&state, session.account_id(), session.role(), series)
+                    {
+                        response.series.push(s);
+                    }
+                }
+            }
+        }
+
+        if allow_track && res_filter.is_none() {
+            for track in raw_tracks {
+                let tags = profile_tags_snapshot
+                    .get(&track.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let text_ok = ql.is_empty()
+                    || track.title.to_lowercase().contains(&ql)
+                    || track.artist.to_lowercase().contains(&ql)
+                    || track.album.to_lowercase().contains(&ql)
+                    || tags.iter().any(|t| t.contains(&ql));
+                let genre_ok = genre_filter.as_deref().is_none_or(|g| {
+                    track
+                        .genres
+                        .iter()
+                        .any(|tg| format!("{tg:?}").to_lowercase().contains(g))
+                });
+                let year_ok = params.year.is_none_or(|y| track.release_year == Some(y));
+                let codec_ok = codec_filter.as_deref().is_none_or(|c| c == "audio");
+                let tag_ok = tag_filter
+                    .as_deref()
+                    .is_none_or(|tg| tags.iter().any(|t| t == tg));
+                if text_ok
+                    && genre_ok
+                    && year_ok
+                    && codec_ok
+                    && tag_ok
+                    && can_read_file_path(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        &track.file_id,
+                    )
+                {
+                    response.tracks.push(track);
+                }
+            }
+        }
+
+        if allow_photo && genre_filter.is_none() {
+            for photo in raw_photos {
+                let tags = profile_tags_snapshot
+                    .get(&photo.id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let text_ok = ql.is_empty()
+                    || photo.title.to_lowercase().contains(&ql)
+                    || photo
+                        .camera_model
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&ql)
+                    || tags.iter().any(|t| t.contains(&ql));
+                let year_ok = params.year.is_none_or(|y| {
+                    photo
+                        .date_taken
+                        .as_deref()
+                        .and_then(|d| d.get(0..4))
+                        .and_then(|yr| yr.parse::<i32>().ok())
+                        == Some(y)
+                });
+                let tag_ok = tag_filter
+                    .as_deref()
+                    .is_none_or(|tg| tags.iter().any(|t| t == tg));
+                let res_ok = res_filter.as_deref().is_none_or(|r| {
+                    let rl =
+                        ResolutionLabel::from_dimensions(photo.width.max(1), photo.height.max(1));
+                    resolution_label_tag(&rl).to_lowercase() == r
+                });
+                if text_ok
+                    && year_ok
+                    && tag_ok
+                    && res_ok
+                    && can_read_file_path(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        &photo.file_id,
+                    )
+                {
+                    response.photos.push(photo);
+                }
+            }
         }
     }
 
-    for track in catalog.all_tracks() {
-        if track.title.to_lowercase().contains(&q)
-            || track.artist.to_lowercase().contains(&q)
-            || track.album.to_lowercase().contains(&q)
-        {
-            response.tracks.push(track.clone());
+    // Merge matching federated catalog items across paired remote nodes (ACL filtered)
+    if let Ok(proj) = state.federated_catalog.read() {
+        let ql = q_trim.to_lowercase();
+        let allow_movie = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "movie" || d == "movies");
+        let allow_series = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "series" || d == "tv");
+        let allow_track = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "track" || d == "tracks" || d == "music");
+        let allow_photo = domain_filter
+            .as_deref()
+            .is_none_or(|d| d == "photo" || d == "photos");
+
+        if allow_movie {
+            for movie in proj.movies_by_node.values().flat_map(|v| v.iter()) {
+                let text_ok = ql.is_empty()
+                    || movie.title.to_lowercase().contains(&ql)
+                    || movie.sort_title.to_lowercase().contains(&ql)
+                    || movie
+                        .genres
+                        .iter()
+                        .any(|g| format!("{g:?}").to_lowercase().contains(&ql));
+                if text_ok {
+                    if let Some(m) = filter_movie_for_user(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        movie.clone(),
+                    ) {
+                        response.movies.push(m);
+                    }
+                }
+            }
+        }
+        if allow_series {
+            for series in proj.series_by_node.values().flat_map(|v| v.iter()) {
+                let text_ok = ql.is_empty()
+                    || series.title.to_lowercase().contains(&ql)
+                    || series.sort_title.to_lowercase().contains(&ql);
+                if text_ok {
+                    if let Some(s) = filter_series_for_user(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        series.clone(),
+                    ) {
+                        response.series.push(s);
+                    }
+                }
+            }
+        }
+        if allow_track {
+            for track in proj.tracks_by_node.values().flat_map(|v| v.iter()) {
+                let text_ok = ql.is_empty()
+                    || track.title.to_lowercase().contains(&ql)
+                    || track.artist.to_lowercase().contains(&ql);
+                if text_ok
+                    && can_read_file_path(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        &track.file_id,
+                    )
+                {
+                    response.tracks.push(track.clone());
+                }
+            }
+        }
+        if allow_photo {
+            for photo in proj.photos_by_node.values().flat_map(|v| v.iter()) {
+                let text_ok = ql.is_empty() || photo.title.to_lowercase().contains(&ql);
+                if text_ok
+                    && can_read_file_path(
+                        &state,
+                        session.account_id(),
+                        session.role(),
+                        &photo.file_id,
+                    )
+                {
+                    response.photos.push(photo.clone());
+                }
+            }
         }
     }
 
-    for photo in catalog.all_photos() {
-        if photo.title.to_lowercase().contains(&q) {
-            response.photos.push(photo.clone());
-        }
-    }
+    response.total = response.movies.len()
+        + response.series.len()
+        + response.tracks.len()
+        + response.photos.len()
+        + response.books.len();
+    response.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    response.engine = if used_fts5 {
+        "sqlite_fts5".to_string()
+    } else {
+        "in_memory".to_string()
+    };
 
     Ok((StatusCode::OK, Json(response)).into_response())
 }
@@ -556,6 +1282,8 @@ pub async fn run_media_scan(
     let mut newly_indexed_mtimes: Vec<(String, u64)> = Vec::new();
     let mut quarantined: Vec<QuarantineEntry> = Vec::new();
     let mut probed_count: usize = 0;
+    let mut dir_entries_cache: std::collections::HashMap<PathBuf, Vec<String>> =
+        std::collections::HashMap::new();
 
     while let Some(joined) = join_set.join_next().await {
         let Ok((path, domain, mtime, probe_res)) = joined else {
@@ -607,6 +1335,18 @@ pub async fn run_media_scan(
             }
             MediaDomain::Photo => {
                 let clean_title = sanitize_title(file_stem);
+                let exif = umh_media::exif::parse_exif_from_file(&path);
+                let fallback_iso = if mtime > 0 {
+                    epoch_secs_to_rfc3339(mtime)
+                } else {
+                    epoch_secs_to_rfc3339(
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs(),
+                    )
+                };
+                let has_gps = exif.has_gps();
                 discovered_photos.push(Photo {
                     id: format!("photo-{short_id}"),
                     file_id: file_str.clone(),
@@ -615,22 +1355,44 @@ pub async fn run_media_scan(
                     } else {
                         clean_title
                     },
-                    date_taken: Some(now_rfc3339()),
-                    width: 1920,
-                    height: 1080,
-                    orientation: None,
-                    camera_make: None,
-                    camera_model: None,
-                    lens_model: None,
-                    iso: None,
-                    exposure_time_sec: None,
-                    f_number: None,
-                    focal_length_mm: None,
-                    has_gps: false,
+                    date_taken: exif.date_taken.or(Some(fallback_iso)),
+                    width: exif.width.unwrap_or(1920).max(1),
+                    height: exif.height.unwrap_or(1080).max(1),
+                    orientation: exif.orientation,
+                    camera_make: exif.camera_make,
+                    camera_model: exif.camera_model,
+                    lens_model: exif.lens_model,
+                    iso: exif.iso,
+                    exposure_time_sec: exif.exposure_time_sec,
+                    f_number: exif.f_number,
+                    focal_length_mm: exif.focal_length_mm,
+                    has_gps,
+                    gps_latitude: exif.gps_latitude,
+                    gps_longitude: exif.gps_longitude,
+                    gps_altitude_m: exif.gps_altitude_m,
                     thumbnail_path: None,
                 });
             }
             MediaDomain::Movie | MediaDomain::Series | MediaDomain::HomeVideo => {
+                let sidecars = path.parent().map(|parent| {
+                    let entries = dir_entries_cache
+                        .entry(parent.to_path_buf())
+                        .or_insert_with(|| {
+                            std::fs::read_dir(parent)
+                                .ok()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|e| e.ok())
+                                .map(|e| e.path().to_string_lossy().to_string())
+                                .collect()
+                        });
+                    let slices: Vec<&str> = entries.iter().map(String::as_str).collect();
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&file_str);
+                    scan_sidecars_from_entries(fname, &slices)
+                });
                 if parse_episode_numbers(file_stem).is_some() {
                     let parent_name = path
                         .parent()
@@ -640,6 +1402,12 @@ pub async fn run_media_scan(
                     let series_hash = blake3::hash(series_title.to_lowercase().as_bytes()).to_hex();
                     let series_id = format!("series-{}", &series_hash[..16]);
 
+                    let nfo_doc = sidecars
+                        .as_ref()
+                        .and_then(|sc| sc.nfo.as_ref())
+                        .and_then(|n| std::fs::read_to_string(&n.path).ok())
+                        .and_then(|raw| parse_nfo(&raw).ok());
+
                     let mut episode = resolve_episode_metadata(
                         &format!("ep-{short_id}"),
                         &series_id,
@@ -647,8 +1415,8 @@ pub async fn run_media_scan(
                         &file_str,
                         &host_id,
                         probe_opt.as_ref(),
-                        None,
-                        None,
+                        nfo_doc.as_ref().and_then(|d| d.as_episode()),
+                        sidecars.as_ref(),
                     );
                     if episode.versions.is_empty() {
                         let ver_id = format!("ver-{short_id}");
@@ -658,27 +1426,33 @@ pub async fn run_media_scan(
                     }
 
                     let season_num = episode.season_number;
+                    let artwork_dir = state.artwork_dir();
                     let series_entry =
                         discovered_series
                             .entry(series_id.clone())
-                            .or_insert_with(|| Series {
-                                id: series_id.clone(),
-                                title: series_title.clone(),
-                                sort_title: generate_sort_title(&series_title),
-                                original_title: None,
-                                first_aired_year: None,
-                                overview: Some(format!(
-                                    "Indexed television series: {series_title}"
-                                )),
-                                status: SeriesStatus::Continuing,
-                                content_rating: ContentRating::TVPG,
-                                genres: vec![],
-                                network: None,
-                                poster_path: None,
-                                backdrop_path: None,
-                                community_rating: None,
-                                seasons: Vec::new(),
+                            .or_insert_with(|| {
+                                let mut s = Series {
+                                    id: series_id.clone(),
+                                    title: series_title.clone(),
+                                    sort_title: generate_sort_title(&series_title),
+                                    original_title: None,
+                                    first_aired_year: None,
+                                    overview: Some(format!(
+                                        "Indexed television series: {series_title}"
+                                    )),
+                                    status: SeriesStatus::Continuing,
+                                    content_rating: ContentRating::TVPG,
+                                    genres: vec![],
+                                    network: None,
+                                    poster_path: None,
+                                    backdrop_path: None,
+                                    community_rating: None,
+                                    seasons: Vec::new(),
+                                };
+                                apply_series_sidecars_and_nfo(&mut s, &path, &artwork_dir);
+                                s
                             });
+                    apply_series_sidecars_and_nfo(series_entry, &path, &artwork_dir);
 
                     if let Some(season) = series_entry
                         .seasons
@@ -708,13 +1482,19 @@ pub async fn run_media_scan(
                         });
                     }
                 } else {
+                    let nfo_doc = sidecars
+                        .as_ref()
+                        .and_then(|sc| sc.nfo.as_ref())
+                        .and_then(|n| std::fs::read_to_string(&n.path).ok())
+                        .and_then(|raw| parse_nfo(&raw).ok());
+
                     let mut movie = resolve_movie_metadata(
                         &file_str,
                         &file_str,
                         &host_id,
                         probe_opt.as_ref(),
-                        None,
-                        None,
+                        nfo_doc.as_ref().and_then(|d| d.as_movie()),
+                        sidecars.as_ref(),
                     );
                     if movie.versions.is_empty() {
                         let ver_id = format!("ver-{short_id}");
@@ -722,10 +1502,30 @@ pub async fn run_media_scan(
                             .versions
                             .push(fallback_media_version(&ver_id, &file_str, &host_id));
                     }
+                    let artwork_dir = state.artwork_dir();
+                    if let Some(ref p) = movie.poster_path {
+                        let _ = cache_local_artwork_file(&artwork_dir, &movie.id, "poster", p);
+                    }
+                    if let Some(ref b) = movie.backdrop_path {
+                        let _ = cache_local_artwork_file(&artwork_dir, &movie.id, "backdrop", b);
+                    }
                     discovered_movies.push(movie);
                 }
             }
             _ => {}
+        }
+    }
+
+    if tmdb_api_key().is_some() {
+        for movie in &mut discovered_movies {
+            if movie.poster_path.is_none() || movie.overview.is_none() {
+                let _ = enrich_movie_from_tmdb(state, movie).await;
+            }
+        }
+        for series in discovered_series.values_mut() {
+            if series.poster_path.is_none() || series.genres.is_empty() {
+                let _ = enrich_series_from_tmdb(state, series).await;
+            }
         }
     }
 
@@ -742,6 +1542,29 @@ pub async fn run_media_scan(
             }
             if let Some(existing) = catalog.get_series(&new_series.id).cloned() {
                 let mut merged = existing;
+                if new_series.poster_path.is_some() {
+                    merged.poster_path = new_series.poster_path;
+                }
+                if new_series.backdrop_path.is_some() {
+                    merged.backdrop_path = new_series.backdrop_path;
+                }
+                if !new_series.genres.is_empty() {
+                    merged.genres = new_series.genres;
+                }
+                if new_series.first_aired_year.is_some() {
+                    merged.first_aired_year = new_series.first_aired_year;
+                }
+                if new_series.network.is_some() {
+                    merged.network = new_series.network;
+                }
+                if new_series.community_rating.is_some() {
+                    merged.community_rating = new_series.community_rating;
+                }
+                if let Some(ov) = new_series.overview {
+                    if !ov.starts_with("Indexed television series:") {
+                        merged.overview = Some(ov);
+                    }
+                }
                 for incoming_season in new_series.seasons {
                     if let Some(existing_season) = merged
                         .seasons
@@ -784,6 +1607,8 @@ pub async fn run_media_scan(
             mtimes.insert(path_key, mtime);
         }
     }
+
+    state.persist_catalog_snapshot_and_mtimes().await;
 
     let quarantine_count = quarantined.len();
     if let Ok(mut progress) = state.scanner_progress.write() {
@@ -861,6 +1686,7 @@ pub async fn update_watch_progress(
         payload.subtitle_enabled,
         &timestamp,
     );
+    state.persist_watch_progress(&record).await;
 
     Ok((StatusCode::OK, Json(record)).into_response())
 }
@@ -896,6 +1722,7 @@ pub async fn mark_completed(
         payload.duration_secs,
         &timestamp,
     );
+    state.persist_watch_progress(&record).await;
 
     Ok((StatusCode::OK, Json(record)).into_response())
 }
@@ -909,6 +1736,7 @@ pub async fn mark_unplayed(
     let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
 
     let reset = state.watch_history.mark_as_unplayed(profile_id, &media_id);
+    state.delete_watch_progress(profile_id, &media_id).await;
     let res = json!({
         "reset": reset,
         "media_id": media_id
@@ -926,7 +1754,15 @@ pub async fn continue_watching(
     let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
 
     let limit = params.limit.unwrap_or(20);
-    let items = state.watch_history.get_continue_watching(profile_id, limit);
+    let items: Vec<_> = state
+        .watch_history
+        .get_continue_watching(profile_id, limit)
+        .into_iter()
+        .filter(|wp| {
+            !state.root_acls.is_enforced()
+                || can_read_media_id(&state, session.account_id(), session.role(), &wp.media_id)
+        })
+        .collect();
 
     Ok((StatusCode::OK, Json(items)).into_response())
 }
@@ -938,17 +1774,25 @@ pub async fn next_up(
 ) -> Result<Response, ApiErrorResponse> {
     let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
 
-    let catalog = state
-        .media_catalog
-        .read()
-        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let series_list: Vec<Series> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog.all_series().into_iter().cloned().collect()
+    };
 
     let mut next_up_list = Vec::new();
 
-    for series in catalog.all_series() {
+    for series in series_list {
+        let Some(filtered_series) =
+            filter_series_for_user(&state, session.account_id(), session.role(), series)
+        else {
+            continue;
+        };
         if let Some(ep) = state
             .watch_history
-            .compute_next_up_episode(profile_id, series)
+            .compute_next_up_episode(profile_id, &filtered_series)
         {
             next_up_list.push(ep);
         }
@@ -963,7 +1807,15 @@ pub async fn list_watch_history(
     session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
     let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
-    let records = state.watch_history.get_profile_history(profile_id);
+    let records: Vec<_> = state
+        .watch_history
+        .get_profile_history(profile_id)
+        .into_iter()
+        .filter(|wp| {
+            !state.root_acls.is_enforced()
+                || can_read_media_id(&state, session.account_id(), session.role(), &wp.media_id)
+        })
+        .collect();
     Ok((StatusCode::OK, Json(records)).into_response())
 }
 
@@ -984,6 +1836,538 @@ fn infer_photo_mime(path: &FsPath) -> &'static str {
     }
 }
 
+/// Query parameters for resized photo thumbnail requests (`Subphase 4.1.1`).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct PhotoThumbnailQuery {
+    /// Optional short-lived or bearer stream token.
+    pub token: Option<String>,
+    /// Target thumbnail width in pixels (`320` or `1080`, defaults to `320`).
+    pub size: Option<u32>,
+}
+
+/// Chronological day/month grouping bucket in [`PhotoTimelineResponse`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoTimelineBucket {
+    /// Day bucket key formatted as `YYYY-MM-DD`.
+    pub key: String,
+    /// Calendar year of this bucket.
+    pub year: u16,
+    /// Calendar month (`1..=12`).
+    pub month: u8,
+    /// Calendar day (`1..=31`).
+    pub day: u8,
+    /// Display day label (`YYYY-MM-DD`).
+    pub label: String,
+    /// Month scrubber key (`YYYY-MM`).
+    pub month_key: String,
+    /// Number of photos in this bucket.
+    pub count: usize,
+    /// Zero-based start index within [`PhotoTimelineResponse::photos`].
+    pub start_index: usize,
+}
+
+/// Response payload for `GET /api/v1/media/photos/timeline`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoTimelineResponse {
+    /// Total ACL-visible photos.
+    pub total: usize,
+    /// Count of photos containing GPS coordinates.
+    pub gps_count: usize,
+    /// Reverse-chronological day buckets with month scrubber metadata.
+    pub buckets: Vec<PhotoTimelineBucket>,
+    /// Sorted photos matching the bucket `start_index` ranges.
+    pub photos: Vec<Photo>,
+}
+
+/// Geotagged photo pin returned by `GET /api/v1/media/photos/map`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoMapPin {
+    /// Photo identifier.
+    pub id: String,
+    /// Photo display title.
+    pub title: String,
+    /// Capture timestamp in ISO-8601 format if known.
+    pub date_taken: Option<String>,
+    /// Latitude in decimal degrees.
+    pub lat: f64,
+    /// Longitude in decimal degrees.
+    pub lon: f64,
+    /// Altitude in meters above sea level if available.
+    pub altitude_m: Option<f32>,
+    /// Camera manufacturer from EXIF.
+    pub camera_make: Option<String>,
+    /// Camera model from EXIF.
+    pub camera_model: Option<String>,
+    /// Photo width in pixels.
+    pub width: u32,
+    /// Photo height in pixels.
+    pub height: u32,
+}
+
+/// Response payload for `GET /api/v1/media/photos/map`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhotoMapResponse {
+    /// Total ACL-visible geotagged photos.
+    pub total_geotagged: usize,
+    /// Geotagged pins ready for interactive clustering/rendering.
+    pub pins: Vec<PhotoMapPin>,
+}
+
+fn normalize_photo_timestamp_sort_key(date_taken: Option<&str>) -> String {
+    let raw = date_taken.unwrap_or("").trim();
+    if raw.len() >= 10 {
+        let mut out = String::with_capacity(20);
+        for (idx, ch) in raw.chars().take(19).enumerate() {
+            if (idx == 4 || idx == 7) && ch == ':' {
+                out.push('-');
+            } else if idx == 10 && (ch == ' ' || ch == 'T') {
+                out.push('T');
+            } else {
+                out.push(ch);
+            }
+        }
+        if out.len() >= 10 {
+            return out;
+        }
+    }
+    "1970-01-01T00:00:00".to_string()
+}
+
+fn parse_day_ymd(sort_key: &str) -> (u16, u8, u8, String) {
+    let date_part = &sort_key[..10.min(sort_key.len())];
+    let mut parts = date_part.split('-');
+    let year = parts
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|y| *y >= 1900)
+        .unwrap_or(1970);
+    let month = parts
+        .next()
+        .and_then(|s| s.parse::<u8>().ok())
+        .filter(|m| (1..=12).contains(m))
+        .unwrap_or(1);
+    let day = parts
+        .next()
+        .and_then(|s| s.parse::<u8>().ok())
+        .filter(|d| (1..=31).contains(d))
+        .unwrap_or(1);
+    (year, month, day, format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// Returns photos grouped in reverse-chronological order with timeline scrubber buckets:
+/// `GET /api/v1/media/photos/timeline`.
+pub async fn get_photo_timeline(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<Response, ApiErrorResponse> {
+    let mut photos: Vec<Photo> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog.all_photos().into_iter().cloned().collect()
+    };
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_photos in proj.photos_by_node.values() {
+            photos.extend(fed_photos.iter().cloned());
+        }
+    }
+
+    photos.retain(|p| can_read_file_path(&state, session.account_id(), session.role(), &p.file_id));
+
+    photos.sort_by(|a, b| {
+        let ka = normalize_photo_timestamp_sort_key(a.date_taken.as_deref());
+        let kb = normalize_photo_timestamp_sort_key(b.date_taken.as_deref());
+        kb.cmp(&ka).then_with(|| a.id.cmp(&b.id))
+    });
+
+    let gps_count = photos
+        .iter()
+        .filter(|p| p.has_gps && p.gps_latitude.is_some() && p.gps_longitude.is_some())
+        .count();
+
+    let mut buckets: Vec<PhotoTimelineBucket> = Vec::new();
+    for (idx, photo) in photos.iter().enumerate() {
+        let sort_key = normalize_photo_timestamp_sort_key(photo.date_taken.as_deref());
+        let (year, month, day, day_key) = parse_day_ymd(&sort_key);
+        if let Some(last) = buckets.last_mut() {
+            if last.key == day_key {
+                last.count += 1;
+                continue;
+            }
+        }
+        buckets.push(PhotoTimelineBucket {
+            key: day_key.clone(),
+            year,
+            month,
+            day,
+            label: day_key,
+            month_key: format!("{year:04}-{month:02}"),
+            count: 1,
+            start_index: idx,
+        });
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(PhotoTimelineResponse {
+            total: photos.len(),
+            gps_count,
+            buckets,
+            photos,
+        }),
+    )
+        .into_response())
+}
+
+/// Returns ACL-filtered geotagged photos for interactive map rendering:
+/// `GET /api/v1/media/photos/map`.
+pub async fn get_photo_map(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<Response, ApiErrorResponse> {
+    let mut photos: Vec<Photo> = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog.all_photos().into_iter().cloned().collect()
+    };
+    if let Ok(proj) = state.federated_catalog.read() {
+        for fed_photos in proj.photos_by_node.values() {
+            photos.extend(fed_photos.iter().cloned());
+        }
+    }
+
+    photos.retain(|p| can_read_file_path(&state, session.account_id(), session.role(), &p.file_id));
+
+    photos.sort_by(|a, b| {
+        let ka = normalize_photo_timestamp_sort_key(a.date_taken.as_deref());
+        let kb = normalize_photo_timestamp_sort_key(b.date_taken.as_deref());
+        kb.cmp(&ka).then_with(|| a.id.cmp(&b.id))
+    });
+
+    let pins: Vec<PhotoMapPin> = photos
+        .into_iter()
+        .filter_map(|p| match (p.gps_latitude, p.gps_longitude) {
+            (Some(lat), Some(lon)) if lat.is_finite() && lon.is_finite() => Some(PhotoMapPin {
+                id: p.id,
+                title: p.title,
+                date_taken: p.date_taken,
+                lat,
+                lon,
+                altitude_m: p.gps_altitude_m,
+                camera_make: p.camera_make,
+                camera_model: p.camera_model,
+                width: p.width,
+                height: p.height,
+            }),
+            _ => None,
+        })
+        .collect();
+
+    Ok((
+        StatusCode::OK,
+        Json(PhotoMapResponse {
+            total_geotagged: pins.len(),
+            pins,
+        }),
+    )
+        .into_response())
+}
+
+async fn transcode_photo_webp_thumbnail(
+    source_path: &str,
+    width_px: u32,
+    dest_path: &FsPath,
+) -> bool {
+    let tmp_path = dest_path.with_extension("tmp.webp");
+    let vf = format!("scale='min({width_px},iw)':-2:force_original_aspect_ratio=decrease");
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-y")
+        .arg("-i")
+        .arg(source_path)
+        .arg("-vf")
+        .arg(&vf)
+        .arg("-c:v")
+        .arg("libwebp")
+        .arg("-q:v")
+        .arg("80")
+        .arg("-frames:v")
+        .arg("1")
+        .arg(&tmp_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+
+    let Ok(Ok(status)) =
+        tokio::time::timeout(std::time::Duration::from_secs(8), cmd.status()).await
+    else {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return false;
+    };
+
+    if status.success()
+        && tokio::fs::metadata(&tmp_path)
+            .await
+            .is_ok_and(|m| m.len() > 24)
+        && tokio::fs::rename(&tmp_path, dest_path).await.is_ok()
+    {
+        return true;
+    }
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+    false
+}
+
+async fn serve_photo_thumbnail_response(
+    state: &AppState,
+    photo_id: &str,
+    file_path: &str,
+    requested_size: u32,
+) -> Result<Response, ApiErrorResponse> {
+    let bucket_size = if requested_size >= 720 { 1080 } else { 320 };
+    let thumbs_dir = state.artwork_dir().join("thumbs");
+    tokio::fs::create_dir_all(&thumbs_dir)
+        .await
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+
+    let safe_id: String = photo_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let webp_path = thumbs_dir.join(format!("{safe_id}_{bucket_size}.webp"));
+
+    let src_mtime = tokio::fs::metadata(file_path)
+        .await
+        .map_err(|_| ApiErrorResponse::not_found(format!("Photo '{photo_id}' file missing")))?
+        .modified()
+        .ok();
+
+    let cache_is_fresh = tokio::fs::metadata(&webp_path)
+        .await
+        .ok()
+        .filter(|m| m.len() > 24)
+        .is_some_and(|m| match (src_mtime, m.modified().ok()) {
+            (Some(s), Some(c)) => c >= s,
+            _ => true,
+        });
+
+    if cache_is_fresh {
+        if let Ok(bytes) = tokio::fs::read(&webp_path).await {
+            if !bytes.is_empty() {
+                return Ok((
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "image/webp"),
+                        (header::CACHE_CONTROL, "private, max-age=86400"),
+                        (header::HeaderName::from_static("x-umh-thumb-cache"), "HIT"),
+                    ],
+                    Body::from(bytes),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    static PHOTO_THUMB_SEM: tokio::sync::OnceCell<Arc<Semaphore>> =
+        tokio::sync::OnceCell::const_new();
+    let sem = PHOTO_THUMB_SEM
+        .get_or_init(|| async { Arc::new(Semaphore::new(4)) })
+        .await;
+    let _permit = sem
+        .acquire()
+        .await
+        .map_err(|_| ApiErrorResponse::internal_error("Photo thumbnail semaphore closed"))?;
+
+    if tokio::fs::metadata(&webp_path)
+        .await
+        .is_ok_and(|m| m.len() > 24)
+    {
+        if let Ok(bytes) = tokio::fs::read(&webp_path).await {
+            if !bytes.is_empty() {
+                return Ok((
+                    StatusCode::OK,
+                    [
+                        (header::CONTENT_TYPE, "image/webp"),
+                        (header::CACHE_CONTROL, "private, max-age=86400"),
+                        (header::HeaderName::from_static("x-umh-thumb-cache"), "HIT"),
+                    ],
+                    Body::from(bytes),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    if transcode_photo_webp_thumbnail(file_path, bucket_size, &webp_path).await {
+        if let Ok(bytes) = tokio::fs::read(&webp_path).await {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/webp"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                    (header::HeaderName::from_static("x-umh-thumb-cache"), "MISS"),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    // Graceful fallback when running against synthetic tiny test fixtures or non-WebP decoders.
+    let raw = tokio::fs::read(file_path).await.map_err(|_| {
+        ApiErrorResponse::not_found(format!("Photo thumbnail for '{photo_id}' unavailable"))
+    })?;
+    let mime = infer_photo_mime(FsPath::new(file_path));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+            (
+                header::HeaderName::from_static("x-umh-thumb-cache"),
+                "RAW-FALLBACK",
+            ),
+        ],
+        Body::from(raw),
+    )
+        .into_response())
+}
+
+/// Internal photo thumbnail export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_photo_thumbnail_federated(
+    state: &AppState,
+    photo_id: &str,
+    size: u32,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let file_path = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog
+            .all_photos()
+            .into_iter()
+            .find(|p| p.id == photo_id)
+            .map(|p| p.file_id.clone())
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Photo '{photo_id}' not found")))?
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &file_path)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    serve_photo_thumbnail_response(state, photo_id, &file_path, size).await
+}
+
+/// Serves a cached 320px/1080px WebP thumbnail pyramid for a personal photo:
+/// `GET /api/v1/media/photos/{photo_id}/thumbnail?size=320|1080`.
+pub async fn get_photo_thumbnail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PhotoThumbnailQuery>,
+    Path(photo_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if crate::routes::federation::is_federated_media_id(&photo_id) {
+        if state.root_acls.is_enforced()
+            && !can_read_media_id(&state, &claims.account_id, claims.role, &photo_id)
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access photo '{photo_id}'"),
+            ));
+        }
+        return crate::routes::federation::proxy_federated_photo_thumbnail(
+            &state,
+            &photo_id,
+            query.size.unwrap_or(320),
+            &headers,
+        )
+        .await;
+    }
+    let file_path = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog
+            .all_photos()
+            .into_iter()
+            .find(|p| p.id == photo_id)
+            .map(|p| p.file_id.clone())
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Photo '{photo_id}' not found")))?
+    };
+
+    if !can_read_file_path(&state, &claims.account_id, claims.role, &file_path) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access photo '{photo_id}'"),
+        ));
+    }
+
+    serve_photo_thumbnail_response(&state, &photo_id, &file_path, query.size.unwrap_or(320)).await
+}
+
+/// Internal photo file export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_photo_file_federated(
+    state: &AppState,
+    photo_id: &str,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let file_path = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        catalog
+            .all_photos()
+            .into_iter()
+            .find(|p| p.id == photo_id)
+            .map(|p| p.file_id.clone())
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Photo '{photo_id}' not found")))?
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &file_path)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    let bytes = tokio::fs::read(&file_path).await.map_err(|_| {
+        ApiErrorResponse::not_found(format!("Photo file for '{photo_id}' is unavailable"))
+    })?;
+    let mime = infer_photo_mime(FsPath::new(&file_path));
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
+        ],
+        Body::from(bytes),
+    )
+        .into_response())
+}
+
 /// Streams a scanned personal photo safely with MIME inference: `GET /api/v1/media/photos/{photo_id}/file`.
 pub async fn get_photo_file(
     State(state): State<AppState>,
@@ -991,7 +2375,19 @@ pub async fn get_photo_file(
     Query(query): Query<StreamAuthQuery>,
     Path(photo_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if crate::routes::federation::is_federated_media_id(&photo_id) {
+        if state.root_acls.is_enforced()
+            && !can_read_media_id(&state, &claims.account_id, claims.role, &photo_id)
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access photo '{photo_id}'"),
+            ));
+        }
+        return crate::routes::federation::proxy_federated_photo_file(&state, &photo_id, &headers)
+            .await;
+    }
 
     let file_path = {
         let catalog = state
@@ -1006,6 +2402,13 @@ pub async fn get_photo_file(
             .map(|p| p.file_id.clone())
             .ok_or_else(|| ApiErrorResponse::not_found(format!("Photo '{photo_id}' not found")))?
     };
+
+    if !can_read_file_path(&state, &claims.account_id, claims.role, &file_path) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access photo '{photo_id}'"),
+        ));
+    }
 
     let bytes = tokio::fs::read(&file_path).await.map_err(|_| {
         ApiErrorResponse::not_found(format!("Photo file for '{photo_id}' is unavailable"))
@@ -1097,13 +2500,54 @@ async fn extract_video_frame_jpeg(source_path: &str, seek_secs: f64, dest_path: 
 
 /// Returns a cached or FFmpeg-extracted JPEG thumbnail for any movie, series, episode, or photo:
 /// `GET /api/v1/media/items/{media_id}/thumbnail`.
+pub(crate) async fn get_media_thumbnail_federated(
+    state: &AppState,
+    media_id: &str,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let (source_path, duration_secs, is_photo) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        resolve_thumbnail_source(&catalog, media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &source_path)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    serve_media_thumbnail_inner(state, media_id, &source_path, duration_secs, is_photo).await
+}
+
+/// Serves cached artwork or extracts a poster frame JPEG for a movie, series, or episode.
 pub async fn get_media_thumbnail(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
     Path(media_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        if state.root_acls.is_enforced()
+            && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access thumbnail for '{media_id}'"),
+            ));
+        }
+        return crate::routes::federation::proxy_federated_media_thumbnail(
+            &state, &media_id, &headers,
+        )
+        .await;
+    }
 
     let (source_path, duration_secs, is_photo) = {
         let catalog = state
@@ -1114,18 +2558,59 @@ pub async fn get_media_thumbnail(
             .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
     };
 
+    if !can_read_file_path(&state, &claims.account_id, claims.role, &source_path) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access thumbnail for '{media_id}'"),
+        ));
+    }
+
+    serve_media_thumbnail_inner(&state, &media_id, &source_path, duration_secs, is_photo).await
+}
+
+async fn serve_media_thumbnail_inner(
+    state: &AppState,
+    media_id: &str,
+    source_path: &str,
+    duration_secs: u32,
+    is_photo: bool,
+) -> Result<Response, ApiErrorResponse> {
     if is_photo {
-        let bytes = tokio::fs::read(&source_path).await.map_err(|_| {
-            ApiErrorResponse::not_found(format!("Photo thumbnail for '{media_id}' unavailable"))
-        })?;
-        let mime = infer_photo_mime(FsPath::new(&source_path));
+        return serve_photo_thumbnail_response(state, media_id, source_path, 320).await;
+    }
+
+    let poster_hint: Option<String> = state.media_catalog.read().ok().and_then(|c| {
+        if let Some(m) = c.get_movie(media_id) {
+            return m.poster_path.clone();
+        }
+        if let Some(s) = c.get_series(media_id) {
+            return s.poster_path.clone();
+        }
+        for s in c.all_series() {
+            if s.seasons
+                .iter()
+                .any(|sec| sec.episodes.iter().any(|e| e.id == media_id))
+            {
+                return s.poster_path.clone();
+            }
+        }
+        None
+    });
+    if let Some((art_bytes, art_mime)) = read_cached_or_local_artwork(
+        &state.artwork_dir(),
+        media_id,
+        "poster",
+        poster_hint.as_deref(),
+    )
+    .await
+    {
         return Ok((
             StatusCode::OK,
             [
-                (header::CONTENT_TYPE, mime),
+                (header::CONTENT_TYPE, art_mime),
                 (header::CACHE_CONTROL, "private, max-age=86400"),
             ],
-            Body::from(bytes),
+            Body::from(art_bytes),
         )
             .into_response());
     }
@@ -1167,7 +2652,6 @@ pub async fn get_media_thumbnail(
         .await
         .map_err(|_| ApiErrorResponse::internal_error("Thumbnail extractor semaphore closed"))?;
 
-    // Check cache again after acquiring semaphore
     if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
         if bytes.len() > 256 {
             return Ok((
@@ -1190,8 +2674,8 @@ pub async fn get_media_thumbnail(
         0.5
     };
 
-    let extracted = extract_video_frame_jpeg(&source_path, target_seek, &thumb_path).await
-        || extract_video_frame_jpeg(&source_path, 0.5, &thumb_path).await;
+    let extracted = extract_video_frame_jpeg(source_path, target_seek, &thumb_path).await
+        || extract_video_frame_jpeg(source_path, 0.5, &thumb_path).await;
 
     if extracted {
         if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
@@ -1212,19 +2696,537 @@ pub async fn get_media_thumbnail(
     )))
 }
 
+/// Persisted favorite media entry returned by favorites endpoints (`Subphase 1.1.2`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FavoriteEntry {
+    /// Favorited media item ID.
+    pub media_id: String,
+    /// Timestamp when favorited.
+    pub added_at: String,
+}
+
+/// Lists all favorited media IDs for the authenticated profile: `GET /api/v1/media/favorites`.
+pub async fn list_favorites(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<Response, ApiErrorResponse> {
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let raw_items: Vec<FavoriteEntry> = state
+        .favorites
+        .read()
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?
+        .iter()
+        .filter(|((pid, _), _)| pid == profile_id)
+        .map(|((_, mid), added_at)| FavoriteEntry {
+            media_id: mid.clone(),
+            added_at: added_at.clone(),
+        })
+        .collect();
+    let mut items: Vec<FavoriteEntry> = raw_items
+        .into_iter()
+        .filter(|f| {
+            !state.root_acls.is_enforced()
+                || can_read_media_id(&state, session.account_id(), session.role(), &f.media_id)
+        })
+        .collect();
+    items.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+    Ok((StatusCode::OK, Json(items)).into_response())
+}
+
+/// Adds a media item to the authenticated profile's favorites: `POST /api/v1/media/favorites/:media_id`.
+pub async fn add_favorite(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, session.account_id(), session.role(), &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to favorite '{media_id}'"),
+        ));
+    }
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let added_at = now_rfc3339();
+    {
+        let mut favs = state
+            .favorites
+            .write()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        favs.insert((profile_id.to_string(), media_id.clone()), added_at.clone());
+    }
+    state
+        .persist_favorite_add(profile_id, &media_id, &added_at)
+        .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "media_id": media_id,
+            "is_favorite": true,
+            "added_at": added_at
+        })),
+    )
+        .into_response())
+}
+
+/// Removes a media item from the authenticated profile's favorites: `DELETE /api/v1/media/favorites/:media_id`.
+pub async fn remove_favorite(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let removed = state
+        .favorites
+        .write()
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?
+        .remove(&(profile_id.to_string(), media_id.clone()))
+        .is_some();
+    state.persist_favorite_remove(profile_id, &media_id).await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "media_id": media_id,
+            "is_favorite": false,
+            "removed": removed
+        })),
+    )
+        .into_response())
+}
+
+/// Request payload to attach a custom user tag to a media entity.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddTagRequest {
+    /// Custom user tag name (normalized to lowercase, `1..=32` chars).
+    pub tag: String,
+}
+
+/// Internal artwork export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_media_artwork_federated(
+    state: &AppState,
+    media_id: &str,
+    kind: &str,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let want_backdrop = kind.eq_ignore_ascii_case("backdrop");
+    let kind_norm = if want_backdrop { "backdrop" } else { "poster" };
+    let (hint_path, backing_source) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        if let Some(m) = catalog.get_movie(media_id) {
+            (
+                if want_backdrop {
+                    m.backdrop_path.clone()
+                } else {
+                    m.poster_path.clone()
+                },
+                Some(m.file_id.clone()),
+            )
+        } else if let Some(s) = catalog.get_series(media_id) {
+            let backing = s
+                .seasons
+                .first()
+                .and_then(|sec| sec.episodes.first())
+                .and_then(|e| e.versions.first().map(|v| v.file_id.clone()));
+            (
+                if want_backdrop {
+                    s.backdrop_path.clone()
+                } else {
+                    s.poster_path.clone()
+                },
+                backing,
+            )
+        } else {
+            return Err(ApiErrorResponse::not_found(format!(
+                "Media '{media_id}' not found"
+            )));
+        }
+    };
+    if let Some(ref src) = backing_source {
+        if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+            let root_id =
+                crate::middleware::acl::resolve_root_id_for_path(state, src).ok_or_else(|| {
+                    ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied")
+                })?;
+            if !hub.allows_root(&root_id) {
+                return Err(ApiErrorResponse::forbidden(
+                    "FEDERATION_ROOT_DENIED",
+                    "Root is not shared with this Primary Hub",
+                ));
+            }
+        }
+    }
+    if let Some((bytes, mime)) = read_cached_or_local_artwork(
+        &state.artwork_dir(),
+        media_id,
+        kind_norm,
+        hint_path.as_deref(),
+    )
+    .await
+    {
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            Body::from(bytes),
+        )
+            .into_response());
+    }
+    Err(ApiErrorResponse::not_found(format!(
+        "No {kind_norm} artwork cached for '{media_id}'"
+    )))
+}
+
+/// Serves locally cached or sidecar poster/backdrop artwork:
+/// `GET /api/v1/media/items/{media_id}/artwork/{kind}` (`kind` = `poster` | `backdrop`).
+pub async fn get_media_artwork(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
+    Path((media_id, kind)): Path<(String, String)>,
+) -> Result<Response, ApiErrorResponse> {
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let want_backdrop = kind.eq_ignore_ascii_case("backdrop");
+    let kind_norm = if want_backdrop { "backdrop" } else { "poster" };
+
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access artwork for '{media_id}'"),
+        ));
+    }
+
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        return crate::routes::federation::proxy_federated_artwork(
+            &state, &media_id, kind_norm, &headers,
+        )
+        .await;
+    }
+
+    let (hint_path, backing_source) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        if let Some(m) = catalog.get_movie(&media_id) {
+            (
+                if want_backdrop {
+                    m.backdrop_path.clone()
+                } else {
+                    m.poster_path.clone()
+                },
+                Some(m.file_id.clone()),
+            )
+        } else if let Some(s) = catalog.get_series(&media_id) {
+            let backing = s
+                .seasons
+                .first()
+                .and_then(|sec| sec.episodes.first())
+                .and_then(|e| e.versions.first().map(|v| v.file_id.clone()));
+            (
+                if want_backdrop {
+                    s.backdrop_path.clone()
+                } else {
+                    s.poster_path.clone()
+                },
+                backing,
+            )
+        } else {
+            return Err(ApiErrorResponse::not_found(format!(
+                "Media '{media_id}' not found"
+            )));
+        }
+    };
+
+    if let Some(src) = backing_source {
+        if !can_read_file_path(&state, &claims.account_id, claims.role, &src) {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to access artwork for '{media_id}'"),
+            ));
+        }
+    }
+
+    if let Some((bytes, mime)) = read_cached_or_local_artwork(
+        &state.artwork_dir(),
+        &media_id,
+        kind_norm,
+        hint_path.as_deref(),
+    )
+    .await
+    {
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            Body::from(bytes),
+        )
+            .into_response());
+    }
+
+    Err(ApiErrorResponse::not_found(format!(
+        "No {kind_norm} artwork cached for '{media_id}'"
+    )))
+}
+
+/// Triggers on-demand opt-in TMDb enrichment (`UMH_TMDB_API_KEY`) for a movie or series (`RequireAdmin`).
+pub async fn enrich_media_item(
+    State(state): State<AppState>,
+    _admin: RequireAdmin,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    if tmdb_api_key().is_none() {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "media_id": media_id,
+                "enriched": false,
+                "offline_only": true,
+                "message": "UMH_TMDB_API_KEY is unset; operating strictly offline with local NFO & sidecar assets."
+            })),
+        )
+            .into_response());
+    }
+
+    let (maybe_movie, maybe_series) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        (
+            catalog.get_movie(&media_id).cloned(),
+            catalog.get_series(&media_id).cloned(),
+        )
+    };
+
+    if let Some(mut m) = maybe_movie {
+        let enriched = enrich_movie_from_tmdb(&state, &mut m).await;
+        if enriched {
+            if let Ok(mut catalog) = state.media_catalog.write() {
+                catalog.insert_movie(m.clone());
+            }
+            state.persist_catalog_snapshot_and_mtimes().await;
+        }
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "media_id": media_id,
+                "enriched": enriched,
+                "offline_only": false,
+                "has_poster": m.poster_path.is_some(),
+                "has_backdrop": m.backdrop_path.is_some(),
+            })),
+        )
+            .into_response());
+    }
+
+    if let Some(mut s) = maybe_series {
+        let enriched = enrich_series_from_tmdb(&state, &mut s).await;
+        if enriched {
+            if let Ok(mut catalog) = state.media_catalog.write() {
+                catalog.insert_series(s.clone());
+            }
+            state.persist_catalog_snapshot_and_mtimes().await;
+        }
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "media_id": media_id,
+                "enriched": enriched,
+                "offline_only": false,
+                "has_poster": s.poster_path.is_some(),
+                "has_backdrop": s.backdrop_path.is_some(),
+            })),
+        )
+            .into_response());
+    }
+
+    Err(ApiErrorResponse::not_found(format!(
+        "Media '{media_id}' not found"
+    )))
+}
+
+/// Lists all custom user tags and item counts for the authenticated profile: `GET /api/v1/media/tags`.
+pub async fn list_user_tags(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+) -> Result<Response, ApiErrorResponse> {
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut item_tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Ok(tags_map) = state.user_tags.read() {
+        for ((pid, entity_id), tag_list) in tags_map.iter() {
+            if pid == profile_id
+                && (!state.root_acls.is_enforced()
+                    || can_read_media_id(&state, session.account_id(), session.role(), entity_id))
+            {
+                if !tag_list.is_empty() {
+                    item_tags.insert(entity_id.clone(), tag_list.clone());
+                }
+                for t in tag_list {
+                    *counts.entry(t.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let items: Vec<serde_json::Value> = counts
+        .into_iter()
+        .map(|(tag, count)| json!({ "tag": tag, "count": count }))
+        .collect();
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "tags": items, "item_tags": item_tags })),
+    )
+        .into_response())
+}
+
+/// Returns custom user tags attached to `{media_id}` for the authenticated profile.
+pub async fn get_item_tags(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, session.account_id(), session.role(), &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to view tags for '{media_id}'"),
+        ));
+    }
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let tags = state
+        .user_tags
+        .read()
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?
+        .get(&(profile_id.to_string(), media_id.clone()))
+        .cloned()
+        .unwrap_or_default();
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "media_id": media_id, "tags": tags })),
+    )
+        .into_response())
+}
+
+/// Attaches a custom user tag to `{media_id}`: `POST /api/v1/media/items/{media_id}/tags`.
+pub async fn add_item_tag(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(media_id): Path<String>,
+    Json(req): Json<AddTagRequest>,
+) -> Result<Response, ApiErrorResponse> {
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, session.account_id(), session.role(), &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to tag '{media_id}'"),
+        ));
+    }
+    let norm = req.tag.trim().to_lowercase();
+    if norm.is_empty() || norm.len() > 32 {
+        return Err(ApiErrorResponse::bad_request(
+            "Tag must be between 1 and 32 characters",
+        ));
+    }
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let tags = {
+        let mut map = state
+            .user_tags
+            .write()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        let entry = map
+            .entry((profile_id.to_string(), media_id.clone()))
+            .or_default();
+        if !entry.contains(&norm) {
+            entry.push(norm.clone());
+            entry.sort();
+        }
+        entry.clone()
+    };
+    let created_at = now_rfc3339();
+    state
+        .persist_tag_add(profile_id, &media_id, &norm, &created_at)
+        .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "media_id": media_id, "tags": tags })),
+    )
+        .into_response())
+}
+
+/// Detaches a custom user tag from `{media_id}`: `DELETE /api/v1/media/items/{media_id}/tags/{tag}`.
+pub async fn remove_item_tag(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path((media_id, tag)): Path<(String, String)>,
+) -> Result<Response, ApiErrorResponse> {
+    let norm = tag.trim().to_lowercase();
+    let profile_id = session.profile_id().unwrap_or_else(|| session.account_id());
+    let tags = {
+        let mut map = state
+            .user_tags
+            .write()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        if let Some(entry) = map.get_mut(&(profile_id.to_string(), media_id.clone())) {
+            entry.retain(|t| t != &norm);
+            entry.clone()
+        } else {
+            Vec::new()
+        }
+    };
+    state.persist_tag_remove(profile_id, &media_id, &norm).await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "media_id": media_id, "tags": tags })),
+    )
+        .into_response())
+}
+
 /// Builds and returns the media library and watch history sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/search", get(search_media))
         .route("/media/movies", get(list_movies))
         .route("/media/movies/{id}", get(get_movie))
         .route("/media/series", get(list_series))
         .route("/media/series/{id}", get(get_series))
         .route("/media/tracks", get(list_tracks))
         .route("/media/photos", get(list_photos))
+        .route("/media/photos/timeline", get(get_photo_timeline))
+        .route("/media/photos/map", get(get_photo_map))
         .route("/media/photos/{photo_id}/file", get(get_photo_file))
+        .route(
+            "/media/photos/{photo_id}/thumbnail",
+            get(get_photo_thumbnail),
+        )
         .route(
             "/media/items/{media_id}/thumbnail",
             get(get_media_thumbnail),
+        )
+        .route(
+            "/media/items/{media_id}/artwork/{kind}",
+            get(get_media_artwork),
+        )
+        .route("/media/items/{media_id}/enrich", post(enrich_media_item))
+        .route("/media/tags", get(list_user_tags))
+        .route(
+            "/media/items/{media_id}/tags",
+            get(get_item_tags).post(add_item_tag),
+        )
+        .route(
+            "/media/items/{media_id}/tags/{tag}",
+            delete(remove_item_tag),
         )
         .route("/media/search", get(search_media))
         .route("/media/scan", post(trigger_scan))
@@ -1242,4 +3244,14 @@ pub fn router() -> Router<AppState> {
         )
         .route("/media/continue-watching", get(continue_watching))
         .route("/media/next-up", get(next_up))
+        .route("/media/favorites", get(list_favorites))
+        .route(
+            "/media/favorites/{media_id}",
+            post(add_favorite).delete(remove_favorite),
+        )
+        .route("/favorites", get(list_favorites))
+        .route(
+            "/favorites/{media_id}",
+            post(add_favorite).delete(remove_favorite),
+        )
 }

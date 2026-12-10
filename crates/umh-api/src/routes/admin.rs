@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use umh_crypto::audit::{
     AuditActor, AuditChainVerificationResult, AuditClientContext, AuditEventType, AuditOutcome,
     AuditRecord,
 };
+use umh_identity::{Account, AccountRole, AccountStatus};
 use umh_storage::StorageRootStatus;
 
 use crate::{
@@ -74,6 +75,27 @@ pub fn record_admin_audit(
         outcome,
         details_json,
     )
+}
+
+/// Records an administrative action into the BLAKE3 audit chain and persists it to SQLite.
+pub async fn record_admin_audit_persisted(
+    state: &AppState,
+    admin_session: &AuthenticatedSession,
+    event_type: AuditEventType,
+    resource_urn: &str,
+    outcome: AuditOutcome,
+    details_json: &str,
+) -> AuditRecord {
+    let record = record_admin_audit(
+        state,
+        admin_session,
+        event_type,
+        resource_urn,
+        outcome,
+        details_json,
+    );
+    state.persist_audit_record(&record).await;
+    record
 }
 
 // =============================================================================
@@ -136,6 +158,72 @@ pub struct AdminUsersSummary {
     pub total_enrolled_devices: usize,
     /// Active session tokens issued.
     pub active_session_tokens: usize,
+}
+
+// =============================================================================
+// SuperAdmin User & RBAC Management Models (`FR-IAM-008`, `Subphase 1.2.1`)
+// =============================================================================
+
+/// Sanitized administrative representation of an account (`RequireSuperAdmin`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdminUserView {
+    /// Unique account identifier.
+    pub id: String,
+    /// Normalized lowercase username.
+    pub username: String,
+    /// Assigned RBAC role.
+    pub role: AccountRole,
+    /// Account lifecycle status (`active` / `suspended`).
+    pub status: AccountStatus,
+    /// Whether TOTP MFA is active.
+    pub mfa_enabled: bool,
+    /// Unix epoch seconds when created.
+    pub created_at: u64,
+    /// Unix epoch seconds when last modified.
+    pub updated_at: u64,
+    /// Number of household viewer profiles under this account.
+    pub profile_count: usize,
+    /// Active refresh sessions currently held by this account.
+    pub active_sessions: usize,
+}
+
+/// Request payload to create a new account (`POST /api/v1/admin/users`, `RequireSuperAdmin`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAdminUserRequest {
+    /// Desired username (minimum 3 characters).
+    pub username: String,
+    /// Initial plaintext password (subject to strength policy).
+    pub password: String,
+    /// Assigned RBAC role (`guest_user`, `standard_user`, `host_admin`, `super_admin`).
+    pub role: AccountRole,
+    /// Optional initial household profile display name (defaults to username if omitted).
+    #[serde(default)]
+    pub profile_name: Option<String>,
+}
+
+/// Request payload to update an account's role or status (`PUT /api/v1/admin/users/{account_id}`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UpdateAdminUserRequest {
+    /// Updated RBAC role if changing.
+    pub role: Option<AccountRole>,
+    /// Updated lifecycle status (`active` / `suspended`) if changing.
+    pub status: Option<AccountStatus>,
+}
+
+/// Request payload for SuperAdmin password reset (`POST /api/v1/admin/users/{account_id}/reset-password`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminResetPasswordRequest {
+    /// Replacement password satisfying complexity policy.
+    pub new_password: String,
+}
+
+/// Response returned after deleting an account (`DELETE /api/v1/admin/users/{account_id}`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeleteAdminUserResponse {
+    /// Deleted account ID.
+    pub account_id: String,
+    /// Always `true` on success.
+    pub deleted: bool,
 }
 
 /// AI subsystem state overview.
@@ -339,12 +427,34 @@ pub fn router() -> Router<AppState> {
         .route("/system/metrics", get(get_system_metrics))
         .route("/system/caches/clear", post(clear_system_caches))
         .route("/system/restart", post(schedule_system_restart))
+        // SuperAdmin Users & Roles Management (Subphase 1.2.1, FR-IAM-008)
+        .route("/users", get(list_users).post(create_user))
+        .route(
+            "/users/{account_id}",
+            put(update_user).patch(update_user).delete(delete_user),
+        )
+        .route(
+            "/users/{account_id}/reset-password",
+            post(reset_user_password),
+        )
         // Advanced Diagnostics & Self-Healing Subsystem (Phase 3.5, FR-ADM-001)
         .route("/diagnostics/dashboard", get(get_diagnostics_dashboard))
         .route("/diagnostics/watchdog/run", post(run_watchdog_sweep))
         .route("/diagnostics/cluster/topology", get(get_cluster_topology))
         .route("/diagnostics/backup/create", post(create_system_backup))
         .route("/diagnostics/backup/restore", post(restore_system_backup))
+        .route(
+            "/diagnostics/backup/encrypted/create",
+            post(create_encrypted_backup_endpoint),
+        )
+        .route(
+            "/diagnostics/backup/encrypted/list",
+            get(list_encrypted_backups_endpoint),
+        )
+        .route(
+            "/diagnostics/backup/encrypted/restore",
+            post(restore_encrypted_backup_endpoint),
+        )
         .route("/diagnostics/audit/search", get(search_audit_logs))
 }
 
@@ -559,7 +669,7 @@ pub async fn kill_transcode_job(
     let _ = state.scratch_manager.clean_session_scratch(&session_id);
 
     // Record audit event (session termination)
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &admin.0,
         AuditEventType::AuthLogout,
@@ -569,7 +679,8 @@ pub async fn kill_transcode_job(
             "{{\"media_id\":\"{}\",\"reason\":\"admin_killed\"}}",
             session.media_id
         ),
-    );
+    )
+    .await;
 
     // Publish WebSocket notification
     let event = WsEvent::revocation(crate::ws::RevocationPayload {
@@ -631,14 +742,15 @@ pub async fn update_transcode_limits(
         .set_max_concurrent_transcodes(clamped_limit);
 
     // Record audit event
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &super_admin.0,
         AuditEventType::StorageRootModified,
         "urn:umh:config:transcode_limits",
         AuditOutcome::Success,
         &format!("{{\"new_max_transcodes\":{clamped_limit}}}"),
-    );
+    )
+    .await;
 
     info!(
         super_admin = %super_admin.0.claims.account_id,
@@ -709,14 +821,15 @@ pub async fn export_audit_logs(
     let signature = state.device_keypair.sign(&head_hash);
     let hub_signature_hex = hex::encode(signature);
 
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &super_admin.0,
         AuditEventType::ShareTokenAccessed,
         "urn:umh:audit:export",
         AuditOutcome::Success,
         &format!("{{\"records_exported\":{}}}", records.len()),
-    );
+    )
+    .await;
 
     Ok(Json(AuditExportResponse {
         host_id: state.device_id(),
@@ -779,12 +892,13 @@ pub async fn clear_system_caches(
         }
         let _ = state.scratch_manager.clean_session_scratch(&s.session_id);
     }
+    cleared_scratch = cleared_scratch.saturating_add(state.segment_cache.clear());
 
     // 3. Prune expired pairing challenges
     let expired_challenges = state.pairing_manager.prune_expired(now).await;
 
     // Record audit event
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &admin.0,
         AuditEventType::StorageRootModified,
@@ -794,7 +908,8 @@ pub async fn clear_system_caches(
             "{{\"pruned_sessions\":{},\"cleared_scratch\":{cleared_scratch},\"expired_challenges\":{expired_challenges}}}",
             pruned_sessions.len()
         ),
-    );
+    )
+    .await;
 
     info!(
         admin = %admin.0.claims.account_id,
@@ -816,14 +931,15 @@ pub async fn schedule_system_restart(
     State(state): State<AppState>,
     super_admin: RequireSuperAdmin,
 ) -> Result<impl IntoResponse, ApiErrorResponse> {
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &super_admin.0,
         AuditEventType::DeviceRevoked,
         "urn:umh:host:lifecycle",
         AuditOutcome::Success,
         "{\"action\":\"restart_scheduled\"}",
-    );
+    )
+    .await;
 
     // Dispatches revocation/system notice event across WebSocket hub
     let event = WsEvent::revocation(crate::ws::RevocationPayload {
@@ -877,6 +993,8 @@ pub struct RunWatchdogSweepRequest {
 pub struct CreateBackupRequest {
     /// Optional administrative notes.
     pub notes: Option<String>,
+    /// Optional passphrase to encrypt the exported archive (`UMHENCB1`).
+    pub passphrase: Option<String>,
 }
 
 /// Response containing the created disaster recovery bundle.
@@ -886,7 +1004,7 @@ pub struct CreateBackupResponse {
     pub bundle_id: String,
     /// Created at timestamp in epoch milliseconds.
     pub created_at_utc_ms: u64,
-    /// Total aggregate uncompressed artifact bytes.
+    /// Total aggregate bytes of the generated bundle.
     pub total_bytes: u64,
     /// List of artifact file names included in the bundle.
     pub artifacts: Vec<String>,
@@ -897,10 +1015,55 @@ pub struct CreateBackupResponse {
 /// Request to restore or verify a disaster recovery snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreBackupRequest {
-    /// Hex-encoded `.umh-bundle` container payload.
+    /// Hex-encoded `.umh-bundle` or `UMHENCB1` container payload.
     pub bundle_hex: String,
+    /// Optional decryption passphrase when `bundle_hex` is `UMHENCB1` encrypted.
+    pub passphrase: Option<String>,
     /// Whether to actually extract and write files (if false, performs verification check only).
     pub dry_run: Option<bool>,
+}
+
+/// Request to create an Argon2id + ChaCha20-Poly1305 encrypted host backup (`Subphase 7.2.1`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateEncryptedBackupRequest {
+    /// Mandatory passphrase protecting `umh.db`, `identity.seed`, and `config.json`.
+    pub passphrase: String,
+    /// Whether to persist the `.umh-backup.enc` archive under the configured backups directory.
+    pub save_to_disk: Option<bool>,
+    /// Optional retention limit when pruning old backup files on disk (defaults to `7`).
+    pub retention_count: Option<usize>,
+}
+
+/// Response returned after creating and self-verifying an encrypted backup archive.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateEncryptedBackupResponse {
+    /// Unique snapshot bundle ID.
+    pub bundle_id: String,
+    /// UTC creation timestamp in epoch milliseconds.
+    pub created_at_utc_ms: u64,
+    /// Encrypted archive size in bytes.
+    pub size_bytes: u64,
+    /// Artifacts packed inside the encrypted snapshot.
+    pub artifacts: Vec<String>,
+    /// Path saved on disk when `save_to_disk` is enabled.
+    pub archive_path: Option<String>,
+    /// True once decryption & BLAKE3 self-verification succeeded.
+    pub verified: bool,
+    /// Hex-encoded encrypted `UMHENCB1` archive bytes.
+    pub archive_hex: String,
+}
+
+/// Request to verify or restore an Argon2id + ChaCha20-Poly1305 encrypted backup (`Subphase 7.2.1`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreEncryptedBackupRequest {
+    /// Mandatory passphrase used to decrypt `UMHENCB1`.
+    pub passphrase: String,
+    /// Hex-encoded `UMHENCB1` archive payload (mutually optional with `filename`).
+    pub archive_hex: Option<String>,
+    /// Saved `.umh-backup.enc` filename in the host backup directory.
+    pub filename: Option<String>,
+    /// When true, atomically restores `umh.db`, `identity.seed`, and `config.snapshot.json` into `data_dir`.
+    pub apply_to_data_dir: Option<bool>,
 }
 
 /// Query parameters for searching cryptographic audit logs.
@@ -996,7 +1159,7 @@ pub async fn run_watchdog_sweep(
         .run_watchdog_sweep(sweep_id, now_ms, &staging_files);
 
     if !report.interventions.is_empty() {
-        record_admin_audit(
+        record_admin_audit_persisted(
             &state,
             &super_admin.0,
             AuditEventType::StorageRootModified,
@@ -1007,7 +1170,8 @@ pub async fn run_watchdog_sweep(
                 report.interventions.len(),
                 report.total_bytes_reclaimed
             ),
-        );
+        )
+        .await;
 
         // Dispatch WebSocket notice
         let event = WsEvent::revocation(crate::ws::RevocationPayload {
@@ -1039,7 +1203,7 @@ pub async fn get_cluster_topology(
 pub async fn create_system_backup(
     State(state): State<AppState>,
     super_admin: RequireSuperAdmin,
-    Json(_payload): Json<CreateBackupRequest>,
+    Json(payload): Json<CreateBackupRequest>,
 ) -> Result<Json<CreateBackupResponse>, ApiErrorResponse> {
     let now_ms = now_epoch_ms();
     let bundle_id = format!("bundle_{now_ms}");
@@ -1051,30 +1215,52 @@ pub async fn create_system_backup(
         host_id,
         hex::encode(state.device_keypair.signing_public())
     );
-    let dummy_db_snapshot = b"SQLite format 3\0UMH_WAL_CHECKPOINT_SNAPSHOT";
+    let live_db_bytes = crate::backup::capture_live_sqlite_bytes(&state)
+        .await
+        .map_err(|e| ApiErrorResponse::internal_error(format!("Database snapshot failed: {e}")))?;
+    let db_snapshot_slice: &[u8] = live_db_bytes
+        .as_deref()
+        .unwrap_or(b"SQLite format 3\0UMH_MEM_STATE_SNAPSHOT");
 
     let artifacts: &[(&str, &[u8])] = &[
         ("config.json", &config_bytes),
         ("device_identity.json", keys_meta.as_bytes()),
-        ("database_snapshot.db", dummy_db_snapshot),
+        ("database_snapshot.db", db_snapshot_slice),
     ];
 
-    let bundle = state
+    let mut bundle = state
         .diagnostics
         .create_backup(&bundle_id, &host_id, "0.1.0", artifacts, now_ms)
         .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to create backup: {e}")))?;
 
+    if let Some(ref pass) = payload.passphrase {
+        if !pass.is_empty() {
+            bundle = umh_crypto::encrypt_backup_bundle(
+                pass,
+                &bundle,
+                umh_crypto::BackupKdfParams::default(),
+            )
+            .map_err(|e| {
+                ApiErrorResponse::internal_error(format!("Backup encryption failed: {e}"))
+            })?;
+        }
+    }
+
     let artifact_names = artifacts.iter().map(|(n, _)| (*n).to_string()).collect();
     let total_bytes = bundle.len() as u64;
+    state
+        .telemetry
+        .record_backup_success(now_ms / 1000, total_bytes);
 
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &super_admin.0,
         AuditEventType::ShareTokenAccessed,
         "urn:umh:admin:backup:create",
         AuditOutcome::Success,
         &format!("{{\"bundle_id\":\"{bundle_id}\",\"total_bytes\":{total_bytes}}}"),
-    );
+    )
+    .await;
 
     Ok(Json(CreateBackupResponse {
         bundle_id,
@@ -1091,8 +1277,22 @@ pub async fn restore_system_backup(
     super_admin: RequireSuperAdmin,
     Json(payload): Json<RestoreBackupRequest>,
 ) -> Result<Json<umh_core::diagnostics::RestoreValidationReport>, ApiErrorResponse> {
-    let bundle_bytes = hex::decode(&payload.bundle_hex)
+    let raw_bytes = hex::decode(&payload.bundle_hex)
         .map_err(|_| ApiErrorResponse::bad_request("Invalid hex encoding in bundle_hex"))?;
+
+    let bundle_bytes = if umh_crypto::is_encrypted_backup_archive(&raw_bytes) {
+        let pass = payload.passphrase.as_deref().ok_or_else(|| {
+            ApiErrorResponse::bad_request("Passphrase required for UMHENCB1 encrypted backup")
+        })?;
+        umh_crypto::decrypt_backup_bundle(pass, &raw_bytes).map_err(|e| {
+            ApiErrorResponse::forbidden(
+                "BACKUP_DECRYPTION_FAILED",
+                format!("Backup decryption failed: {e}"),
+            )
+        })?
+    } else {
+        raw_bytes
+    };
 
     let report = state
         .diagnostics
@@ -1100,7 +1300,7 @@ pub async fn restore_system_backup(
         .map_err(|e| ApiErrorResponse::internal_error(format!("Verification failed: {e}")))?;
 
     if !report.is_valid {
-        record_admin_audit(
+        record_admin_audit_persisted(
             &state,
             &super_admin.0,
             AuditEventType::StorageRootModified,
@@ -1115,11 +1315,12 @@ pub async fn restore_system_backup(
                 "{{\"error\":\"{}\"}}",
                 report.failure_reason.clone().unwrap_or_default()
             ),
-        );
+        )
+        .await;
         return Ok(Json(report));
     }
 
-    record_admin_audit(
+    record_admin_audit_persisted(
         &state,
         &super_admin.0,
         AuditEventType::StorageRootModified,
@@ -1130,9 +1331,154 @@ pub async fn restore_system_backup(
             report.bundle_id,
             report.artifacts_found.len()
         ),
-    );
+    )
+    .await;
 
     Ok(Json(report))
+}
+
+/// Handler for `POST /api/v1/admin/diagnostics/backup/encrypted/create` (`Subphase 7.2.1`, `RequireSuperAdmin`).
+pub async fn create_encrypted_backup_endpoint(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Json(payload): Json<CreateEncryptedBackupRequest>,
+) -> Result<Json<CreateEncryptedBackupResponse>, ApiErrorResponse> {
+    if payload.passphrase.trim().is_empty() {
+        return Err(ApiErrorResponse::bad_request(
+            "Mandatory AEAD passphrase must not be empty",
+        ));
+    }
+
+    let cfg = crate::backup::BackupScheduleConfig::from_env(&state.data_dir);
+    let output_dir = if payload.save_to_disk.unwrap_or(true) {
+        Some(cfg.backup_dir)
+    } else {
+        None
+    };
+    let retention = payload.retention_count.unwrap_or(cfg.retention_count);
+
+    let result = crate::backup::create_encrypted_host_backup(
+        &state,
+        &payload.passphrase,
+        output_dir.as_deref(),
+        umh_crypto::BackupKdfParams::default(),
+        retention,
+    )
+    .await
+    .map_err(|e| ApiErrorResponse::internal_error(format!("Encrypted backup failed: {e}")))?;
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::ShareTokenAccessed,
+        "urn:umh:admin:backup:encrypted:create",
+        AuditOutcome::Success,
+        &format!(
+            "{{\"bundle_id\":\"{}\",\"size_bytes\":{}}}",
+            result.bundle_id, result.size_bytes
+        ),
+    )
+    .await;
+
+    Ok(Json(CreateEncryptedBackupResponse {
+        bundle_id: result.bundle_id,
+        created_at_utc_ms: result.created_at_utc_ms,
+        size_bytes: result.size_bytes,
+        artifacts: result.artifacts,
+        archive_path: result.archive_path,
+        verified: result.verified,
+        archive_hex: hex::encode(result.archive_bytes),
+    }))
+}
+
+/// Handler for `GET /api/v1/admin/diagnostics/backup/encrypted/list` (`Subphase 7.2.1`, `RequireSuperAdmin`).
+pub async fn list_encrypted_backups_endpoint(
+    State(state): State<AppState>,
+    _super_admin: RequireSuperAdmin,
+) -> Json<Vec<crate::backup::BackupSnapshotMetadata>> {
+    let cfg = crate::backup::BackupScheduleConfig::from_env(&state.data_dir);
+    Json(crate::backup::list_backup_snapshots(&cfg.backup_dir))
+}
+
+/// Handler for `POST /api/v1/admin/diagnostics/backup/encrypted/restore` (`Subphase 7.2.1`, `RequireSuperAdmin`).
+pub async fn restore_encrypted_backup_endpoint(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Json(payload): Json<RestoreEncryptedBackupRequest>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    if payload.passphrase.is_empty() {
+        return Err(ApiErrorResponse::bad_request(
+            "Passphrase required to decrypt UMHENCB1 backup archive",
+        ));
+    }
+
+    let archive_bytes = if let Some(ref hex_str) = payload.archive_hex {
+        hex::decode(hex_str)
+            .map_err(|_| ApiErrorResponse::bad_request("Invalid hex encoding in archive_hex"))?
+    } else if let Some(ref fname) = payload.filename {
+        if fname.contains('/') || fname.contains('\\') || fname.contains("..") {
+            return Err(ApiErrorResponse::bad_request("Invalid backup filename"));
+        }
+        let cfg = crate::backup::BackupScheduleConfig::from_env(&state.data_dir);
+        let full = cfg.backup_dir.join(fname);
+        std::fs::read(&full)
+            .map_err(|e| ApiErrorResponse::not_found(format!("Backup file not found: {e}")))?
+    } else {
+        return Err(ApiErrorResponse::bad_request(
+            "Either archive_hex or filename must be provided",
+        ));
+    };
+
+    let response_json = if payload.apply_to_data_dir.unwrap_or(false) {
+        let report = crate::backup::restore_encrypted_host_backup(
+            &archive_bytes,
+            &payload.passphrase,
+            &state.data_dir,
+        )
+        .await
+        .map_err(|e| ApiErrorResponse::bad_request(format!("Encrypted restore failed: {e}")))?;
+
+        record_admin_audit_persisted(
+            &state,
+            &super_admin.0,
+            AuditEventType::StorageRootModified,
+            "urn:umh:admin:backup:encrypted:restore",
+            AuditOutcome::Success,
+            &format!(
+                "{{\"bundle_id\":\"{}\",\"applied\":true}}",
+                report.bundle_id
+            ),
+        )
+        .await;
+
+        serde_json::to_value(report).unwrap_or_default()
+    } else {
+        let report =
+            crate::backup::verify_encrypted_backup_archive(&archive_bytes, &payload.passphrase)
+                .map_err(|e| {
+                    ApiErrorResponse::forbidden(
+                        "BACKUP_DECRYPTION_FAILED",
+                        format!("Encrypted backup verification failed: {e}"),
+                    )
+                })?;
+
+        record_admin_audit_persisted(
+            &state,
+            &super_admin.0,
+            AuditEventType::ShareTokenAccessed,
+            "urn:umh:admin:backup:encrypted:verify",
+            AuditOutcome::Success,
+            &format!(
+                "{{\"bundle_id\":\"{}\",\"verified\":true}}",
+                report.bundle_id
+            ),
+        )
+        .await;
+
+        serde_json::to_value(report).unwrap_or_default()
+    };
+
+    Ok(Json(response_json))
 }
 
 /// Handler for `GET /api/v1/admin/diagnostics/audit/search` (`FR-ADM-001`, `FR-IAM-010`).
@@ -1199,4 +1545,268 @@ pub async fn search_audit_logs(
     }
 
     Ok(Json(query_result).into_response())
+}
+
+// =============================================================================
+// SuperAdmin User Management Handlers (`Subphase 1.2.1`, `FR-IAM-008`)
+// =============================================================================
+
+fn build_admin_user_view(state: &AppState, account: &Account) -> AdminUserView {
+    let profile_count = state.account_manager.list_profiles(&account.id).len();
+    let active_sessions = state
+        .session_token_manager
+        .list_active_sessions_for_account(&account.id)
+        .len();
+    AdminUserView {
+        id: account.id.clone(),
+        username: account.username.clone(),
+        role: account.role,
+        status: account.status,
+        mfa_enabled: account.mfa_enabled,
+        created_at: account.created_at,
+        updated_at: account.updated_at,
+        profile_count,
+        active_sessions,
+    }
+}
+
+async fn revoke_existing_account_sessions(state: &AppState, account_id: &str, reason: &str) {
+    let active = state
+        .session_token_manager
+        .list_active_sessions_for_account(account_id);
+    for s in &active {
+        let _ = state.session_token_manager.revoke_session(&s.session_id);
+        state.persist_session_revocation(&s.session_id).await;
+    }
+    if !active.is_empty() {
+        state
+            .ws_hub
+            .publish(WsEvent::revocation(crate::ws::RevocationPayload {
+                revocation_type: "AccountSession".to_string(),
+                target_id: account_id.to_string(),
+                reason: reason.to_string(),
+            }));
+    }
+}
+
+/// Lists all accounts (`GET /api/v1/admin/users`, `RequireSuperAdmin`).
+pub async fn list_users(
+    State(state): State<AppState>,
+    _super_admin: RequireSuperAdmin,
+) -> Result<Json<Vec<AdminUserView>>, ApiErrorResponse> {
+    let views = state
+        .account_manager
+        .list_accounts()
+        .iter()
+        .map(|acc| build_admin_user_view(&state, acc))
+        .collect();
+    Ok(Json(views))
+}
+
+/// Creates a new user account (`POST /api/v1/admin/users`, `RequireSuperAdmin`).
+pub async fn create_user(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Json(payload): Json<CreateAdminUserRequest>,
+) -> Result<(StatusCode, Json<AdminUserView>), ApiErrorResponse> {
+    let username_clean = payload.username.trim().to_lowercase();
+    if username_clean.len() < 3 {
+        return Err(ApiErrorResponse::bad_request(
+            "Username must be at least 3 characters",
+        ));
+    }
+    if state
+        .account_manager
+        .get_account_by_username(&username_clean)
+        .is_some()
+    {
+        return Err(ApiErrorResponse::conflict(
+            "USERNAME_EXISTS",
+            format!("Username '{username_clean}' is already registered"),
+        ));
+    }
+
+    let account = state
+        .account_manager
+        .create_account(&username_clean, &payload.password, payload.role)
+        .map_err(ApiErrorResponse::from)?;
+
+    state.persist_account(&account).await;
+
+    let prof_name = payload
+        .profile_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&account.username);
+    if let Ok(prof) = state
+        .account_manager
+        .create_profile(&account.id, prof_name, false, None)
+    {
+        state.persist_profile(&prof).await;
+    }
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::UserCreated,
+        &format!("urn:umh:iam:account:{}", account.id),
+        AuditOutcome::Success,
+        &format!(
+            "{{\"username\":\"{}\",\"role\":\"{}\"}}",
+            account.username, account.role
+        ),
+    )
+    .await;
+
+    info!(
+        super_admin = %super_admin.0.account_id(),
+        created_account = %account.id,
+        role = %account.role,
+        "SuperAdmin created user account"
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(build_admin_user_view(&state, &account)),
+    ))
+}
+
+/// Updates an existing account's RBAC role or active/suspended status (`PUT/PATCH /api/v1/admin/users/{account_id}`).
+pub async fn update_user(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Path(account_id): Path<String>,
+    Json(payload): Json<UpdateAdminUserRequest>,
+) -> Result<Json<AdminUserView>, ApiErrorResponse> {
+    if payload.role.is_none() && payload.status.is_none() {
+        return Err(ApiErrorResponse::bad_request(
+            "At least one of 'role' or 'status' must be provided",
+        ));
+    }
+
+    let updated = state
+        .account_manager
+        .update_account(&account_id, payload.role, payload.status)
+        .map_err(ApiErrorResponse::from)?;
+
+    state.persist_account(&updated).await;
+
+    // Revoke existing sessions whenever role changes or account is suspended so stale claims cannot persist.
+    if payload.role.is_some() || payload.status == Some(AccountStatus::Suspended) {
+        revoke_existing_account_sessions(
+            &state,
+            &account_id,
+            "Administrative role or status update",
+        )
+        .await;
+    }
+
+    match updated.status {
+        AccountStatus::Suspended => {
+            let _ = state.session_token_manager.revoke_account(&account_id);
+            state.persist_account_revocation(&account_id).await;
+        }
+        AccountStatus::Active => {
+            let _ = state.session_token_manager.unrevoke_account(&account_id);
+            state.clear_account_revocation(&account_id).await;
+        }
+    }
+
+    let status_label = if updated.status.is_active() {
+        "active"
+    } else {
+        "suspended"
+    };
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::UserRoleModified,
+        &format!("urn:umh:iam:account:{account_id}"),
+        AuditOutcome::Success,
+        &format!(
+            "{{\"role\":\"{}\",\"status\":\"{status_label}\"}}",
+            updated.role
+        ),
+    )
+    .await;
+
+    Ok(Json(build_admin_user_view(&state, &updated)))
+}
+
+/// Resets an account's password as SuperAdmin (`POST /api/v1/admin/users/{account_id}/reset-password`).
+pub async fn reset_user_password(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Path(account_id): Path<String>,
+    Json(payload): Json<AdminResetPasswordRequest>,
+) -> Result<Json<AdminUserView>, ApiErrorResponse> {
+    let updated = state
+        .account_manager
+        .admin_reset_password(&account_id, &payload.new_password)
+        .map_err(ApiErrorResponse::from)?;
+
+    state
+        .persist_account_password(&updated.id, &updated.password_hash, updated.updated_at)
+        .await;
+    revoke_existing_account_sessions(&state, &account_id, "Administrative password reset").await;
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::AdminPasswordReset,
+        &format!("urn:umh:iam:account:{account_id}"),
+        AuditOutcome::Success,
+        &format!("{{\"username\":\"{}\"}}", updated.username),
+    )
+    .await;
+
+    Ok(Json(build_admin_user_view(&state, &updated)))
+}
+
+/// Deletes an account and immediately revokes all sessions (`DELETE /api/v1/admin/users/{account_id}`).
+pub async fn delete_user(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Path(account_id): Path<String>,
+) -> Result<Json<DeleteAdminUserResponse>, ApiErrorResponse> {
+    if account_id == super_admin.0.account_id() {
+        return Err(ApiErrorResponse::conflict(
+            "CANNOT_DELETE_SELF",
+            "SuperAdmin cannot delete their own currently authenticated account",
+        ));
+    }
+
+    let removed = state
+        .account_manager
+        .delete_account(&account_id)
+        .map_err(ApiErrorResponse::from)?;
+
+    revoke_existing_account_sessions(&state, &account_id, "Account deleted by SuperAdmin").await;
+    let _ = state.session_token_manager.revoke_account(&account_id);
+    state.persist_account_deletion(&account_id).await;
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::UserDeleted,
+        &format!("urn:umh:iam:account:{account_id}"),
+        AuditOutcome::Success,
+        &format!(
+            "{{\"username\":\"{}\",\"role\":\"{}\"}}",
+            removed.username, removed.role
+        ),
+    )
+    .await;
+
+    info!(
+        super_admin = %super_admin.0.account_id(),
+        deleted_account = %account_id,
+        "SuperAdmin deleted user account"
+    );
+
+    Ok(Json(DeleteAdminUserResponse {
+        account_id,
+        deleted: true,
+    }))
 }

@@ -3,12 +3,17 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::process;
+use std::time::Duration;
 use tracing::{error, info, warn};
-use umh_api::{default_shutdown_signal, ApiServer, ApiServerConfig, AppState, NodeRole};
-use umh_core::logging::{init_tracing, LoggingConfig};
-use umh_crypto::identity::DeviceIdentityKeypair;
+use umh_api::{
+    default_shutdown_signal, ApiServer, ApiServerConfig, AppState, BackupScheduleConfig, NodeRole,
+};
+use umh_core::logging::{init_tracing_with_otlp, LoggingConfig, OtlpConfig};
+use umh_crypto::{identity::DeviceIdentityKeypair, BackupKdfParams};
 use umh_storage::db::SqliteDb;
 
 /// Parsed CLI configuration options.
@@ -16,6 +21,51 @@ use umh_storage::db::SqliteDb;
 struct CliOptions {
     bind_addr: String,
     node_role: NodeRole,
+    node_name: Option<String>,
+    advertise_url: Option<String>,
+    pair_token: Option<String>,
+    relay_url: Option<String>,
+    relay_data_addr: Option<String>,
+    healthcheck: bool,
+    migrate_check: bool,
+    backup_now: bool,
+    backup_out: Option<String>,
+    restore_file: Option<String>,
+    backup_passphrase: Option<String>,
+}
+
+fn run_healthcheck(bind_addr: &str) -> bool {
+    let target = if let Some(port) = bind_addr.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = bind_addr.strip_prefix("[::]:") {
+        format!("127.0.0.1:{port}")
+    } else {
+        bind_addr.to_string()
+    };
+
+    let Ok(addr) = target.parse::<SocketAddr>() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(3)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let req =
+        format!("GET /health/readiness HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+
+    let mut buf = [0u8; 512];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+        }
+        _ => false,
+    }
 }
 
 impl CliOptions {
@@ -36,6 +86,31 @@ impl CliOptions {
             })
             .unwrap_or(NodeRole::PrimaryHub);
 
+        let mut node_name = env::var("UMH_NODE_NAME")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut advertise_url = env::var("UMH_PUBLIC_URL")
+            .or_else(|_| env::var("UMH_ADVERTISE_URL"))
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut pair_token = env::var("UMH_FEDERATION_PAIR_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut relay_url = env::var("UMH_RELAY_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut relay_data_addr = env::var("UMH_RELAY_DATA_ADDR")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut healthcheck = false;
+        let mut migrate_check = false;
+        let mut backup_now = false;
+        let mut backup_out: Option<String> = None;
+        let mut restore_file: Option<String> = None;
+        let mut backup_passphrase = env::var("UMH_BACKUP_PASSPHRASE")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
@@ -52,6 +127,18 @@ impl CliOptions {
                     println!("    -b, --bind <ADDR>       Bind address and port (default: 127.0.0.1:8080)");
                     println!("    -p, --port <PORT>       Port shortcut for 127.0.0.1:<PORT>");
                     println!("    -r, --role <ROLE>       Operating role: PrimaryHub, StorageNode, Hybrid");
+                    println!("        --name <NAME>       Friendly node display name in federation cluster");
+                    println!("        --endpoint <URL>    Public/LAN URL advertised for federation pairing");
+                    println!("        --pair-token <TOK>  Static federation pairing secret for StorageNodes");
+                    println!("        --relay <URL>       Blind relay control endpoint (e.g. umh-relay://host:9090)");
+                    println!("        --healthcheck       Probe running host readiness and exit");
+                    println!("        --migrate-check     Validate DB schema & create pre-upgrade snapshot");
+                    println!(
+                        "        --backup-now        Create verified encrypted snapshot and exit"
+                    );
+                    println!("        --backup-out <DIR>  Destination directory for --backup-now");
+                    println!("        --restore <FILE>    Restore encrypted UMHENCB1 backup into UMH_DATA_DIR");
+                    println!("        --backup-passphrase Passphrase protecting encrypted backup/restore");
                     println!("    -h, --help              Print help information");
                     process::exit(0);
                 }
@@ -72,6 +159,47 @@ impl CliOptions {
                     };
                     i += 1;
                 }
+                "--name" if i + 1 < args.len() => {
+                    node_name = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--endpoint" if i + 1 < args.len() => {
+                    advertise_url = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--pair-token" if i + 1 < args.len() => {
+                    pair_token = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--relay" if i + 1 < args.len() => {
+                    relay_url = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--relay-data" if i + 1 < args.len() => {
+                    relay_data_addr = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--healthcheck" => {
+                    healthcheck = true;
+                }
+                "--migrate-check" => {
+                    migrate_check = true;
+                }
+                "--backup-now" => {
+                    backup_now = true;
+                }
+                "--backup-out" if i + 1 < args.len() => {
+                    backup_out = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--restore" if i + 1 < args.len() => {
+                    restore_file = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--backup-passphrase" if i + 1 < args.len() => {
+                    backup_passphrase = Some(args[i + 1].clone());
+                    i += 1;
+                }
                 _ => {}
             }
             i += 1;
@@ -80,16 +208,157 @@ impl CliOptions {
         Self {
             bind_addr,
             node_role,
+            node_name,
+            advertise_url,
+            pair_token,
+            relay_url,
+            relay_data_addr,
+            healthcheck,
+            migrate_check,
+            backup_now,
+            backup_out,
+            restore_file,
+            backup_passphrase,
         }
     }
 }
 
 #[tokio::main]
 async fn main() {
-    // 1. Initialize structured logging & tracing
-    let _ = init_tracing(&LoggingConfig::default());
-
     let cli = CliOptions::parse();
+    if cli.healthcheck {
+        if run_healthcheck(&cli.bind_addr) {
+            process::exit(0);
+        }
+        eprintln!("umh-host healthcheck failed against {}", cli.bind_addr);
+        process::exit(1);
+    }
+
+    if cli.migrate_check {
+        let configured_data_dir = env::var("UMH_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "data/host".to_string());
+        let data_host_dir = Path::new(&configured_data_dir);
+        let _ = std::fs::create_dir_all(data_host_dir);
+        let db_path = data_host_dir.join("umh.db");
+        match SqliteDb::open_file(&db_path).await {
+            Ok(db) => {
+                match umh_storage::run_preflight_checks(db.write_pool(), Some(&db_path)).await {
+                    Ok(report) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                        db.close().await;
+                        process::exit(0);
+                    }
+                    Err(e) => {
+                        eprintln!("Pre-flight migration check failed: {e}");
+                        db.close().await;
+                        process::exit(1);
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("Failed opening DB for pre-flight check: {e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if let Some(ref restore_path) = cli.restore_file {
+        let configured_data_dir = env::var("UMH_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "data/host".to_string());
+        let data_host_dir = Path::new(&configured_data_dir);
+        let passphrase = cli
+            .backup_passphrase
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| {
+                eprintln!("--restore requires --backup-passphrase or UMH_BACKUP_PASSPHRASE");
+                process::exit(1);
+            });
+        let bytes = std::fs::read(restore_path).unwrap_or_else(|e| {
+            eprintln!("Failed reading encrypted backup {restore_path}: {e}");
+            process::exit(1);
+        });
+        match umh_api::restore_encrypted_host_backup(&bytes, passphrase, data_host_dir).await {
+            Ok(report) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+                process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Encrypted backup restore failed: {e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    if cli.backup_now {
+        let configured_data_dir = env::var("UMH_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "data/host".to_string());
+        let data_host_dir = Path::new(&configured_data_dir);
+        let passphrase = cli
+            .backup_passphrase
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| {
+                eprintln!("--backup-now requires --backup-passphrase or UMH_BACKUP_PASSPHRASE");
+                process::exit(1);
+            });
+        let db_path = data_host_dir.join("umh.db");
+        let db = SqliteDb::open_file(&db_path).await.unwrap_or_else(|e| {
+            eprintln!("Failed opening {} for backup: {e}", db_path.display());
+            process::exit(1);
+        });
+        let seed_bytes = std::fs::read(data_host_dir.join("identity.seed")).unwrap_or_default();
+        let kp = if seed_bytes.len() == 32 {
+            let mut arr = [0u8; 32];
+            arr.copy_from_slice(&seed_bytes);
+            DeviceIdentityKeypair::from_seed(&arr)
+        } else {
+            DeviceIdentityKeypair::generate()
+        };
+        let state =
+            AppState::new(ApiServerConfig::default(), kp, Some(db)).with_data_dir(data_host_dir);
+        let cfg = BackupScheduleConfig::from_env(data_host_dir);
+        let out_dir = cli
+            .backup_out
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(&cfg.backup_dir);
+        match umh_api::create_encrypted_host_backup(
+            &state,
+            passphrase,
+            Some(out_dir),
+            BackupKdfParams::default(),
+            cfg.retention_count,
+        )
+        .await
+        {
+            Ok(res) => {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+                process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("Encrypted backup creation failed: {e}");
+                process::exit(1);
+            }
+        }
+    }
+
+    // 1. Initialize structured logging & optional OTLP tracing export
+    let otlp_handle = init_tracing_with_otlp(&LoggingConfig::default(), OtlpConfig::from_env())
+        .ok()
+        .flatten();
 
     info!(
         "Universal Media Hub (UMH) Host Daemon v{} initializing...",
@@ -99,7 +368,11 @@ async fn main() {
     info!("Operating Node Role: {}", cli.node_role.as_str());
 
     // 2. Load or initialize persistent 32-byte host identity master seed
-    let data_host_dir = Path::new("data/host");
+    let configured_data_dir = env::var("UMH_DATA_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "data/host".to_string());
+    let data_host_dir = Path::new(&configured_data_dir);
     let _ = std::fs::create_dir_all(data_host_dir);
     let seed_path = data_host_dir.join("identity.seed");
     let master_seed: [u8; 32] = match std::fs::read(&seed_path) {
@@ -173,7 +446,79 @@ async fn main() {
         }
     };
 
-    let state = AppState::new(config, keypair, db).with_session_signing_key(session_signing_key);
+    let state = AppState::new(config, keypair, db)
+        .with_data_dir(data_host_dir)
+        .with_session_signing_key(session_signing_key)
+        .with_local_ai_from_env();
+    if let Some(handle) = otlp_handle {
+        info!(
+            endpoint = %handle.config.traces_url(),
+            service_name = %handle.config.service_name,
+            "OTLP HTTP trace exporter active"
+        );
+        umh_api::spawn_otlp_exporter(handle, std::sync::Arc::clone(&state.telemetry));
+    }
+    umh_api::spawn_backup_scheduler(state.clone(), BackupScheduleConfig::from_env(data_host_dir));
+    state.configure_federation(cli.node_name, cli.advertise_url, cli.pair_token);
+
+    if let Some(ref relay_url_val) = cli.relay_url {
+        match umh_networking::relay::resolve_relay_addrs(
+            relay_url_val,
+            cli.relay_data_addr.as_deref(),
+        )
+        .await
+        {
+            Ok((ctrl_addr, data_addr)) => {
+                let loopback_target = if cli.bind_addr.starts_with("0.0.0.0:") {
+                    cli.bind_addr.replacen("0.0.0.0:", "127.0.0.1:", 1)
+                } else {
+                    cli.bind_addr.clone()
+                };
+                if let Ok(local_http_addr) = loopback_target.parse::<std::net::SocketAddr>() {
+                    state.configure_relay_tunnel(
+                        relay_url_val.clone(),
+                        ctrl_addr.to_string(),
+                        data_addr.to_string(),
+                    );
+                    info!(
+                        relay_url = %relay_url_val,
+                        control_addr = %ctrl_addr,
+                        data_addr = %data_addr,
+                        "Spawning automatic outbound Blind Relay E2E tunnel dialer"
+                    );
+                    let kp = std::sync::Arc::clone(&state.device_keypair);
+                    let tel = std::sync::Arc::clone(&state.relay_telemetry);
+                    tokio::spawn(async move {
+                        umh_networking::relay::run_host_relay_dialer(
+                            ctrl_addr,
+                            data_addr,
+                            local_http_addr,
+                            kp,
+                            tel,
+                            std::future::pending::<()>(),
+                        )
+                        .await;
+                    });
+                } else {
+                    warn!(bind_addr = %cli.bind_addr, "Cannot start relay dialer: invalid bind SocketAddr");
+                }
+            }
+            Err(e) => {
+                warn!(relay_url = %relay_url_val, error = %e, "Failed resolving UMH_RELAY_URL; relay tunnel disabled");
+            }
+        }
+    }
+    if let Some(ref ai_mgr) = state.ai_manager {
+        info!(
+            provider = ai_mgr.config().provider_type.as_str(),
+            model_dir = %ai_mgr.config().model_directory.display(),
+            max_memory_mb = ai_mgr.config().max_memory_mb,
+            max_cpu_threads = ai_mgr.config().max_cpu_threads,
+            "Privacy-first local AI enabled (zero outbound network calls)"
+        );
+    } else {
+        info!("Local AI disabled by default (0 MB AI RAM overhead); set UMH_ENABLE_LOCAL_AI=1 to enable");
+    }
     let hw_caps = state.probe_hardware_acceleration(Path::new("ffmpeg")).await;
     info!(
         preferred_engine = hw_caps.preferred.as_str(),
@@ -188,6 +533,40 @@ async fn main() {
         .await
     {
         warn!("Failed to restore persisted storage roots: {e}");
+    }
+    if let Err(e) = state.hydrate_identity_from_db().await {
+        warn!("Failed to restore persisted identity state: {e}");
+    }
+    if let Err(e) = state.hydrate_catalog_history_and_audit_from_db().await {
+        warn!("Failed to restore persisted catalog, history, favorites, and audit state: {e}");
+    }
+    if let Err(e) = state.hydrate_shares_from_db().await {
+        warn!("Failed to restore persisted share links: {e}");
+    }
+    if let Err(e) = state.hydrate_federation_from_db().await {
+        warn!("Failed to restore persisted federation nodes/hubs: {e}");
+    }
+
+    // Spawn periodic multi-node federation sync loop on Hub/Hybrid nodes
+    let fed_sync_secs: u64 = env::var("UMH_FEDERATION_SYNC_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30);
+    if fed_sync_secs > 0 && cli.node_role != NodeRole::StorageNode {
+        let fed_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                if fed_state
+                    .federated_nodes
+                    .read()
+                    .map(|g| !g.is_empty())
+                    .unwrap_or(false)
+                {
+                    let _ = umh_api::routes::federation::sync_all_federated_nodes(&fed_state).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(fed_sync_secs)).await;
+            }
+        });
     }
 
     // Spawn background startup + periodic incremental auto-rescan loop across enrolled roots
@@ -208,13 +587,22 @@ async fn main() {
     }
 
     // Write setup bootstrap token for first-run zero-cloud administration (FR-IAM-001)
+    let setup_token_path = if env::var_os("UMH_DATA_DIR").is_some() {
+        data_host_dir.join("setup_token.txt")
+    } else {
+        std::path::PathBuf::from("data/setup_token.txt")
+    };
     if let Some(token) = state.bootstrap_manager.get_token() {
-        let _ = std::fs::create_dir_all("data");
-        let _ = std::fs::write("data/setup_token.txt", &token);
+        if let Some(parent) = setup_token_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&setup_token_path, &token);
         info!("============================================================");
         info!(" First-Run Setup Bootstrap Token: {}", token);
-        info!(" Written to: data/setup_token.txt");
+        info!(" Written to: {}", setup_token_path.display());
         info!("============================================================");
+    } else if setup_token_path.exists() {
+        let _ = std::fs::remove_file(&setup_token_path);
     }
 
     let server = ApiServer::new(state);
@@ -228,4 +616,32 @@ async fn main() {
     }
 
     info!("Universal Media Hub Host Service shutdown complete.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_healthcheck;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn healthcheck_succeeds_on_200_and_fails_on_503_or_closed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let handle = std::thread::spawn(move || {
+            for status in ["HTTP/1.1 200 OK", "HTTP/1.1 503 Service Unavailable"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 256];
+                let _ = stream.read(&mut req_buf);
+                let body = format!("{status}\r\nContent-Length: 2\r\n\r\nok");
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+
+        assert!(run_healthcheck(&addr.to_string()));
+        assert!(!run_healthcheck(&addr.to_string()));
+        assert!(!run_healthcheck("127.0.0.1:1"));
+        handle.join().unwrap();
+    }
 }

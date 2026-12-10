@@ -324,9 +324,21 @@ class ApiClient {
   }) async {
     await post('/api/v1/media/watch-history/progress', body: {
       'media_id': mediaId,
+      'position_secs': positionSeconds.toDouble(),
+      'duration_secs': durationSeconds.toDouble(),
       'position_seconds': positionSeconds,
       'duration_seconds': durationSeconds,
     });
+  }
+
+  Future<Map<String, dynamic>?> getWatchProgress(String mediaId) async {
+    try {
+      final res = await get('/api/v1/media/watch-history/progress/$mediaId');
+      return res as Map<String, dynamic>?;
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return null;
+      rethrow;
+    }
   }
 
   Future<void> triggerScan({bool deep = false}) async {
@@ -466,15 +478,87 @@ class ApiClient {
 
   // --- Streaming Endpoints ---
 
+  Map<String, dynamic> buildDefaultClientProfile({
+    int? maxBitrateBps,
+    String platform = 'DesktopMpv',
+  }) {
+    final isApple = platform == 'IosNative' || platform == 'MacNative' || platform == 'AppleTvNative';
+    return {
+      'client_id': platform == 'DesktopMpv' ? 'umh-flutter-mpv' : 'umh-flutter-${platform.toLowerCase()}',
+      'platform': platform,
+      'supported_containers': isApple
+          ? ['mp4', 'mov', 'm4v', 'hls', 'mkv']
+          : ['mkv', 'mp4', 'webm', 'avi', 'mov', 'ts', 'hls', 'flv'],
+      'supported_video_codecs': ['h264', 'hevc', 'av1', 'vp9', 'mpeg4'],
+      'supported_audio_codecs': ['Aac', 'Ac3', 'Eac3', 'Dts', 'TrueHd', 'Flac', 'Opus', 'Mp3', 'Vorbis', 'Pcm'],
+      'supported_subtitle_codecs': ['SubRip', 'Ass', 'WebVtt', 'Pgs', 'VobSub', 'DvbSub'],
+      'supported_hdr_formats': ['Sdr', 'Hdr10', 'Hdr10Plus', 'DolbyVision', 'Hlg'],
+      'max_resolution': 'Res2160p_4K',
+      'max_bitrate_kbps': maxBitrateBps != null && maxBitrateBps > 0 ? (maxBitrateBps ~/ 1000) : null,
+      'max_audio_channels': 'Surround71',
+    };
+  }
+
+  Map<String, dynamic> buildFallbackMediaVersion({
+    required String versionId,
+    String fileId = '',
+    String container = 'mkv',
+    String videoCodec = 'hevc',
+    int width = 1920,
+    int height = 1080,
+    int bitrateKbps = 8000,
+  }) {
+    return {
+      'version_id': versionId,
+      'file_id': fileId,
+      'host_id': 'local-hub',
+      'resolution': height >= 2000 ? 'Res2160p_4K' : (height >= 1000 ? 'Res1080p' : 'Res720p'),
+      'width': width,
+      'height': height,
+      'video_codec': videoCodec,
+      'bitrate_kbps': bitrateKbps,
+      'hdr': 'Sdr',
+      'frame_rate': 24.0,
+      'audio_streams': [
+        {
+          'stream_index': 1,
+          'codec': 'Aac',
+          'channels': 'Stereo',
+          'language': 'eng',
+          'title': 'Stereo',
+          'is_default': true,
+        }
+      ],
+      'subtitle_streams': <dynamic>[],
+      'edition': container,
+    };
+  }
+
   Future<PlaybackDecision> evaluatePlaybackDecision({
     required String mediaId,
     required int maxBitrateBps,
     required String clientCodec,
+    String versionId = 'v1',
+    String clientPlatform = 'DesktopMpv',
+    Map<String, dynamic>? mediaVersion,
   }) async {
     final res = await post('/api/v1/streaming/decision', body: {
       'media_id': mediaId,
       'max_bitrate_bps': maxBitrateBps,
       'client_codec': clientCodec,
+      'client_profile': buildDefaultClientProfile(
+        maxBitrateBps: maxBitrateBps,
+        platform: clientPlatform,
+      ),
+      'media_version': mediaVersion ??
+          buildFallbackMediaVersion(
+            versionId: versionId,
+            bitrateKbps: (maxBitrateBps ~/ 1000).clamp(1500, 80000),
+          ),
+      'options': {
+        'has_gpu_accel': true,
+        'target_max_bitrate_kbps': (maxBitrateBps ~/ 1000).clamp(500, 120000),
+      },
     });
     return PlaybackDecision.fromJson(res as Map<String, dynamic>);
   }
@@ -482,17 +566,41 @@ class ApiClient {
   Future<StreamingSession> startStreamingSession({
     required String mediaId,
     required int startPositionSeconds,
+    String versionId = 'v1',
+    int? durationSeconds,
+    int? maxBitrateBps,
+    String clientPlatform = 'DesktopMpv',
+    String? replaceSessionId,
+    Map<String, dynamic>? fallbackVersion,
   }) async {
     final res = await post('/api/v1/streaming/sessions', body: {
       'media_id': mediaId,
-      'start_position_seconds': startPositionSeconds,
+      'version_id': versionId,
+      'client_profile': buildDefaultClientProfile(
+        maxBitrateBps: maxBitrateBps,
+        platform: clientPlatform,
+      ),
+      'options': {
+        'has_gpu_accel': true,
+        if (maxBitrateBps != null && maxBitrateBps > 0)
+          'target_max_bitrate_kbps': maxBitrateBps ~/ 1000,
+      },
+      if (durationSeconds != null && durationSeconds > 0) 'duration_secs': durationSeconds,
+      'start_secs': startPositionSeconds.toDouble(),
+      'replace_session_id': ?replaceSessionId,
+      'fallback_version': ?fallbackVersion,
     });
     return StreamingSession.fromJson(res as Map<String, dynamic>);
   }
 
-  Future<void> sendHeartbeat(String sessionId, int currentPositionSeconds) async {
+  Future<void> sendHeartbeat(
+    String sessionId,
+    int currentPositionSeconds, {
+    bool isPaused = false,
+  }) async {
     await post('/api/v1/streaming/sessions/$sessionId/heartbeat', body: {
-      'current_position_seconds': currentPositionSeconds,
+      'position_secs': currentPositionSeconds.toDouble(),
+      'is_paused': isPaused,
     });
   }
 
@@ -500,8 +608,71 @@ class ApiClient {
     await delete('/api/v1/streaming/sessions/$sessionId');
   }
 
-  String getHlsMasterPlaylistUrl(String sessionId) {
-    return '$baseUrl/api/v1/streaming/hls/$sessionId/master.m3u8';
+  String resolvePlaybackUri(String pathOrUrl, {bool includeTokenQuery = true}) {
+    final trimmed = pathOrUrl.trim();
+    final raw = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : '$baseUrl${trimmed.startsWith('/') ? trimmed : '/$trimmed'}';
+    if (!includeTokenQuery || _accessToken == null || _accessToken!.isEmpty) {
+      return raw;
+    }
+    final uri = Uri.parse(raw);
+    if (uri.queryParameters.containsKey('token')) {
+      return raw;
+    }
+    return uri.replace(
+      queryParameters: {
+        ...uri.queryParameters,
+        'token': _accessToken!,
+      },
+    ).toString();
+  }
+
+  Map<String, String> playbackHttpHeaders() {
+    if (_accessToken != null && _accessToken!.isNotEmpty) {
+      return {'Authorization': 'Bearer $_accessToken'};
+    }
+    return const {};
+  }
+
+  String getHlsMasterPlaylistUrl(String sessionId, {bool includeTokenQuery = false}) {
+    return resolvePlaybackUri(
+      '/api/v1/streaming/hls/$sessionId/master.m3u8',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
+  String getHlsVariantPlaylistUrl(
+    String sessionId,
+    int tierIndex, {
+    bool includeTokenQuery = true,
+  }) {
+    return resolvePlaybackUri(
+      '/api/v1/streaming/hls/$sessionId/stream_$tierIndex/index.m3u8',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
+  String getDirectStreamUrl(
+    String mediaId, {
+    String versionId = 'v1',
+    bool includeTokenQuery = true,
+  }) {
+    return resolvePlaybackUri(
+      '/api/v1/streaming/direct/$mediaId/$versionId',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
+  String getSubtitleDeliveryUrl(
+    String mediaId,
+    int streamIndex, {
+    bool includeTokenQuery = true,
+  }) {
+    return resolvePlaybackUri(
+      '/api/v1/streaming/subtitles/$mediaId/$streamIndex',
+      includeTokenQuery: includeTokenQuery,
+    );
   }
 
   // --- Pairing Endpoints ---

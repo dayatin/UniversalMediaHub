@@ -1,0 +1,60 @@
+{
+  "title": "UMH — Storage VFS, Integrity & Federation",
+  "uid": "umh-storage-vfs",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "tags": ["umh", "storage", "federation"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Storage Roots Online",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_storage_roots_online", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Indexed Media Catalog Items",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_media_catalog_items_total", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Deduplication Efficiency Ratio",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_storage_governance_dedup_ratio", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Bit-Rot Corruptions Detected",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_storage_governance_corruptions_detected_total", "refId": "A" }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Monitored Capacity vs Scanned Bytes",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_storage_governance_total_bytes", "legendFormat": "Total Bytes", "refId": "A" },
+        { "expr": "umh_storage_governance_scanned_bytes", "legendFormat": "Scrubbed Bytes", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Federation Cluster Nodes & Mesh Density",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_cluster_nodes_total", "legendFormat": "Total Nodes", "refId": "A" },
+        { "expr": "umh_cluster_nodes_healthy", "legendFormat": "Healthy Nodes", "refId": "B" },
+        { "expr": "umh_cluster_mesh_density_score", "legendFormat": "Mesh Density", "refId": "C" }
+      ]
+    }
+  ]
+}

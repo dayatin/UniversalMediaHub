@@ -58,7 +58,9 @@ class TvSwimlane extends StatelessWidget {
         ),
         SizedBox(
           height: cardHeight,
-          child: ListView.builder(
+          child: FocusTraversalGroup(
+            policy: ReadingOrderTraversalPolicy(),
+            child: ListView.builder(
             scrollDirection: Axis.horizontal,
             padding: EdgeInsets.symmetric(horizontal: (hPadding - 4).clamp(16.0, 52.0), vertical: 8),
             itemCount: items.length,
@@ -158,6 +160,7 @@ class TvSwimlane extends StatelessWidget {
                 ),
               );
             },
+          ),
           ),
         ),
       ],

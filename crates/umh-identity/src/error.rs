@@ -84,4 +84,8 @@ pub enum IdentityError {
     /// User lacks the necessary role or permissions.
     #[error("Forbidden: insufficient permissions")]
     Forbidden,
+
+    /// Cannot demote, suspend, or delete the last active SuperAdmin account.
+    #[error("Cannot suspend, demote, or delete the last active SuperAdmin account")]
+    CannotModifyLastSuperAdmin,
 }

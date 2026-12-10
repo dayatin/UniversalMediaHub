@@ -320,4 +320,19 @@ impl WatchHistoryManager {
             resume_position_secs: 0,
         })
     }
+
+    /// Hydrates watch history records from durable SQLite persistence on boot.
+    pub fn hydrate_records(&self, records: Vec<WatchProgress>) {
+        let mut lock = self.records.write().expect("Watch history lock poisoned");
+        for rec in records {
+            let key = (rec.profile_id.clone(), rec.media_id.clone());
+            lock.insert(key, rec);
+        }
+    }
+
+    /// Returns a snapshot of all watch progress records across profiles.
+    pub fn export_records(&self) -> Vec<WatchProgress> {
+        let lock = self.records.read().expect("Watch history lock poisoned");
+        lock.values().cloned().collect()
+    }
 }

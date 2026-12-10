@@ -86,6 +86,41 @@ impl BootstrapManager {
             .unwrap_or(false)
     }
 
+    /// Marks bootstrap completed and wipes any pending in-memory token (e.g. after DB hydration).
+    pub fn mark_completed(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.state = BootstrapState::Completed;
+            inner.token = None;
+        }
+    }
+
+    /// Verifies that bootstrap is pending and the supplied token matches without consuming it.
+    pub fn verify_token(&self, token: &str) -> Result<(), IdentityError> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+
+        if inner.state == BootstrapState::Completed {
+            return Err(IdentityError::BootstrapAlreadyCompleted);
+        }
+
+        let expected_token = inner
+            .token
+            .as_ref()
+            .ok_or(IdentityError::BootstrapAlreadyCompleted)?;
+
+        let token_bytes = token.as_bytes();
+        let expected_bytes = expected_token.as_bytes();
+        if token_bytes.len() != expected_bytes.len()
+            || token_bytes.ct_eq(expected_bytes).unwrap_u8() != 1
+        {
+            return Err(IdentityError::InvalidBootstrapToken);
+        }
+
+        Ok(())
+    }
+
     /// Returns the active bootstrap token if setup is still pending.
     pub fn get_token(&self) -> Option<String> {
         self.inner.lock().ok().and_then(|i| {

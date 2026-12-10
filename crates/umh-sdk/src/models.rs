@@ -129,12 +129,16 @@ pub struct UserAccount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageRoot {
     /// Root identifier.
+    #[serde(alias = "root_id")]
     pub id: String,
     /// Absolute host path.
+    #[serde(alias = "canonical_host_path", default)]
     pub path: String,
     /// Human-friendly display label.
+    #[serde(alias = "name")]
     pub label: String,
     /// Accessibility status.
+    #[serde(default)]
     pub is_accessible: bool,
 }
 

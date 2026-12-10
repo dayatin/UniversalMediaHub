@@ -33,7 +33,7 @@ impl ResourceLimiter for PluginStoreData {
         _current: usize,
         desired: usize,
         _maximum: Option<usize>,
-    ) -> Result<bool, anyhow::Error> {
+    ) -> std::result::Result<bool, wasmtime::Error> {
         if desired > self.max_memory_bytes {
             warn!(
                 plugin = %self.manifest.id,
@@ -51,7 +51,7 @@ impl ResourceLimiter for PluginStoreData {
         _current: usize,
         desired: usize,
         _maximum: Option<usize>,
-    ) -> Result<bool, anyhow::Error> {
+    ) -> std::result::Result<bool, wasmtime::Error> {
         Ok(desired <= 10_000)
     }
 }

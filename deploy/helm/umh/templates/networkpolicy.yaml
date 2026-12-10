@@ -1,0 +1,47 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "umh.fullname" . }}-host-isolation
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "umh.host.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector: {}
+        {{- if .Values.networkPolicy.ingressNamespaceSelector }}
+        - namespaceSelector:
+            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.host.service.httpPort }}
+        - protocol: TCP
+          port: {{ .Values.host.service.httpsPort }}
+  egress:
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector: {}
+    {{- if .Values.networkPolicy.allowExternalEgress443 }}
+    - ports:
+        - protocol: TCP
+          port: 443
+    {{- end }}
+    {{- if eq .Values.database.mode "postgres" }}
+    - ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+{{- end }}

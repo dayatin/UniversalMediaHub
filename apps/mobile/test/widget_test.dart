@@ -1,8 +1,70 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:client_core/client_core.dart';
 import 'package:mobile/main.dart';
+import 'package:mobile/screens/player_screen.dart';
+import 'package:mobile/screens/profile_screen.dart';
 import 'package:mobile/widgets/mobile_shell.dart';
+
+class _FakeMobileStreamingApiClient extends ApiClient {
+  _FakeMobileStreamingApiClient() : super(baseUrl: 'http://127.0.0.1:8080', accessToken: 'tok');
+
+  @override
+  Future<PlaybackDecision> evaluatePlaybackDecision({
+    required String mediaId,
+    required int maxBitrateBps,
+    required String clientCodec,
+    String versionId = 'v1',
+    String clientPlatform = 'AndroidMobile',
+    Map<String, dynamic>? mediaVersion,
+  }) async {
+    return const PlaybackDecision(
+      strategy: PlaybackStrategy.directPlay,
+      directStreamUrl: '/api/v1/streaming/direct/m1/v1',
+    );
+  }
+
+  @override
+  Future<StreamingSession> startStreamingSession({
+    required String mediaId,
+    required int startPositionSeconds,
+    String versionId = 'v1',
+    int? durationSeconds,
+    int? maxBitrateBps,
+    String clientPlatform = 'AndroidMobile',
+    String? replaceSessionId,
+    Map<String, dynamic>? fallbackVersion,
+  }) async {
+    return StreamingSession(
+      sessionId: 'sess-mobile-1',
+      mediaId: mediaId,
+      profileId: 'prof-1',
+      strategy: PlaybackStrategy.directPlay,
+      selectedTierIndex: 0,
+      startPositionSeconds: startPositionSeconds,
+      durationSeconds: durationSeconds ?? 1200,
+      audioStreams: const [
+        AudioStreamTrack(streamIndex: 1, codec: 'aac', channels: 2, language: 'eng', isDefault: true),
+      ],
+      subtitleStreams: const [
+        SubtitleTrack(streamIndex: 2, language: 'eng', title: 'English'),
+      ],
+      startedAt: DateTime.now(),
+      lastHeartbeatAt: DateTime.now(),
+    );
+  }
+
+  @override
+  Future<void> reportWatchProgress({
+    required String mediaId,
+    required int positionSeconds,
+    required int durationSeconds,
+  }) async {}
+
+  @override
+  Future<void> terminateStreamingSession(String sessionId) async {}
+}
 
 void main() {
   testWidgets('UmhMobileApp renders BottomNavigationBar on phone screens', (tester) async {
@@ -87,5 +149,73 @@ void main() {
     final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
     expect(rail.extended, isTrue);
     expect(find.byType(BottomNavigationBar), findsNothing);
+  });
+
+  testWidgets('MobilePlayerScreen mounts UmhVideoSurface with Audio/Subtitles/HW decode controls', (tester) async {
+    tester.view.physicalSize = const Size(420, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(_FakeMobileStreamingApiClient()),
+          playbackBridgeFactoryProvider.overrideWithValue(() => SimulatedPlaybackBridge()),
+        ],
+        child: const MaterialApp(
+          home: MobilePlayerScreen(
+            mediaId: 'med-mov-1',
+            title: 'Family Trip (.MOV)',
+            durationSeconds: 1200,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(UmhVideoSurface), findsOneWidget);
+    expect(find.text('Family Trip (.MOV)'), findsWidgets);
+    expect(find.byTooltip('Picture-in-Picture'), findsOneWidget);
+    expect(find.byTooltip('Audio Tracks'), findsOneWidget);
+    expect(find.byTooltip('Subtitles'), findsOneWidget);
+    expect(find.text('HW On'), findsOneWidget);
+
+    // Enter Picture-in-Picture mode
+    await tester.tap(find.byTooltip('Picture-in-Picture'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Mobile ProfileScreen toggles Background Photo Auto-Backup', (tester) async {
+    tester.view.physicalSize = const Size(420, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: UmhMobileApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Profile'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Background Photo Auto-Backup'), findsOneWidget);
+    await tester.tap(find.text('Background Photo Auto-Backup'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Back Up Camera Roll Now'), findsOneWidget);
+
+    // Toggle Offline Mode and verify OfflineStatusBanner renders globally
+    final listFinder = find.descendant(
+      of: find.byType(ProfileScreen),
+      matching: find.byType(Scrollable),
+    ).first;
+    final offlineTile = find.text('Offline Mode');
+    await tester.scrollUntilVisible(offlineTile, 200, scrollable: listFinder);
+    await tester.tap(offlineTile);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Offline Mode •'), findsOneWidget);
   });
 }

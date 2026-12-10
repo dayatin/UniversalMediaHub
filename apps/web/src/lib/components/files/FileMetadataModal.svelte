@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Button from '$lib/components/Button.svelte';
 	import Badge from '$lib/components/Badge.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import { formatBytes } from '$lib/stores/storage.svelte';
 	import { filesApi } from '$lib/api/files';
 	import type { FileMetadataResponse } from '$lib/types/files';
@@ -55,6 +56,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="File Metadata & Integrity"
+		use:focusTrap={{ onClose }}
 	>
 		<div class="relative w-full max-w-lg rounded-2xl border border-edge bg-surface shadow-2xl overflow-hidden flex flex-col">
 			<!-- Modal Header -->
@@ -67,7 +69,7 @@
 					</div>
 					<div class="flex flex-col">
 						<h3 class="text-base font-bold text-ink tracking-tight">Metadata & BLAKE3 Integrity</h3>
-						<span class="text-xs text-ink-muted">Cryptographic inspection (FR-FIL-004)</span>
+						<span class="text-xs text-ink-muted">Cryptographic integrity inspection</span>
 					</div>
 				</div>
 

@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod error;
+pub mod exif;
 pub mod metadata;
 pub mod models;
 pub mod nfo;
@@ -22,6 +23,7 @@ pub use catalog::{
     sanitize_title, MediaCatalog,
 };
 pub use error::{MediaError, Result};
+pub use exif::{parse_exif_bytes, parse_exif_from_file, PhotoExifMetadata};
 pub use metadata::{
     resolve_episode_metadata, resolve_movie_metadata, resolve_series_metadata,
     resolve_track_metadata,

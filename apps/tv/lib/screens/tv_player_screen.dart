@@ -35,6 +35,7 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
             mediaId: widget.mediaId,
             startPositionSeconds: widget.startPositionSeconds,
             durationSeconds: widget.durationSeconds,
+            clientPlatform: 'AndroidTvMedia3',
           );
     });
   }
@@ -49,35 +50,50 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
     if (event is! KeyDownEvent) return;
 
     final playerNotifier = ref.read(playerNotifierProvider.notifier);
-    final playerState = ref.read(playerNotifierProvider);
 
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.select ||
         key == LogicalKeyboardKey.enter ||
-        key == LogicalKeyboardKey.space) {
-      playerNotifier.setPlaying(!playerState.isPlaying);
+        key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.mediaPlayPause) {
+      playerNotifier.togglePlayPause();
       setState(() => _showOsd = true);
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
-      final current = playerState.currentPositionSeconds;
-      final target = (current - 10).clamp(0, playerState.durationSeconds);
-      playerNotifier.updatePosition(target);
+    } else if (key == LogicalKeyboardKey.mediaPlay) {
+      playerNotifier.setPlaying(true);
       setState(() => _showOsd = true);
-    } else if (key == LogicalKeyboardKey.arrowRight) {
-      final current = playerState.currentPositionSeconds;
-      final target = (current + 10).clamp(0, playerState.durationSeconds);
-      playerNotifier.updatePosition(target);
+    } else if (key == LogicalKeyboardKey.mediaPause) {
+      playerNotifier.setPlaying(false);
       setState(() => _showOsd = true);
-    } else if (key == LogicalKeyboardKey.escape ||
+    } else if (key == LogicalKeyboardKey.arrowLeft || key == LogicalKeyboardKey.mediaRewind) {
+      playerNotifier.seekRelative(-10);
+      setState(() => _showOsd = true);
+    } else if (key == LogicalKeyboardKey.arrowRight || key == LogicalKeyboardKey.mediaFastForward) {
+      playerNotifier.seekRelative(10);
+      setState(() => _showOsd = true);
+    } else if (key == LogicalKeyboardKey.channelUp) {
+      _cycleAudioTrack(ref.read(playerNotifierProvider));
+      setState(() => _showOsd = true);
+    } else if (key == LogicalKeyboardKey.channelDown) {
+      _cycleSubtitle(ref.read(playerNotifierProvider));
+      setState(() => _showOsd = true);
+    } else if (key == LogicalKeyboardKey.mediaStop ||
+        key == LogicalKeyboardKey.escape ||
         key == LogicalKeyboardKey.backspace ||
         key == LogicalKeyboardKey.goBack) {
       playerNotifier.stopPlayback();
       Navigator.of(context).pop();
+    } else {
+      setState(() => _showOsd = !_showOsd);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final playerState = ref.watch(playerNotifierProvider);
+    final telemetry = playerState.telemetry;
+    final hwLabel = telemetry?.badgeLabel ??
+        (playerState.hardwareDecodingEnabled ? 'HW MediaCodec' : 'SW');
+    final strategyLabel = playerState.decision?.strategy.toJson() ?? 'DirectPlay';
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -87,44 +103,24 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
         onKeyEvent: _handleKeyEvent,
         child: Stack(
           children: [
-            // Video Display Simulation
-            Center(
-              child: playerState.isLoading
-                  ? const CircularProgressIndicator(color: TvTheme.accent)
-                  : Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.tv, size: 100, color: TvTheme.surfaceLight),
-                        const SizedBox(height: 16),
-                        Text(
-                          widget.title,
-                          style: const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                            color: TvTheme.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        if (playerState.decision != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: TvTheme.surfaceLight,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'Strategy: ${playerState.decision!.strategy.toJson()}',
-                              style: const TextStyle(color: TvTheme.accent, fontSize: 13),
-                            ),
-                          ),
-                      ],
-                    ),
+            // Hardware-accelerated 10-foot video output (Media3 / libmpv via media_kit)
+            Positioned.fill(
+              child: UmhVideoSurface(
+                videoController: playerState.videoController,
+                title: widget.title,
+                isBuffering: playerState.isLoading || playerState.isBuffering,
+                accentColor: TvTheme.accent,
+                fallbackIcon: Icons.tv,
+                badgeLabel: playerState.decision != null
+                    ? 'Strategy: $strategyLabel • $hwLabel'
+                    : null,
+              ),
             ),
 
             // Subtitle Banner
             if (playerState.selectedSubtitle != null)
               Positioned(
-                bottom: 80,
+                bottom: 92,
                 left: 100,
                 right: 100,
                 child: Container(
@@ -134,7 +130,7 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
-                    playerState.selectedSubtitle!.title ?? 'Subtitle Active',
+                    playerState.selectedSubtitle!.displayName,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: Colors.white,
@@ -153,7 +149,7 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
                 left: 0,
                 right: 0,
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(40, 40, 40, 20),
+                  padding: const EdgeInsets.fromLTRB(40, 36, 40, 20),
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
@@ -163,20 +159,78 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.play_circle_filled, color: TvTheme.accent, size: 28),
+                      Icon(
+                        playerState.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_filled,
+                        color: TvTheme.accent,
+                        size: 32,
+                      ),
                       const SizedBox(width: 12),
-                      Text(
-                        widget.title,
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              widget.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            Text(
+                              '$strategyLabel • $hwLabel',
+                              style: const TextStyle(
+                                color: TvTheme.accent,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const Spacer(),
                       const Text(
-                        'D-PAD: Left/Right to Seek • Center to Pause • Back to Exit',
-                        style: TextStyle(color: TvTheme.textMuted, fontSize: 14),
+                        'D-PAD: Left/Right to Seek • Center/PlayPause to Toggle • Back to Exit',
+                        style: TextStyle(color: TvTheme.textMuted, fontSize: 13),
+                      ),
+                      const SizedBox(width: 16),
+                      FocusTraversalGroup(
+                        policy: ReadingOrderTraversalPolicy(),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (playerState.audioTracks.isNotEmpty)
+                              IconButton(
+                                tooltip: 'Audio Track',
+                                icon: const Icon(Icons.audiotrack, color: Colors.white),
+                                onPressed: () => _cycleAudioTrack(playerState),
+                              ),
+                            if (playerState.subtitleTracks.isNotEmpty)
+                              IconButton(
+                                tooltip: 'Toggle Subtitle',
+                                icon: Icon(
+                                  Icons.subtitles,
+                                  color: playerState.selectedSubtitle != null
+                                      ? TvTheme.accent
+                                      : Colors.white,
+                                ),
+                                onPressed: () => _cycleSubtitle(playerState),
+                              ),
+                            IconButton(
+                              tooltip: 'Toggle Hardware Decode',
+                              icon: Icon(
+                                Icons.memory,
+                                color: playerState.hardwareDecodingEnabled
+                                    ? TvTheme.accent
+                                    : Colors.white54,
+                              ),
+                              onPressed: () =>
+                                  ref.read(playerNotifierProvider.notifier).toggleHardwareDecoding(),
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -243,6 +297,33 @@ class _TvPlayerScreenState extends ConsumerState<TvPlayerScreen> {
         ),
       ),
     );
+  }
+
+  void _cycleAudioTrack(PlayerState state) {
+    final tracks = state.audioTracks;
+    if (tracks.isEmpty) return;
+    final idx = tracks.indexWhere(
+      (t) => t.streamIndex == state.selectedAudioTrack?.streamIndex,
+    );
+    final next = tracks[(idx + 1) % tracks.length];
+    ref.read(playerNotifierProvider.notifier).selectAudioTrack(next);
+  }
+
+  void _cycleSubtitle(PlayerState state) {
+    final subs = state.subtitleTracks;
+    if (subs.isEmpty) return;
+    if (state.selectedSubtitle == null) {
+      ref.read(playerNotifierProvider.notifier).selectSubtitle(subs.first);
+      return;
+    }
+    final idx = subs.indexWhere(
+      (s) => s.streamIndex == state.selectedSubtitle?.streamIndex,
+    );
+    if (idx + 1 >= subs.length) {
+      ref.read(playerNotifierProvider.notifier).selectSubtitle(null);
+    } else {
+      ref.read(playerNotifierProvider.notifier).selectSubtitle(subs[idx + 1]);
+    }
   }
 
   String _formatDuration(int totalSeconds) {

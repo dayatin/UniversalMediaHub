@@ -116,6 +116,33 @@ struct RevocationIndex {
     revoked_accounts: HashSet<String>,
 }
 
+/// Serializable snapshot of an active session for durable storage hydration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedSessionSnapshot {
+    /// Unique session identifier.
+    pub session_id: String,
+    /// Authenticated account ID.
+    pub account_id: String,
+    /// Active profile ID, if selected.
+    pub profile_id: Option<String>,
+    /// Bound device ID.
+    pub device_id: String,
+    /// Assigned RBAC role.
+    pub role: AccountRole,
+    /// BLAKE3 hash of the current refresh token.
+    pub current_refresh_token_hash: [u8; 32],
+    /// Historical rotated refresh token hashes for reuse detection.
+    pub historical_refresh_hashes: Vec<[u8; 32]>,
+    /// Current token generation counter.
+    pub generation: u64,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+    /// Last active timestamp (Unix seconds).
+    pub last_active_at: u64,
+    /// Refresh token expiry timestamp (Unix seconds).
+    pub refresh_expires_at: u64,
+}
+
 /// Thread-safe manager for device-bound tokens, refresh rotation, and instant revocation.
 #[derive(Debug)]
 pub struct SessionTokenManager {
@@ -502,6 +529,16 @@ impl SessionTokenManager {
         Ok(())
     }
 
+    /// Clears an account-level revocation flag (e.g. when a suspended account is reactivated).
+    pub fn unrevoke_account(&self, account_id: &str) -> Result<(), IdentityError> {
+        let mut rev_lock = self
+            .revocations
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+        rev_lock.revoked_accounts.remove(account_id);
+        Ok(())
+    }
+
     /// Returns the total count of active sessions.
     pub fn active_session_count(&self) -> usize {
         self.sessions.read().map(|s| s.len()).unwrap_or_default()
@@ -527,5 +564,77 @@ impl SessionTokenManager {
                 expires_at: s.refresh_expires_at,
             })
             .collect()
+    }
+
+    /// Exports an active session record snapshot for SQLite persistence.
+    pub fn get_session_snapshot(&self, session_id: &str) -> Option<PersistedSessionSnapshot> {
+        let lock = self.sessions.read().ok()?;
+        let rec = lock.get(session_id)?;
+        Some(PersistedSessionSnapshot {
+            session_id: rec.session_id.clone(),
+            account_id: rec.account_id.clone(),
+            profile_id: rec.profile_id.clone(),
+            device_id: rec.device_id.clone(),
+            role: rec.role,
+            current_refresh_token_hash: rec.current_refresh_token_hash,
+            historical_refresh_hashes: rec.historical_refresh_hashes.iter().copied().collect(),
+            generation: rec.generation,
+            created_at: rec.created_at,
+            last_active_at: rec.last_active_at,
+            refresh_expires_at: rec.refresh_expires_at,
+        })
+    }
+
+    /// Hydrates active sessions and persisted revocations from durable storage on boot.
+    pub fn hydrate(
+        &self,
+        sessions: Vec<PersistedSessionSnapshot>,
+        revoked_sessions: Vec<String>,
+        revoked_devices: Vec<String>,
+        revoked_accounts: Vec<String>,
+    ) -> Result<(), IdentityError> {
+        let now = Self::now_secs();
+        {
+            let mut rev_lock = self
+                .revocations
+                .write()
+                .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+            for s in revoked_sessions {
+                rev_lock.revoked_sessions.insert(s);
+            }
+            for d in revoked_devices {
+                rev_lock.revoked_devices.insert(d);
+            }
+            for a in revoked_accounts {
+                rev_lock.revoked_accounts.insert(a);
+            }
+        }
+
+        let mut sessions_lock = self
+            .sessions
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+        for snap in sessions {
+            if snap.refresh_expires_at <= now {
+                continue;
+            }
+            sessions_lock.insert(
+                snap.session_id.clone(),
+                ActiveSessionRecord {
+                    session_id: snap.session_id,
+                    account_id: snap.account_id,
+                    profile_id: snap.profile_id,
+                    device_id: snap.device_id,
+                    role: snap.role,
+                    current_refresh_token_hash: snap.current_refresh_token_hash,
+                    historical_refresh_hashes: snap.historical_refresh_hashes.into_iter().collect(),
+                    generation: snap.generation,
+                    created_at: snap.created_at,
+                    last_active_at: snap.last_active_at,
+                    refresh_expires_at: snap.refresh_expires_at,
+                },
+            );
+        }
+        Ok(())
     }
 }

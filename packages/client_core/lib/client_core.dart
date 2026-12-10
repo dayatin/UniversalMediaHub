@@ -13,6 +13,7 @@ export 'src/api/api_exception.dart';
 export 'src/api/api_client.dart';
 
 export 'src/cache/cache_repository.dart';
+export 'src/cache/drift_offline_cache.dart';
 
 export 'src/network/connection_candidate.dart';
 export 'src/network/happy_eyeballs_prober.dart';
@@ -26,7 +27,9 @@ export 'src/playback/playback_controller.dart';
 export 'src/playback/bridges/media3_bridge.dart';
 export 'src/playback/bridges/avplayer_bridge.dart';
 export 'src/playback/bridges/mpv_bridge.dart';
+export 'src/playback/bridges/media_kit_bridge.dart';
 export 'src/playback/pip/pip_controller.dart';
+export 'src/playback/pip/method_channel_pip_bridge.dart';
 export 'src/playback/bif/bif_parser.dart';
 export 'src/playback/bif/bif_scrubber.dart';
 export 'src/playback/gestures/gesture_controller.dart';
@@ -35,11 +38,14 @@ export 'src/playback/subtitles/styled_subtitle_renderer.dart';
 export 'src/playback/recovery/playback_recovery_manager.dart';
 
 export 'src/sync/encrypted_container.dart';
+export 'src/sync/chacha20_poly1305.dart';
 export 'src/sync/download_item.dart';
 export 'src/sync/download_manager.dart';
 export 'src/sync/sync_coordinator.dart';
 export 'src/sync/chunked_uploader.dart';
 export 'src/sync/selective_sync_coordinator.dart';
+export 'src/sync/photo_backup_provider.dart';
+export 'src/sync/offline_provider.dart';
 export 'src/sync/conflict_resolver.dart';
 export 'src/sync/transfer_queue_manager.dart';
 export 'src/sync/integrity_validator.dart';
@@ -50,6 +56,7 @@ export 'src/files/share_link_manager.dart';
 export 'src/files/system_file_bridge.dart';
 
 export 'src/os/media_transport.dart';
+export 'src/os/desktop_window_tray.dart';
 export 'src/os/profile_switcher_controller.dart';
 
 export 'src/providers/auth_provider.dart';
@@ -60,3 +67,5 @@ export 'src/providers/player_provider.dart';
 export 'src/providers/providers.dart';
 
 export 'src/ui/responsive_breakpoints.dart';
+export 'src/ui/umh_video_surface.dart';
+export 'src/ui/offline_banner.dart';

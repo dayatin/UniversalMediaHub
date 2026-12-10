@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Button from '$lib/components/Button.svelte';
 	import Input from '$lib/components/Input.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import { storage } from '$lib/stores/storage.svelte';
 	import type { StorageAccessMode, StorageRootStatus, StorageRootView } from '$lib/types/storage';
 
@@ -70,6 +71,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Edit Storage Root"
+		use:focusTrap={{ onClose }}
 	>
 		<div class="relative w-full max-w-lg rounded-2xl border border-edge bg-surface shadow-2xl overflow-hidden flex flex-col">
 			<!-- Modal Header -->
@@ -169,7 +171,7 @@
 					<div class="flex flex-col gap-0.5">
 						<span class="text-xs font-semibold text-ink">Historical Versioning (.umh-versions)</span>
 						<span class="text-[11px] text-ink-muted leading-relaxed">
-							Retain bounded revisions of overwritten files in .umh-versions (AMB-03).
+							Retain bounded revisions of overwritten files in .umh-versions.
 						</span>
 					</div>
 					<input

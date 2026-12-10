@@ -23,10 +23,16 @@ pub mod diagnostics;
 /// Localization, internationalization, and translation catalog engine.
 pub mod i18n;
 
+/// Cross-device BLAKE3 chunk-delta folder synchronization types and planners (`Subphase 5.2.2`).
+pub mod sync;
+
 pub use config::{AppConfig, ConfigError, NodeRoleConfig};
 pub use error::{Result, UMHError};
 pub use i18n::{I18nEngine, Locale, PluralForms, TranslationCatalog};
-pub use logging::{init_tracing, LoggingConfig};
+pub use logging::{
+    build_otlp_traces_json, init_tracing, init_tracing_with_otlp, LoggingConfig, OtlpConfig,
+    OtlpExportHandle, OtlpSpanRecord, OtlpTraceLayer,
+};
 pub use telemetry::{
     HostSystemMetrics, HostTelemetrySnapshot, NetworkMetrics, ProcessMemoryMetrics,
     StreamingSupervisorMetrics,

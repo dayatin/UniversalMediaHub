@@ -4,6 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 
 	let usagePercentage = $derived(storage.usagePercentage);
+	let hasQuotaCap = $derived(storage.roots.some((r) => !!r.quota_bytes));
 	let barColor = $derived(
 		usagePercentage > 90
 			? 'bg-rose-500'
@@ -48,7 +49,13 @@
 
 			<div class="flex items-center justify-between text-[11px] text-ink-muted">
 				<span>{formatBytes(storage.totalAvailableBytes)} Available</span>
-				<span>Physical Root Containment Active</span>
+				<span>
+					{#if hasQuotaCap && storage.physicalCapacityBytes > 0}
+						Physical OS Drives: {formatBytes(storage.physicalCapacityBytes)}
+					{:else}
+						Physical OS Volume Telemetry
+					{/if}
+				</span>
 			</div>
 		</div>
 	</Card>

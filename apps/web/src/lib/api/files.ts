@@ -14,6 +14,8 @@ import type {
 	RenameFileRequest,
 	RestoreVersionRequest,
 	SearchFilesResponse,
+	TransferFileRequest,
+	TransferFileResponse,
 	UploadChunkResponse,
 	UploadCommitResponse,
 	UploadInitRequest,
@@ -44,13 +46,16 @@ export const filesApi = {
 	},
 
 	/**
-	 * Constructs the authorized download URL for line-rate file streaming.
+	 * Constructs the authorized download/preview URL for line-rate file streaming.
 	 */
-	getDownloadUrl(rootId: string, path: string): string {
+	getDownloadUrl(rootId: string, path: string, inline = false): string {
 		const params = new URLSearchParams({
 			root_id: rootId,
 			path
 		});
+		if (inline) {
+			params.set('inline', 'true');
+		}
 		return `/api/v1/files/download?${params.toString()}`;
 	},
 
@@ -124,6 +129,13 @@ export const filesApi = {
 	 */
 	async copyEntry(data: CopyFileRequest): Promise<{ status: string; from: string; to: string }> {
 		return api.post<{ status: string; from: string; to: string }>('/api/v1/files/copy', data);
+	},
+
+	/**
+	 * Copies or moves a file or directory across folders or enrolled storage roots.
+	 */
+	async transferFile(data: TransferFileRequest): Promise<TransferFileResponse> {
+		return api.post<TransferFileResponse>('/api/v1/files/transfer', data);
 	},
 
 	/**

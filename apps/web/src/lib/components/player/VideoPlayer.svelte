@@ -9,20 +9,59 @@
 	import { castStore } from '../../stores/casting.svelte';
 	import { formatCastTime } from '../../types/casting';
 	import { mediaApi } from '../../api/media';
+	import { focusTrap } from '../../actions/focusTrap';
 	import Button from '../Button.svelte';
 
 	let videoElement = $state<HTMLVideoElement | null>(null);
 	let containerElement = $state<HTMLDivElement | null>(null);
 	let hlsInstance: Hls | null = null;
 	let isScrubbing = $state<boolean>(false);
+	let isHoveringScrubber = $state<boolean>(false);
 	let scrubTime = $state<number>(0);
+	let hoverTime = $state<number>(0);
+	let trickplayFailed = $state<boolean>(false);
 	let bufferedSecs = $state<number>(0);
 	let isSettingsOpen = $state<boolean>(false);
 	let isSubtitlesOpen = $state<boolean>(false);
 	let isAudioOpen = $state<boolean>(false);
 	let isQueueOpen = $state<boolean>(false);
+	let isShortcutsOpen = $state<boolean>(false);
 	let suppressPauseSync = false;
 	let lastErrorRecoveryAt = 0;
+	let prefetchAbortController: AbortController | null = null;
+	const prefetchedSegmentUrls = new Set<string>();
+
+	const baseCueTimes = new WeakMap<TextTrackCue, { start: number; end: number }>();
+	const trackedTextTracks = new WeakSet<TextTrack>();
+
+	let previewTime = $derived(isScrubbing ? scrubTime : hoverTime);
+	let trickplayBucket = $derived(Math.floor(Math.max(0, previewTime) / 5) * 5);
+	let trickplaySrc = $derived(
+		playerStore.mediaId && (isScrubbing || isHoveringScrubber) && playerStore.duration > 0
+			? streamingApi.getTrickplayUrl(playerStore.mediaId, trickplayBucket, 5)
+			: ''
+	);
+	let canUsePip = $derived(
+		typeof document !== 'undefined' &&
+			Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled)
+	);
+	let cueFontSizeCss = $derived(
+		playerStore.subtitleStyle.fontSize === 'small'
+			? '0.9375rem'
+			: playerStore.subtitleStyle.fontSize === 'large'
+				? '1.375rem'
+				: playerStore.subtitleStyle.fontSize === 'xlarge'
+					? '1.65rem'
+					: '1.125rem'
+	);
+	let cueBgCss = $derived(`rgba(0, 0, 0, ${playerStore.subtitleStyle.bgOpacity})`);
+	let cueShadowCss = $derived(
+		playerStore.subtitleStyle.edgeStyle === 'outline'
+			? '-1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 2px 4px rgba(0, 0, 0, 0.9)'
+			: playerStore.subtitleStyle.edgeStyle === 'none'
+				? 'none'
+				: '0 2px 6px rgba(0, 0, 0, 0.96)'
+	);
 
 	interface CollectionQueueItem {
 		mediaId: string;
@@ -33,6 +72,9 @@
 	}
 
 	let collectionQueue = $derived.by<CollectionQueueItem[]>(() => {
+		if (playerStore.activeQueueItems.length > 0) {
+			return playerStore.activeQueueItems;
+		}
 		const items: CollectionQueueItem[] = [];
 		for (const s of mediaStore.series) {
 			for (const season of [...(s.seasons ?? [])].sort((a, b) => a.season_number - b.season_number)) {
@@ -87,6 +129,7 @@
 	}
 
 	onMount(() => {
+		playerStore.initPreferences();
 		window.addEventListener('keydown', handleKeydown);
 		window.addEventListener('pagehide', handlePageUnload);
 	});
@@ -122,11 +165,69 @@
 
 	$effect(() => {
 		const el = videoElement;
+		if (!el) return;
+		const onEnterPip = () => {
+			playerStore.isPipActive = true;
+		};
+		const onLeavePip = () => {
+			playerStore.isPipActive = false;
+		};
+		el.addEventListener('enterpictureinpicture', onEnterPip);
+		el.addEventListener('leavepictureinpicture', onLeavePip);
+		return () => {
+			el.removeEventListener('enterpictureinpicture', onEnterPip);
+			el.removeEventListener('leavepictureinpicture', onLeavePip);
+		};
+	});
+
+	$effect(() => {
+		void trickplayBucket;
+		void playerStore.mediaId;
+		trickplayFailed = false;
+	});
+
+	function applySubtitleTimingOffset() {
+		const el = videoElement;
+		if (!el || !el.textTracks) return;
+		const offsetSecs = playerStore.subtitleStyle.offsetMs / 1000;
+		for (let i = 0; i < el.textTracks.length; i++) {
+			const track = el.textTracks[i];
+			if (!trackedTextTracks.has(track)) {
+				trackedTextTracks.add(track);
+				track.addEventListener?.('cuechange', () => {
+					applySubtitleTimingOffset();
+				});
+			}
+			const cues = track.cues;
+			if (!cues) continue;
+			for (let j = 0; j < cues.length; j++) {
+				const cue = cues[j];
+				let base = baseCueTimes.get(cue);
+				if (!base) {
+					base = { start: cue.startTime, end: cue.endTime };
+					baseCueTimes.set(cue, base);
+				}
+				const shiftedStart = Math.max(0, base.start + offsetSecs);
+				const shiftedEnd = Math.max(shiftedStart + 0.05, base.end + offsetSecs);
+				if (Math.abs(cue.startTime - shiftedStart) > 0.001) {
+					cue.startTime = shiftedStart;
+				}
+				if (Math.abs(cue.endTime - shiftedEnd) > 0.001) {
+					cue.endTime = shiftedEnd;
+				}
+			}
+		}
+	}
+
+	$effect(() => {
+		const el = videoElement;
 		const subId = playerStore.selectedSubtitleTrackId;
+		void playerStore.subtitleStyle.offsetMs;
 		if (!el || !el.textTracks) return;
 		for (let i = 0; i < el.textTracks.length; i++) {
 			el.textTracks[i].mode = subId >= 0 ? 'showing' : 'disabled';
 		}
+		applySubtitleTimingOffset();
 	});
 
 	function selectSubtitle(id: number) {
@@ -147,6 +248,11 @@
 
 		const session = playerStore.activeSession;
 		const masterUrl = streamingApi.getMasterPlaylistUrl(session.id);
+		playerStore.prefetchedSegments = 0;
+		prefetchAbortController?.abort();
+		prefetchAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+		prefetchedSegmentUrls.clear();
+		void playerStore.loadCapabilities();
 
 		if (session.category === 'DirectPlay') {
 			// Direct Progressive streaming with resume offset
@@ -156,8 +262,11 @@
 			videoElement.addEventListener(
 				'loadedmetadata',
 				() => {
-					if (videoElement && relStart > 0.5 && relStart < (videoElement.duration || Infinity)) {
-						videoElement.currentTime = relStart;
+					if (videoElement) {
+						videoElement.playbackRate = playerStore.playbackRate;
+						if (relStart > 0.5 && relStart < (videoElement.duration || Infinity)) {
+							videoElement.currentTime = relStart;
+						}
 					}
 					suppressPauseSync = false;
 				},
@@ -167,13 +276,14 @@
 			void videoElement.play().catch(() => { playerStore.status = 'paused'; });
 		} else if (Hls.isSupported()) {
 			const estimatedBps = playerStore.estimateInitialNetworkBps();
+			const bufCfg = playerStore.getAdaptiveBufferConfig();
 
 			hlsInstance = new Hls({
 				enableWorker: true,
 				lowLatencyMode: false,
-				backBufferLength: 60,
-				maxBufferLength: 24,
-				maxMaxBufferLength: 60,
+				backBufferLength: bufCfg.backBufferLength,
+				maxBufferLength: bufCfg.maxBufferLength,
+				maxMaxBufferLength: bufCfg.maxMaxBufferLength,
 				highBufferWatchdogPeriod: 2,
 				nudgeMaxRetry: 5,
 				startLevel: -1,
@@ -204,8 +314,11 @@
 				}));
 
 				const relStart = Math.max(0, playerStore.currentTime - (playerStore.streamOffsetSecs || 0));
-				if (relStart > 0.5) {
-					videoElement!.currentTime = relStart;
+				if (videoElement) {
+					videoElement.playbackRate = playerStore.playbackRate;
+					if (relStart > 0.5) {
+						videoElement.currentTime = relStart;
+					}
 				}
 
 				suppressPauseSync = false;
@@ -232,6 +345,31 @@
 					// High latency detected: cap upward jump conservatively on slow WAN links
 					const lower = Math.max(0, hlsInstance.loadLevel - 1);
 					hlsInstance.nextLoadLevel = lower;
+				}
+				const conn =
+					typeof navigator !== 'undefined'
+						? (navigator as unknown as { connection?: { saveData?: boolean } }).connection
+						: undefined;
+				const lvlIdx = typeof data.frag?.level === 'number' ? data.frag.level : -1;
+				const levelDetails = lvlIdx >= 0 ? hlsInstance?.levels?.[lvlIdx]?.details : undefined;
+				const targetSn = typeof data.frag?.sn === 'number' ? data.frag.sn + 2 : -1;
+				const aheadFrag = levelDetails?.fragments?.find((f) => f.sn === targetSn);
+				if (
+					!conn?.saveData &&
+					aheadFrag?.url &&
+					playerStore.bufferAheadSecs < bufCfg.maxBufferLength &&
+					!prefetchedSegmentUrls.has(aheadFrag.url)
+				) {
+					if (prefetchedSegmentUrls.size > 64) prefetchedSegmentUrls.clear();
+					prefetchedSegmentUrls.add(aheadFrag.url);
+					void fetch(aheadFrag.url, {
+						signal: prefetchAbortController?.signal,
+						credentials: 'same-origin'
+					})
+						.then((res) => {
+							if (res.ok) playerStore.prefetchedSegments += 1;
+						})
+						.catch(() => {});
 				}
 			});
 
@@ -300,6 +438,9 @@
 	}
 
 	function cleanupPlayer() {
+		prefetchAbortController?.abort();
+		prefetchAbortController = null;
+		prefetchedSegmentUrls.clear();
 		if (hlsInstance) {
 			hlsInstance.destroy();
 			hlsInstance = null;
@@ -404,7 +545,7 @@
 	function changePlaybackRate(rate: number) {
 		if (!videoElement) return;
 		videoElement.playbackRate = rate;
-		playerStore.playbackRate = rate;
+		playerStore.setPlaybackRate(rate);
 		isSettingsOpen = false;
 		playerStore.resetControlsTimeout();
 	}
@@ -436,7 +577,38 @@
 		playerStore.resetControlsTimeout();
 	}
 
+	async function togglePip() {
+		if (!videoElement || typeof document === 'undefined') return;
+		try {
+			if (document.pictureInPictureElement === videoElement) {
+				await document.exitPictureInPicture();
+				playerStore.isPipActive = false;
+			} else if (typeof videoElement.requestPictureInPicture === 'function') {
+				await videoElement.requestPictureInPicture();
+				playerStore.isPipActive = true;
+			}
+		} catch {
+			toast.info('Picture-in-Picture', 'PiP could not be activated on the current media frame.');
+		}
+		playerStore.resetControlsTimeout();
+	}
+
+	function updateScrubberHover(e: PointerEvent) {
+		if (!(playerStore.duration > 0)) return;
+		const el = e.currentTarget as HTMLElement | null;
+		if (!el) return;
+		const rect = el.getBoundingClientRect();
+		if (rect.width <= 0) return;
+		const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+		hoverTime = ratio * playerStore.duration;
+	}
+
 	function handleClose() {
+		if (typeof document !== 'undefined' && document.pictureInPictureElement) {
+			void document.exitPictureInPicture().catch(() => {});
+		}
+		playerStore.isPipActive = false;
+		isShortcutsOpen = false;
 		isQueueOpen = false;
 		cleanupPlayer();
 		void playerStore.stopAndClose();
@@ -456,6 +628,12 @@
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!playerStore.activeSession) return;
+
+		if (isShortcutsOpen && e.key === 'Escape') {
+			e.preventDefault();
+			isShortcutsOpen = false;
+			return;
+		}
 
 		// Keyboard controls
 		if (e.key === ' ' || e.key === 'k') {
@@ -487,6 +665,15 @@
 		} else if (e.key === 'f' || e.key === 'F') {
 			e.preventDefault();
 			toggleFullscreen();
+		} else if (e.key === 'p' || e.key === 'P') {
+			e.preventDefault();
+			void togglePip();
+		} else if (e.key === 's' || e.key === 'S') {
+			e.preventDefault();
+			playerStore.cycleSkin();
+		} else if (e.key === '?') {
+			e.preventDefault();
+			isShortcutsOpen = !isShortcutsOpen;
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
 			handleClose();
@@ -498,8 +685,13 @@
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 	<div
 		id="umh-player-root"
+		data-player-skin={playerStore.skin}
 		bind:this={containerElement}
-		class="umh-video-theater fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden font-sans group"
+		style:--umh-cue-size={cueFontSizeCss}
+		style:--umh-cue-color={playerStore.subtitleStyle.textColor}
+		style:--umh-cue-bg={cueBgCss}
+		style:--umh-cue-shadow={cueShadowCss}
+		class="umh-video-theater fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden font-sans group {playerStore.skin === 'theater' ? 'p-2 sm:p-5' : ''}"
 		role="region"
 		aria-label="Media Player"
 		onmousemove={() => playerStore.resetControlsTimeout()}
@@ -520,7 +712,7 @@
 		<!-- Native HTML5 Video Element -->
 		<video
 			bind:this={videoElement}
-			class="w-full h-full object-contain cursor-pointer"
+			class="w-full h-full object-contain cursor-pointer {playerStore.skin === 'theater' ? 'rounded-xl ring-1 ring-white/15 shadow-2xl' : ''}"
 			style:filter={playerStore.isUpscaleActive ? 'url(#umh-cas-upscale) contrast(1.04) saturate(1.04)' : 'none'}
 			playsinline
 			ontimeupdate={handleTimeUpdate}
@@ -530,6 +722,9 @@
 			onended={() => {
 				playerStore.status = 'ended';
 				void playerStore.sendHeartbeat();
+				if (playerStore.autoAdvanceQueue && playerStore.activeQueueId && nextQueueItem) {
+					playCollectionItem(nextQueueItem);
+				}
 			}}
 			onclick={togglePlay}
 		>
@@ -540,6 +735,7 @@
 						srclang={playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.language || 'en'}
 						label={playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.label || 'Subtitles'}
 						src={streamingApi.getSubtitleUrl(playerStore.mediaId, playerStore.selectedSubtitleTrackId)}
+						onload={applySubtitleTimingOffset}
 						default
 					/>
 				{/key}
@@ -671,7 +867,7 @@
 							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h10M4 18h6" />
 							</svg>
-							<span>Collection ({collectionQueue.length})</span>
+							<span>{playerStore.activeQueueName || 'Collection'} ({collectionQueue.length})</span>
 						</button>
 					{/if}
 					{#if nextQueueItem}
@@ -687,18 +883,32 @@
 							</svg>
 						</button>
 					{/if}
-					<div class="hidden md:block px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
-						{playerStore.activeSession?.category || 'HLS ABR'}
-					</div>
-					<div class="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700">
-						<span>{playerStore.activeQualityLabel}</span>
-						{#if playerStore.networkEstimateKbps > 0}
-							<span>• {playerStore.networkEstimateKbps} kbps</span>
-						{/if}
-						{#if playerStore.bufferAheadSecs > 0}
-							<span>• {playerStore.bufferAheadSecs}s buf</span>
-						{/if}
-					</div>
+					{#if playerStore.skin !== 'minimal'}
+						<div class="hidden md:block px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
+							{playerStore.activeSession?.category || 'HLS ABR'}
+						</div>
+						<div class="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700">
+							<span>{playerStore.activeQualityLabel}</span>
+							{#if playerStore.networkEstimateKbps > 0}
+								<span>• {playerStore.networkEstimateKbps} kbps</span>
+							{/if}
+							{#if playerStore.bufferAheadSecs > 0}
+								<span>• {playerStore.bufferAheadSecs}s buf</span>
+							{/if}
+							{#if playerStore.prefetchedSegments > 0}
+								<span>• {playerStore.prefetchedSegments} prefetched</span>
+							{/if}
+						</div>
+					{/if}
+					<button
+						type="button"
+						class="w-9 h-9 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors focus:outline-none focus:ring-2 focus:ring-white"
+						onclick={() => { isShortcutsOpen = !isShortcutsOpen; }}
+						aria-label="Keyboard shortcuts"
+						title="Keyboard Shortcuts (?)"
+					>
+						?
+					</button>
 					<button
 						type="button"
 						class="w-9 h-9 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/20 text-white transition-colors focus:outline-none focus:ring-2 focus:ring-white"
@@ -715,13 +925,23 @@
 			<!-- Slide-over Collection / Up Next Drawer -->
 			{#if isQueueOpen}
 				<div class="pointer-events-auto self-end w-full sm:w-96 max-h-[60dvh] bg-slate-950/95 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-					<div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-						<span class="text-xs font-bold uppercase tracking-wider text-slate-200">
-							Collection &amp; Up Next ({collectionQueue.length})
+					<div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+						<span class="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
+							{playerStore.activeQueueName || 'Collection & Up Next'} ({collectionQueue.length})
 						</span>
-						<button type="button" onclick={() => { isQueueOpen = false; }} class="text-xs text-slate-400 hover:text-white">
-							Close
-						</button>
+						<div class="flex items-center gap-2 shrink-0">
+							<button
+								type="button"
+								onclick={() => { playerStore.autoAdvanceQueue = !playerStore.autoAdvanceQueue; }}
+								class="px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors {playerStore.autoAdvanceQueue ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}"
+								aria-label="Toggle auto-advance next item"
+							>
+								Auto-Next: {playerStore.autoAdvanceQueue ? 'On' : 'Off'}
+							</button>
+							<button type="button" onclick={() => { isQueueOpen = false; }} class="text-xs text-slate-400 hover:text-white">
+								Close
+							</button>
+						</div>
 					</div>
 					<div class="overflow-y-auto divide-y divide-slate-800/80 p-1.5">
 						{#each collectionQueue as item}
@@ -764,15 +984,44 @@
 			{/if}
 
 			<!-- Bottom Control Panel -->
-			<div class="pointer-events-auto bg-gradient-to-t from-black/90 via-black/50 to-transparent p-4 -m-6 mt-0 space-y-3">
-				<!-- Scrubber / Timeline with smooth drag preview & live encoded frontier indicator -->
-				<div class="relative flex items-center group/scrubber cursor-pointer pt-5">
-					{#if isScrubbing && playerStore.duration > 0}
+			<div
+				class="pointer-events-auto p-4 -m-6 mt-0 space-y-3 {playerStore.skin === 'minimal'
+					? 'bg-gradient-to-t from-black/75 via-black/30 to-transparent'
+					: playerStore.skin === 'theater'
+						? 'bg-slate-950/92 border-t border-white/10 rounded-t-2xl mx-0 mb-0 px-5 py-3.5'
+						: 'bg-gradient-to-t from-black/90 via-black/50 to-transparent'}"
+			>
+				<!-- Scrubber / Timeline with smooth drag trickplay preview & live encoded frontier indicator -->
+				<div
+					class="relative flex items-center group/scrubber cursor-pointer pt-5"
+					role="presentation"
+					onpointerenter={(e) => {
+						isHoveringScrubber = true;
+						updateScrubberHover(e);
+					}}
+					onpointermove={updateScrubberHover}
+					onpointerleave={() => {
+						isHoveringScrubber = false;
+					}}
+				>
+					{#if (isScrubbing || isHoveringScrubber) && playerStore.duration > 0}
 						<div
-							class="absolute -top-3 -translate-x-1/2 px-2 py-0.5 rounded-md bg-slate-900 border border-blue-400/50 text-[11px] font-mono font-bold text-white shadow-lg pointer-events-none whitespace-nowrap"
-							style="left: {Math.min(97, Math.max(3, (scrubTime / playerStore.duration) * 100))}%"
+							class="umh-trickplay-preview absolute bottom-full mb-2 -translate-x-1/2 w-40 overflow-hidden rounded-lg bg-slate-950 border border-white/20 shadow-2xl pointer-events-none z-20"
+							style="left: {Math.min(92, Math.max(8, (previewTime / playerStore.duration) * 100))}%"
 						>
-							{formatCastTime(scrubTime)}
+							{#if trickplaySrc && !trickplayFailed}
+								<img
+									src={trickplaySrc}
+									alt="Preview at {formatCastTime(previewTime)}"
+									class="w-full aspect-video object-cover bg-slate-900"
+									onerror={() => {
+										trickplayFailed = true;
+									}}
+								/>
+							{/if}
+							<div class="px-2 py-1 text-center text-[11px] font-mono font-bold text-white bg-slate-900/95">
+								{formatCastTime(previewTime)}
+							</div>
 						</div>
 					{/if}
 					{#if playerStore.duration > 0 && bufferedSecs > 0}
@@ -895,44 +1144,141 @@
 
 					<!-- Right Section: Quality, Subtitles, Audio, Enhance, Speed, Fullscreen -->
 					<div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
-						<!-- Subtitles / CC Menu -->
-						{#if playerStore.subtitleTracks.length > 0}
-							<div class="relative">
-								<button
-									type="button"
-									class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.selectedSubtitleTrackId >= 0 ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
-									onclick={() => {
-										isSubtitlesOpen = !isSubtitlesOpen;
-										isAudioOpen = false;
-										isSettingsOpen = false;
-									}}
-									aria-label="Subtitles"
-									title="Select Embedded or Sidecar Subtitle Track"
-								>
-									CC{playerStore.selectedSubtitleTrackId >= 0 ? `: ${playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.language?.toUpperCase() || 'On'}` : ''}
-								</button>
-								{#if isSubtitlesOpen}
-									<div class="absolute bottom-full right-0 mb-2 w-48 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
-										<button
-											type="button"
-											class="w-full text-left px-2 py-1 rounded text-xs {playerStore.selectedSubtitleTrackId === -1 ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
-											onclick={() => selectSubtitle(-1)}
-										>
-											Off
-										</button>
-										{#each playerStore.subtitleTracks as sub}
+						<!-- Subtitles / CC & Styling Menu -->
+						<div class="relative">
+							<button
+								type="button"
+								class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.selectedSubtitleTrackId >= 0 ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+								onclick={() => {
+									isSubtitlesOpen = !isSubtitlesOpen;
+									isAudioOpen = false;
+									isSettingsOpen = false;
+								}}
+								aria-label="Subtitles"
+								title="Subtitle Tracks, Appearance & Timing Sync"
+							>
+								CC{playerStore.selectedSubtitleTrackId >= 0 ? `: ${playerStore.subtitleTracks.find((t) => t.id === playerStore.selectedSubtitleTrackId)?.language?.toUpperCase() || 'On'}` : ''}
+							</button>
+							{#if isSubtitlesOpen}
+								<div class="absolute bottom-full right-0 mb-2 w-72 max-h-80 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-2.5 shadow-2xl space-y-2.5 z-30">
+									<div class="space-y-1">
+										<p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">Tracks</p>
+										{#if playerStore.subtitleTracks.length > 0}
 											<button
 												type="button"
-												class="w-full text-left px-2 py-1 rounded text-xs truncate {playerStore.selectedSubtitleTrackId === sub.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
-												onclick={() => selectSubtitle(sub.id)}
+												class="w-full text-left px-2 py-1 rounded text-xs {playerStore.selectedSubtitleTrackId === -1 ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+												onclick={() => selectSubtitle(-1)}
 											>
-												{sub.label}
+												Off
 											</button>
-										{/each}
+											{#each playerStore.subtitleTracks as sub}
+												<button
+													type="button"
+													class="w-full text-left px-2 py-1 rounded text-xs truncate {playerStore.selectedSubtitleTrackId === sub.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+													onclick={() => selectSubtitle(sub.id)}
+												>
+													{sub.label}
+												</button>
+											{/each}
+										{:else}
+											<p class="px-2 py-1 text-xs text-slate-400">No subtitle tracks detected for this media.</p>
+										{/if}
 									</div>
-								{/if}
-							</div>
-						{/if}
+
+									<div class="border-t border-slate-700/70 pt-2 space-y-2">
+										<div class="flex items-center justify-between px-1">
+											<p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Appearance & Sync</p>
+											<button
+												type="button"
+												class="text-[10px] text-blue-300 hover:underline"
+												onclick={() => playerStore.resetSubtitleStyle()}
+											>
+												Reset
+											</button>
+										</div>
+
+										<div>
+											<p class="text-[10px] text-slate-400 mb-1 px-1">Font Size</p>
+											<div class="grid grid-cols-4 gap-1">
+												{#each [
+													{ val: 'small' as const, label: 'SM' },
+													{ val: 'medium' as const, label: 'MD' },
+													{ val: 'large' as const, label: 'LG' },
+													{ val: 'xlarge' as const, label: 'XL' }
+												] as sz}
+													<button
+														type="button"
+														class="px-1.5 py-1 rounded text-[11px] uppercase {playerStore.subtitleStyle.fontSize === sz.val ? 'bg-blue-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}"
+														onclick={() => playerStore.updateSubtitleStyle({ fontSize: sz.val })}
+													>
+														{sz.label}
+													</button>
+												{/each}
+											</div>
+										</div>
+
+										<div class="grid grid-cols-2 gap-2">
+											<div>
+												<p class="text-[10px] text-slate-400 mb-1 px-1">Color</p>
+												<div class="flex gap-1">
+													{#each [{ label: 'White', hex: '#ffffff' }, { label: 'Yellow', hex: '#fde047' }, { label: 'Cyan', hex: '#67e8f9' }] as swatch}
+														<button
+															type="button"
+															class="flex-1 py-1 rounded text-[10px] border {playerStore.subtitleStyle.textColor === swatch.hex ? 'border-blue-400 bg-blue-600 text-white' : 'border-slate-700 bg-slate-800 text-slate-200'}"
+															onclick={() => playerStore.updateSubtitleStyle({ textColor: swatch.hex })}
+														>
+															{swatch.label}
+														</button>
+													{/each}
+												</div>
+											</div>
+											<div>
+												<p class="text-[10px] text-slate-400 mb-1 px-1">Backdrop</p>
+												<div class="flex gap-1">
+													{#each [{ label: '0%', val: 0 }, { label: '55%', val: 0.55 }, { label: '85%', val: 0.85 }] as op}
+														<button
+															type="button"
+															class="flex-1 py-1 rounded text-[10px] border {playerStore.subtitleStyle.bgOpacity === op.val ? 'border-blue-400 bg-blue-600 text-white' : 'border-slate-700 bg-slate-800 text-slate-200'}"
+															onclick={() => playerStore.updateSubtitleStyle({ bgOpacity: op.val })}
+														>
+															{op.label}
+														</button>
+													{/each}
+												</div>
+											</div>
+										</div>
+
+										<div>
+											<p class="text-[10px] text-slate-400 mb-1 px-1">Edge Style</p>
+											<div class="grid grid-cols-3 gap-1">
+												{#each ['shadow', 'outline', 'none'] as edge}
+													<button
+														type="button"
+														class="px-1.5 py-1 rounded text-[10px] capitalize {playerStore.subtitleStyle.edgeStyle === edge ? 'bg-blue-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'}"
+														onclick={() => playerStore.updateSubtitleStyle({ edgeStyle: edge as 'shadow' | 'outline' | 'none' })}
+													>
+														{edge}
+													</button>
+												{/each}
+											</div>
+										</div>
+
+										<div>
+											<div class="flex items-center justify-between px-1 mb-1">
+												<span class="text-[10px] text-slate-400">Timing Offset</span>
+												<span class="text-[10px] font-mono text-slate-200">{playerStore.subtitleStyle.offsetMs >= 0 ? `+${playerStore.subtitleStyle.offsetMs}` : playerStore.subtitleStyle.offsetMs} ms</span>
+											</div>
+											<div class="grid grid-cols-4 gap-1">
+												<button type="button" class="px-1 py-1 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-200" onclick={() => playerStore.updateSubtitleStyle({ offsetMs: playerStore.subtitleStyle.offsetMs - 500 })}>-500ms</button>
+												<button type="button" class="px-1 py-1 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-200" onclick={() => playerStore.updateSubtitleStyle({ offsetMs: playerStore.subtitleStyle.offsetMs - 100 })}>-100ms</button>
+												<button type="button" class="px-1 py-1 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-200" onclick={() => playerStore.updateSubtitleStyle({ offsetMs: playerStore.subtitleStyle.offsetMs + 100 })}>+100ms</button>
+												<button type="button" class="px-1 py-1 rounded text-[10px] bg-slate-800 hover:bg-slate-700 text-slate-200" onclick={() => playerStore.updateSubtitleStyle({ offsetMs: playerStore.subtitleStyle.offsetMs + 500 })}>+500ms</button>
+											</div>
+										</div>
+									</div>
+								</div>
+							{/if}
+						</div>
 
 						<!-- Audio Track Menu -->
 						{#if playerStore.audioTracks.length > 0}
@@ -1001,6 +1347,17 @@
 							</div>
 						{/if}
 
+						<!-- Player Skin Selector (Cinema / Minimal / Theater) -->
+						<button
+							type="button"
+							class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium capitalize transition-colors"
+							onclick={() => playerStore.cycleSkin()}
+							aria-label="Switch Player Skin"
+							title="Player Skin: Cinema / Minimal / Theater"
+						>
+							Skin: {playerStore.skin}
+						</button>
+
 						<!-- GPU Detail / Sharpen Enhancer Toggle -->
 						<button
 							type="button"
@@ -1011,6 +1368,18 @@
 						>
 							Enhance: {playerStore.upscaleMode === 'auto' ? 'Auto' : playerStore.upscaleMode === 'on' ? 'On' : 'Off'}
 						</button>
+
+						{#if playerStore.capabilities?.upscaling?.server_ai_upscaling?.startsWith('opt_in')}
+							<button
+								type="button"
+								class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.serverUpscale ? 'bg-emerald-600/80 text-white border border-emerald-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+								onclick={() => void playerStore.toggleServerUpscale()}
+								aria-label="Toggle Server HQ Upscale"
+								title="Opt-in Host Lanczos/libplacebo Upscaling ({playerStore.capabilities.upscaling.server_ai_upscaling})"
+							>
+								Server HQ: {playerStore.serverUpscale ? 'On' : 'Off'}
+							</button>
+						{/if}
 
 						<!-- Speed Selector -->
 						<button
@@ -1045,6 +1414,18 @@
 							</span>
 						</button>
 
+						<!-- Picture-in-Picture Toggle -->
+						<button
+							type="button"
+							disabled={!canUsePip}
+							class="px-2 py-1 rounded text-xs font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed {playerStore.isPipActive ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+							onclick={() => void togglePip()}
+							aria-label="Toggle Picture-in-Picture"
+							title={canUsePip ? 'Picture-in-Picture (P)' : 'Picture-in-Picture is unsupported in this browser'}
+						>
+							PiP
+						</button>
+
 						<!-- Fullscreen Toggle -->
 						<button
 							type="button"
@@ -1066,5 +1447,49 @@
 				</div>
 			</div>
 		</div>
+
+		{#if isShortcutsOpen}
+			<div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+				<div
+					use:focusTrap={{ onClose: () => { isShortcutsOpen = false; } }}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby="umh-player-shortcuts-title"
+					class="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 shadow-2xl space-y-4 pointer-events-auto"
+				>
+					<div class="flex items-center justify-between">
+						<h3 id="umh-player-shortcuts-title" class="text-base font-bold text-white">
+							Player Keyboard Shortcuts
+						</h3>
+						<button
+							type="button"
+							class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs text-white"
+							onclick={() => { isShortcutsOpen = false; }}
+							aria-label="Close shortcuts dialog"
+						>
+							Close
+						</button>
+					</div>
+					<div class="grid grid-cols-2 gap-2 text-xs">
+						{#each [
+							{ key: 'Space / K', action: 'Play / Pause' },
+							{ key: 'Left / Right', action: 'Seek - / + 10s' },
+							{ key: 'Up / Down', action: 'Volume + / - 10%' },
+							{ key: 'M', action: 'Mute / Unmute' },
+							{ key: 'F', action: 'Toggle Fullscreen' },
+							{ key: 'P', action: 'Picture-in-Picture' },
+							{ key: 'S', action: 'Cycle Player Skin' },
+							{ key: '?', action: 'Toggle Shortcuts Help' },
+							{ key: 'Esc', action: 'Close Modal / Player' }
+						] as row}
+							<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/70">
+								<span class="text-slate-300">{row.action}</span>
+								<kbd class="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-[10px] text-white">{row.key}</kbd>
+							</div>
+						{/each}
+					</div>
+				</div>
+			</div>
+		{/if}
 	</div>
 {/if}

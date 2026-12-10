@@ -1,7 +1,7 @@
 //! High-level Storage Studio manager and telemetry aggregation (`FR-STR-001`, `FR-STR-002`, `FR-STR-005`, `FR-STR-007`).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     process::Command,
     sync::{Arc, RwLock},
@@ -19,6 +19,19 @@ use crate::{
     repository::{models::StorageRootRecord, StorageRootRepository},
     StorageRootStatus,
 };
+
+/// Real OS physical disk volume capacity snapshot (`FR-STR-002`, `FR-STR-007`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsDiskVolumeStats {
+    /// Canonical volume mount key (e.g. `"C:\\"` on Windows or `"/mnt/nas"` on Unix).
+    pub volume_key: String,
+    /// Physical filesystem total capacity in bytes.
+    pub total_bytes: u64,
+    /// Physical filesystem consumed bytes (`total_bytes - available_bytes`).
+    pub used_bytes: u64,
+    /// Physical filesystem available free bytes for unprivileged callers.
+    pub available_bytes: u64,
+}
 
 /// Enrolled storage root view for API consumers (`FR-STR-001`, `FR-STR-002`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,16 +52,37 @@ pub struct StorageRootView {
     pub status: StorageRootStatus,
     /// Maximum storage quota allocated in bytes (if constrained).
     pub quota_bytes: Option<u64>,
-    /// Used storage in bytes.
+    /// Used storage in bytes (quota-scoped if `quota_bytes` is set, otherwise physical volume).
     pub used_bytes: u64,
     /// Remaining available free storage in bytes.
     pub available_bytes: u64,
-    /// Total storage capacity in bytes.
+    /// Total storage capacity in bytes (quota-scoped if `quota_bytes` is set, otherwise physical volume).
     pub total_bytes: u64,
     /// Storage usage percentage (0.0 to 100.0).
     pub usage_percentage: f64,
+    /// Real OS physical volume mount identifier hosting this root.
+    #[serde(default)]
+    pub physical_volume_key: Option<String>,
+    /// Real OS physical volume total capacity in bytes (independent of logical quota).
+    #[serde(default)]
+    pub physical_total_bytes: u64,
+    /// Real OS physical volume consumed bytes.
+    #[serde(default)]
+    pub physical_used_bytes: u64,
+    /// Real OS physical volume available free bytes.
+    #[serde(default)]
+    pub physical_available_bytes: u64,
     /// Whether file versioning archival (`.umh-versions`) is enabled (`AMB-03`).
     pub versioning_enabled: bool,
+    /// Owning federated node ID if this root resides on a remote `StorageNode` (`Subphase 5.2.1`).
+    #[serde(default)]
+    pub node_id: Option<String>,
+    /// Friendly federated node display name (`Subphase 5.2.1`).
+    #[serde(default)]
+    pub node_name: Option<String>,
+    /// True if served via `umh-federation` from a paired remote node rather than local disk.
+    #[serde(default)]
+    pub is_remote: bool,
     /// Creation timestamp (Unix epoch seconds).
     pub created_at: u64,
     /// Last update timestamp (Unix epoch seconds).
@@ -124,12 +158,24 @@ pub struct StorageTelemetrySummary {
     pub degraded_roots: usize,
     /// Count of read-only roots.
     pub read_only_roots: usize,
-    /// Total capacity across all roots in bytes.
+    /// Total effective capacity across enrolled roots in bytes (deduplicated per physical OS volume when un-quota'd).
     pub total_capacity_bytes: u64,
-    /// Total consumed storage in bytes.
+    /// Total consumed storage in bytes (deduplicated per physical OS volume when un-quota'd).
     pub total_used_bytes: u64,
-    /// Total available free storage in bytes.
+    /// Total available free storage in bytes (deduplicated per physical OS volume when un-quota'd).
     pub total_available_bytes: u64,
+    /// Count of distinct physical OS volumes backing active roots.
+    #[serde(default)]
+    pub physical_volumes_count: usize,
+    /// Deduplicated physical OS volume total bytes across all mounted drives.
+    #[serde(default)]
+    pub physical_capacity_bytes: u64,
+    /// Deduplicated physical OS volume used bytes across all mounted drives.
+    #[serde(default)]
+    pub physical_used_bytes: u64,
+    /// Deduplicated physical OS volume free bytes across all mounted drives.
+    #[serde(default)]
+    pub physical_available_bytes: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +184,7 @@ struct EnrolledRootInternal {
     host_device_id: String,
     versioning_enabled: bool,
     updated_at: u64,
+    physical_volume: Option<OsDiskVolumeStats>,
 }
 
 impl EnrolledRootInternal {
@@ -147,6 +194,20 @@ impl EnrolledRootInternal {
             (self.descriptor.used_bytes as f64 / total as f64) * 100.0
         } else {
             0.0
+        };
+        let (phys_key, phys_total, phys_used, phys_avail) = match &self.physical_volume {
+            Some(vol) => (
+                Some(vol.volume_key.clone()),
+                vol.total_bytes,
+                vol.used_bytes,
+                vol.available_bytes,
+            ),
+            None => (
+                None,
+                total,
+                self.descriptor.used_bytes,
+                self.descriptor.available_bytes,
+            ),
         };
 
         StorageRootView {
@@ -162,7 +223,14 @@ impl EnrolledRootInternal {
             available_bytes: self.descriptor.available_bytes,
             total_bytes: total,
             usage_percentage: (usage_pct * 100.0).round() / 100.0,
+            physical_volume_key: phys_key,
+            physical_total_bytes: phys_total,
+            physical_used_bytes: phys_used,
+            physical_available_bytes: phys_avail,
             versioning_enabled: self.versioning_enabled,
+            node_id: None,
+            node_name: None,
+            is_remote: false,
             created_at: self.descriptor.created_at_epoch_secs,
             updated_at: self.updated_at,
         }
@@ -230,10 +298,12 @@ impl StorageStudioManager {
                 .unwrap_or_else(|_| Self::now_secs());
             let updated_at = rec.updated_at.parse::<u64>().unwrap_or(created_at);
             let rec_path = Path::new(&rec.path);
+            let mut physical_volume = None;
             let status = if rec_path.exists() {
-                if let Some((os_total, os_avail)) = Self::probe_os_disk_capacity(rec_path) {
-                    total_bytes = os_total;
-                    used_bytes = os_total.saturating_sub(os_avail);
+                if let Some(vol) = Self::probe_os_disk_volume(rec_path) {
+                    total_bytes = vol.total_bytes;
+                    used_bytes = vol.used_bytes;
+                    physical_volume = Some(vol);
                 }
                 StorageRootStatus::Active
             } else {
@@ -259,6 +329,7 @@ impl StorageStudioManager {
                 host_device_id: host_device_id.to_string(),
                 versioning_enabled: false,
                 updated_at,
+                physical_volume,
             };
 
             if let Ok(mut lock) = self.roots.write() {
@@ -327,22 +398,21 @@ impl StorageStudioManager {
         // 4. Probe real OS disk capacity telemetry (`statvfs`/df on Unix, DriveInfo on Windows),
         // falling back to 1 TB virtual estimate only when OS probe is unavailable.
         let default_capacity = 1_000_000_000_000u64;
-        let (effective_total, used_bytes, available_bytes) =
-            match Self::probe_os_disk_capacity(Path::new(&canonical_str)) {
-                Some((os_total, os_avail)) if os_total > 0 => {
-                    if let Some(quota) = req.quota_bytes {
-                        let avail = quota.min(os_avail);
-                        (quota, quota.saturating_sub(avail), avail)
-                    } else {
-                        let os_used = os_total.saturating_sub(os_avail);
-                        (os_total, os_used, os_avail)
-                    }
+        let physical_volume = Self::probe_os_disk_volume(Path::new(&canonical_str));
+        let (effective_total, used_bytes, available_bytes) = match &physical_volume {
+            Some(vol) if vol.total_bytes > 0 => {
+                if let Some(quota) = req.quota_bytes {
+                    let avail = quota.min(vol.available_bytes);
+                    (quota, quota.saturating_sub(avail), avail)
+                } else {
+                    (vol.total_bytes, vol.used_bytes, vol.available_bytes)
                 }
-                _ => {
-                    let total = req.quota_bytes.unwrap_or(default_capacity);
-                    (total, 0u64, total)
-                }
-            };
+            }
+            _ => {
+                let total = req.quota_bytes.unwrap_or(default_capacity);
+                (total, 0u64, total)
+            }
+        };
 
         let descriptor = StorageRootDescriptor {
             id: root_id,
@@ -363,6 +433,7 @@ impl StorageStudioManager {
             host_device_id: host_device_id.to_string(),
             versioning_enabled: req.versioning_enabled.unwrap_or(false),
             updated_at: now,
+            physical_volume,
         };
 
         let view = internal.to_view();
@@ -454,6 +525,16 @@ impl StorageStudioManager {
 
             if let Some(quota_opt) = req.quota_bytes {
                 root.descriptor.quota_bytes = quota_opt;
+                if let Some(ref phys) = root.physical_volume {
+                    if let Some(quota) = quota_opt {
+                        let avail = quota.min(phys.available_bytes);
+                        root.descriptor.available_bytes = avail;
+                        root.descriptor.used_bytes = quota.saturating_sub(avail);
+                    } else {
+                        root.descriptor.used_bytes = phys.used_bytes;
+                        root.descriptor.available_bytes = phys.available_bytes;
+                    }
+                }
             }
 
             if let Some(versioning) = req.versioning_enabled {
@@ -535,17 +616,17 @@ impl StorageStudioManager {
             root.descriptor.status = StorageRootStatus::Active;
         }
 
-        if let Some((os_total, os_avail)) = Self::probe_os_disk_capacity(path) {
-            if os_total > 0 {
+        if let Some(vol) = Self::probe_os_disk_volume(path) {
+            if vol.total_bytes > 0 {
                 if let Some(quota) = root.descriptor.quota_bytes {
-                    let avail = quota.min(os_avail);
+                    let avail = quota.min(vol.available_bytes);
                     root.descriptor.available_bytes = avail;
                     root.descriptor.used_bytes = quota.saturating_sub(avail);
                 } else {
-                    let os_used = os_total.saturating_sub(os_avail);
-                    root.descriptor.used_bytes = os_used;
-                    root.descriptor.available_bytes = os_avail;
+                    root.descriptor.used_bytes = vol.used_bytes;
+                    root.descriptor.available_bytes = vol.available_bytes;
                 }
+                root.physical_volume = Some(vol);
             }
         }
 
@@ -562,9 +643,14 @@ impl StorageStudioManager {
     }
 
     /// Queries real OS volume capacity `(total_bytes, available_bytes)` safely (`#[forbid(unsafe_code)]`).
+    pub fn probe_os_disk_capacity(path: &Path) -> Option<(u64, u64)> {
+        Self::probe_os_disk_volume(path).map(|v| (v.total_bytes, v.available_bytes))
+    }
+
+    /// Queries real OS physical volume key + `(total_bytes, used_bytes, available_bytes)` safely.
     ///
     /// Uses `.NET DriveInfo` on Windows and POSIX `df -k -P` (`statvfs`) on Unix platforms.
-    pub fn probe_os_disk_capacity(path: &Path) -> Option<(u64, u64)> {
+    pub fn probe_os_disk_volume(path: &Path) -> Option<OsDiskVolumeStats> {
         if !path.exists() {
             return None;
         }
@@ -576,7 +662,7 @@ impl StorageStudioManager {
                     "-NoProfile",
                     "-NonInteractive",
                     "-Command",
-                    "$d=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:UMH_PROBE_PATH)); $d.TotalSize; $d.AvailableFreeSpace",
+                    "$p=[IO.Path]::GetPathRoot($env:UMH_PROBE_PATH); $d=[IO.DriveInfo]::new($p); $p.ToUpperInvariant(); $d.TotalSize; $d.AvailableFreeSpace",
                 ])
                 .env("UMH_PROBE_PATH", path)
                 .output()
@@ -586,11 +672,17 @@ impl StorageStudioManager {
                 return None;
             }
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut nums = stdout.lines().filter_map(|l| l.trim().parse::<u64>().ok());
-            let total = nums.next()?;
-            let avail = nums.next()?;
+            let mut lines = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
+            let volume_key = lines.next()?.to_string();
+            let total = lines.next()?.parse::<u64>().ok()?;
+            let avail = lines.next()?.parse::<u64>().ok()?.min(total);
             if total > 0 {
-                return Some((total, avail.min(total)));
+                return Some(OsDiskVolumeStats {
+                    volume_key,
+                    total_bytes: total,
+                    used_bytes: total.saturating_sub(avail),
+                    available_bytes: avail,
+                });
             }
             None
         }
@@ -610,13 +702,19 @@ impl StorageStudioManager {
             let stdout = String::from_utf8_lossy(&output.stdout);
             let data_line = stdout.lines().nth(1)?;
             let cols: Vec<&str> = data_line.split_whitespace().collect();
-            if cols.len() >= 4 {
+            if cols.len() >= 6 {
                 let total_kb = cols[1].parse::<u64>().ok()?;
                 let avail_kb = cols[3].parse::<u64>().ok()?;
+                let mount = cols[5..].join(" ");
                 let total = total_kb.saturating_mul(1024);
                 let avail = avail_kb.saturating_mul(1024).min(total);
                 if total > 0 {
-                    return Some((total, avail));
+                    return Some(OsDiskVolumeStats {
+                        volume_key: mount,
+                        total_bytes: total,
+                        used_bytes: total.saturating_sub(avail),
+                        available_bytes: avail,
+                    });
                 }
             }
             None
@@ -630,6 +728,9 @@ impl StorageStudioManager {
     }
 
     /// Computes aggregated storage telemetry across all enrolled storage roots (`FR-STR-002`, `FR-ADM-002`).
+    ///
+    /// Deduplicates un-quota'd roots residing on the same physical OS volume so capacity and usage
+    /// are never double-counted when multiple directories on the same disk are enrolled.
     pub fn get_telemetry(&self) -> StorageTelemetrySummary {
         let lock = match self.roots.read() {
             Ok(l) => l,
@@ -640,6 +741,9 @@ impl StorageStudioManager {
             total_roots: lock.len(),
             ..Default::default()
         };
+
+        let mut seen_effective_volumes: HashSet<String> = HashSet::new();
+        let mut seen_physical_volumes: HashSet<String> = HashSet::new();
 
         for root in lock.values() {
             match root.descriptor.status {
@@ -659,10 +763,32 @@ impl StorageStudioManager {
                 summary.read_only_roots += 1;
             }
 
+            if let Some(ref phys) = root.physical_volume {
+                if seen_physical_volumes.insert(phys.volume_key.clone()) {
+                    summary.physical_volumes_count += 1;
+                    summary.physical_capacity_bytes += phys.total_bytes;
+                    summary.physical_used_bytes += phys.used_bytes;
+                    summary.physical_available_bytes += phys.available_bytes;
+                }
+            }
+
             let capacity = root.descriptor.used_bytes + root.descriptor.available_bytes;
-            summary.total_capacity_bytes += capacity;
-            summary.total_used_bytes += root.descriptor.used_bytes;
-            summary.total_available_bytes += root.descriptor.available_bytes;
+            if root.descriptor.quota_bytes.is_some() {
+                summary.total_capacity_bytes += capacity;
+                summary.total_used_bytes += root.descriptor.used_bytes;
+                summary.total_available_bytes += root.descriptor.available_bytes;
+            } else {
+                let vol_key = root
+                    .physical_volume
+                    .as_ref()
+                    .map(|p| p.volume_key.clone())
+                    .unwrap_or_else(|| root.descriptor.id.to_string());
+                if seen_effective_volumes.insert(vol_key) {
+                    summary.total_capacity_bytes += capacity;
+                    summary.total_used_bytes += root.descriptor.used_bytes;
+                    summary.total_available_bytes += root.descriptor.available_bytes;
+                }
+            }
         }
 
         summary

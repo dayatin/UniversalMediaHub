@@ -384,7 +384,7 @@ async fn handover_cast_playback(
     // Record watch-history synchronization bookmark at handover position
     let profile_id = session.claims.profile_id.as_deref().unwrap_or("default");
     let now_ts = format!("{now_secs}");
-    state.watch_history.update_progress(
+    let wp = state.watch_history.update_progress(
         profile_id,
         media_id,
         position_secs as u32,
@@ -395,6 +395,7 @@ async fn handover_cast_playback(
         false,
         &now_ts,
     );
+    state.persist_watch_progress(&wp).await;
 
     // Broadcast handover across WebSocket hub so paired TVs/mobile apps/tabs sync immediately
     state
@@ -526,7 +527,7 @@ async fn control_cast_session(
     // Keep watch history aligned with remote playback position
     let profile_id = session.claims.profile_id.as_deref().unwrap_or("default");
     let now_ts = format!("{}", updated.updated_epoch_secs);
-    state.watch_history.update_progress(
+    let wp = state.watch_history.update_progress(
         profile_id,
         &updated.media_id,
         updated.position_secs as u32,
@@ -537,6 +538,7 @@ async fn control_cast_session(
         false,
         &now_ts,
     );
+    state.persist_watch_progress(&wp).await;
 
     // Broadcast real-time update to all WebSocket subscribers
     state

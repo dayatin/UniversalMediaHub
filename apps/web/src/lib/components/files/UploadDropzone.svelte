@@ -5,19 +5,28 @@
 	let isDragging = $state(false);
 
 	function handleDragOver(e: DragEvent) {
+		if (files.activeDrag || !e.dataTransfer?.types?.includes('Files')) {
+			return;
+		}
 		e.preventDefault();
 		isDragging = true;
 	}
 
 	function handleDragLeave(e: DragEvent) {
+		if (files.activeDrag) {
+			return;
+		}
 		e.preventDefault();
 		isDragging = false;
 	}
 
 	async function handleDrop(e: DragEvent) {
+		if (files.activeDrag || !e.dataTransfer?.files || e.dataTransfer.files.length === 0) {
+			isDragging = false;
+			return;
+		}
 		e.preventDefault();
 		isDragging = false;
-		if (!e.dataTransfer?.files || e.dataTransfer.files.length === 0) return;
 
 		const fileList = Array.from(e.dataTransfer.files);
 		for (const file of fileList) {

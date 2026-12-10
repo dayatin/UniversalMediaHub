@@ -135,6 +135,37 @@ impl FederationManager {
         Ok(peer_record)
     }
 
+    /// Restores a previously persisted peer record from durable storage (e.g., SQLite on startup).
+    ///
+    /// # Errors
+    /// Returns `FederationError` if an internal lock is poisoned.
+    pub fn hydrate_peer(&self, peer_record: FederatedPeerRecord) -> FederationResult<()> {
+        let peer_id = peer_record.peer_hub_id.clone();
+        let is_revoked = peer_record.status == FederationPeerStatus::Revoked;
+        {
+            let mut peers = self
+                .peers
+                .write()
+                .map_err(|e| FederationError::Internal(format!("Lock poison: {e}")))?;
+            peers.insert(peer_id.clone(), peer_record);
+        }
+        if is_revoked {
+            let mut rev = self
+                .revocation
+                .write()
+                .map_err(|e| FederationError::Internal(format!("Lock poison: {e}")))?;
+            rev.revoke_link(&peer_id, "Restored revoked peer from storage", "system", 0);
+        }
+        Ok(())
+    }
+
+    /// Marks a peer hub temporarily offline in the catalog engine without deleting cached metadata.
+    pub fn mark_peer_offline(&self, peer_id: &str) {
+        if let Ok(mut cat) = self.catalog.write() {
+            cat.mark_peer_offline(peer_id);
+        }
+    }
+
     /// Ingests and caches a catalog snapshot received from a federated peer.
     ///
     /// # Errors

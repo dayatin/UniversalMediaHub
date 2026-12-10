@@ -99,4 +99,12 @@ impl EnrolledDeviceManager {
             dev.last_seen_epoch_secs = now_epoch_secs;
         }
     }
+
+    /// Hydrates enrolled devices from durable storage on boot.
+    pub async fn hydrate_devices(&self, devices: Vec<EnrolledDevice>) {
+        let mut lock = self.devices.write().await;
+        for dev in devices {
+            lock.insert(dev.device_id.clone(), dev);
+        }
+    }
 }

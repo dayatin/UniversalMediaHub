@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
 import '../theme/desktop_theme.dart';
+import 'desktop_player_screen.dart';
 
 class DesktopMediaView extends ConsumerWidget {
-  const DesktopMediaView({super.key});
+  final FocusNode? searchFocusNode;
+
+  const DesktopMediaView({super.key, this.searchFocusNode});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -67,6 +70,7 @@ class DesktopMediaView extends ConsumerWidget {
                               : 260,
                           height: 36,
                           child: TextField(
+                            focusNode: searchFocusNode,
                             onChanged: (val) =>
                                 ref.read(mediaNotifierProvider.notifier).setSearchQuery(val),
                             style: const TextStyle(fontSize: 13, color: DesktopTheme.textPrimary),
@@ -203,45 +207,61 @@ class _DesktopContinueWatchingCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: DesktopTheme.surfaceLight),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Container(
-              color: DesktopTheme.surfaceLight,
-              child: const Center(
-                child: Icon(Icons.play_circle_outline, color: DesktopTheme.accent, size: 40),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => DesktopPlayerScreen(
+                mediaId: item.mediaId,
+                title: item.title,
+                startPositionSeconds: item.positionSeconds,
+                durationSeconds: item.durationSeconds,
               ),
             ),
-          ),
-          LinearProgressIndicator(
-            value: item.progress.clamp(0.0, 1.0),
-            backgroundColor: DesktopTheme.surfaceLight,
-            color: DesktopTheme.accent,
-            minHeight: 3,
-          ),
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+          );
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Container(
+                color: DesktopTheme.surfaceLight,
+                child: const Center(
+                  child: Icon(Icons.play_circle_outline, color: DesktopTheme.accent, size: 40),
+                ),
+              ),
             ),
-          ),
-        ],
+            LinearProgressIndicator(
+              value: item.progress.clamp(0.0, 1.0),
+              backgroundColor: DesktopTheme.surfaceLight,
+              color: DesktopTheme.accent,
+              minHeight: 3,
+            ),
+            Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _DesktopMovieGrid extends StatelessWidget {
+class _DesktopMovieGrid extends ConsumerWidget {
   final List<Movie> movies;
 
   const _DesktopMovieGrid({required this.movies});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final offlineDownloads = ref.watch(offlineModeProvider).downloads;
     if (movies.isEmpty) {
       return const SliverFillRemaining(
         child: Center(
@@ -263,9 +283,25 @@ class _DesktopMovieGrid extends StatelessWidget {
           final movie = movies[index];
           return Card(
             clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: InkWell(
+              onTap: () {
+                final startSec = movie.watchProgress > 0.03 && movie.watchProgress < 0.92
+                    ? (movie.watchProgress * movie.durationSeconds).round()
+                    : 0;
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => DesktopPlayerScreen(
+                      mediaId: movie.id,
+                      title: movie.title,
+                      startPositionSeconds: startSec,
+                      durationSeconds: movie.durationSeconds,
+                    ),
+                  ),
+                );
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Expanded(
                   child: Container(
                     color: DesktopTheme.surfaceLight,
@@ -315,14 +351,57 @@ class _DesktopMovieGrid extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        '${movie.releaseYear ?? ''} • ${movie.resolution}',
-                        style: const TextStyle(fontSize: 11, color: DesktopTheme.textMuted),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${movie.releaseYear ?? ''} • ${movie.resolution}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11, color: DesktopTheme.textMuted),
+                            ),
+                          ),
+                          Builder(
+                            builder: (_) {
+                              final dl = offlineDownloads
+                                  .cast<OfflineDownloadItem?>()
+                                  .firstWhere((d) => d?.mediaId == movie.id, orElse: () => null);
+                              final isReady = dl?.status == DownloadStatus.completed;
+                              return InkWell(
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () {
+                                  if (isReady) {
+                                    ref.read(offlineModeProvider.notifier).deleteDownload(movie.id);
+                                  } else {
+                                    ref.read(offlineModeProvider.notifier).enqueueDownload(
+                                          mediaId: movie.id,
+                                          title: movie.title,
+                                          totalBytes: 0,
+                                        );
+                                  }
+                                },
+                                child: Tooltip(
+                                  message: isReady ? 'Remove Offline Copy' : 'Download Offline',
+                                  child: Icon(
+                                    isReady
+                                        ? Icons.offline_pin
+                                        : Icons.download_for_offline_outlined,
+                                    size: 16,
+                                    color: isReady
+                                        ? DesktopTheme.accent
+                                        : DesktopTheme.textMuted,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           );
         },
@@ -360,9 +439,24 @@ class _DesktopSeriesGrid extends StatelessWidget {
           final s = seriesList[index];
           return Card(
             clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: InkWell(
+              onTap: () {
+                final firstEp = s.seasons.isNotEmpty && s.seasons.first.episodes.isNotEmpty
+                    ? s.seasons.first.episodes.first
+                    : null;
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => DesktopPlayerScreen(
+                      mediaId: firstEp?.id ?? s.id,
+                      title: firstEp != null ? '${s.title} • ${firstEp.title}' : s.title,
+                      durationSeconds: firstEp?.durationSeconds ?? 0,
+                    ),
+                  ),
+                );
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Expanded(
                   child: Container(
                     color: DesktopTheme.surfaceLight,
@@ -390,7 +484,8 @@ class _DesktopSeriesGrid extends StatelessWidget {
                     ],
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           );
         },

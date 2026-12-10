@@ -8,22 +8,39 @@ use axum::{
     Json, Router,
 };
 use serde_json::json;
+use umh_crypto::audit::{AuditEventType, AuditOutcome};
 use umh_storage::{EnrollRootRequest, UpdateRootRequest};
 
 use crate::{
     middleware::{
-        auth::{AuthenticatedSession, RequireAdmin},
+        acl::{can_read_root, require_root_read, AclPermission, AclPrincipalType, RootAclGrant},
+        auth::{AuthenticatedSession, RequireAdmin, RequireSuperAdmin},
         error::ApiErrorResponse,
     },
+    routes::admin::record_admin_audit_persisted,
     state::AppState,
 };
 
 /// Handler to list all enrolled storage roots: `GET /api/v1/storage/roots` (`FR-STR-001`, `FR-STR-002`).
 pub async fn list_roots(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
 ) -> Result<Response, ApiErrorResponse> {
-    let roots = state.storage_manager.list_roots();
+    let mut roots: Vec<_> = state
+        .storage_manager
+        .list_roots()
+        .into_iter()
+        .filter(|r| can_read_root(&state, session.account_id(), session.role(), &r.root_id))
+        .collect();
+
+    if let Ok(proj) = state.federated_catalog.read() {
+        for r in &proj.virtual_roots {
+            if can_read_root(&state, session.account_id(), session.role(), &r.root_id) {
+                roots.push(r.clone());
+            }
+        }
+    }
+
     Ok((StatusCode::OK, Json(roots)).into_response())
 }
 
@@ -40,6 +57,7 @@ pub async fn enroll_root(
         .enroll_root(payload, admin.0.device_id())
         .await
         .map_err(ApiErrorResponse::from)?;
+    state.storage_analytics_cache.invalidate_all();
 
     // Automatically index enrolled root incrementally in the background
     let scan_state = state.clone();
@@ -54,12 +72,30 @@ pub async fn enroll_root(
 /// Handler to retrieve a single storage root by ID: `GET /api/v1/storage/roots/:id`.
 pub async fn get_root(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(root_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
+    if crate::routes::federation::is_federated_root_id(&root_id) {
+        let found = state
+            .federated_catalog
+            .read()
+            .ok()
+            .and_then(|proj| {
+                proj.virtual_roots
+                    .iter()
+                    .find(|r| r.root_id == root_id)
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                ApiErrorResponse::not_found(format!("Federated storage root '{root_id}' not found"))
+            })?;
+        require_root_read(&state, session.account_id(), session.role(), &root_id)?;
+        return Ok((StatusCode::OK, Json(found)).into_response());
+    }
     let root = state.storage_manager.get_root(&root_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Storage root '{root_id}' not found"))
     })?;
+    require_root_read(&state, session.account_id(), session.role(), &root_id)?;
 
     Ok((StatusCode::OK, Json(root)).into_response())
 }
@@ -78,6 +114,7 @@ pub async fn update_root(
         .update_root(&root_id, payload)
         .await
         .map_err(ApiErrorResponse::from)?;
+    state.storage_analytics_cache.invalidate_root(&root_id);
 
     Ok((StatusCode::OK, Json(updated)).into_response())
 }
@@ -95,6 +132,9 @@ pub async fn unmount_root(
         .unmount_root(&root_id)
         .await
         .map_err(ApiErrorResponse::from)?;
+    state.storage_analytics_cache.invalidate_all();
+    state.root_acls.delete_for_root(&root_id);
+    state.persist_root_acl_purge(&root_id).await;
 
     let res = json!({
         "unmounted": true,
@@ -108,9 +148,10 @@ pub async fn unmount_root(
 /// Handler to probe storage root accessibility and capacity: `POST /api/v1/storage/roots/:id/probe` (`FR-STR-002`, `FR-STR-007`).
 pub async fn probe_root(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(root_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
+    require_root_read(&state, session.account_id(), session.role(), &root_id)?;
     let probe_result = state
         .storage_manager
         .probe_root(&root_id)
@@ -198,12 +239,13 @@ pub async fn get_dedup_stats(
 /// Handler to probe volume health and diagnostics: `GET /api/v1/storage/governance/health/:id`.
 pub async fn get_volume_health(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Path(root_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let root = state.storage_manager.get_root(&root_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Storage root '{root_id}' not found"))
     })?;
+    require_root_read(&state, session.account_id(), session.role(), &root_id)?;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -292,6 +334,120 @@ pub async fn verify_archive(
     Ok((StatusCode::OK, Json(manifest)).into_response())
 }
 
+/// Request payload to create or update an ACL grant on a storage root (`RequireSuperAdmin`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct UpsertRootAclRequest {
+    /// Principal kind (`account` or `role`).
+    pub principal_type: AclPrincipalType,
+    /// Account ID or role slug (`guest_user`, `standard_user`, `host_admin`, `super_admin`).
+    pub principal_id: String,
+    /// Permission level (`none`, `read_only`, `read_write`).
+    pub permission: AclPermission,
+}
+
+fn ensure_root_exists(state: &AppState, root_id: &str) -> Result<(), ApiErrorResponse> {
+    let exists_locally = state.storage_manager.get_root(root_id).is_some();
+    let exists_federated = state
+        .federated_catalog
+        .read()
+        .map(|guard| guard.root_lookup.contains_key(root_id))
+        .unwrap_or(false);
+    if !exists_locally && !exists_federated {
+        return Err(ApiErrorResponse::not_found(format!(
+            "Storage root '{root_id}' not found"
+        )));
+    }
+    Ok(())
+}
+
+/// Lists all ACL grants for a storage root (`GET /api/v1/storage/roots/{id}/acl`).
+pub async fn list_root_acls(
+    State(state): State<AppState>,
+    _super_admin: RequireSuperAdmin,
+    Path(root_id): Path<String>,
+) -> Result<Json<Vec<RootAclGrant>>, ApiErrorResponse> {
+    ensure_root_exists(&state, &root_id)?;
+    Ok(Json(state.root_acls.list_for_root(&root_id)))
+}
+
+/// Upserts an ACL grant for a principal on a storage root (`PUT /api/v1/storage/roots/{id}/acl`).
+pub async fn upsert_root_acl(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Path(root_id): Path<String>,
+    Json(payload): Json<UpsertRootAclRequest>,
+) -> Result<Json<RootAclGrant>, ApiErrorResponse> {
+    ensure_root_exists(&state, &root_id)?;
+    if payload.principal_id.trim().is_empty() {
+        return Err(ApiErrorResponse::bad_request(
+            "principal_id cannot be empty",
+        ));
+    }
+
+    let grant = state.root_acls.upsert_grant(
+        &root_id,
+        payload.principal_type,
+        &payload.principal_id,
+        payload.permission,
+    );
+    state.persist_root_acl_grant(&grant).await;
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::StorageRootModified,
+        &format!("urn:umh:storage:root:{root_id}:acl"),
+        AuditOutcome::Success,
+        &format!(
+            "{{\"principal_type\":\"{}\",\"principal_id\":\"{}\",\"permission\":\"{}\"}}",
+            grant.principal_type.as_str(),
+            grant.principal_id,
+            grant.permission.as_str()
+        ),
+    )
+    .await;
+
+    Ok(Json(grant))
+}
+
+/// Deletes an ACL grant from a storage root (`DELETE /api/v1/storage/roots/{id}/acl/{principal_type}/{principal_id}`).
+pub async fn delete_root_acl(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+    Path((root_id, principal_type_raw, principal_id)): Path<(String, String, String)>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    ensure_root_exists(&state, &root_id)?;
+    let principal_type = AclPrincipalType::parse_str(&principal_type_raw).ok_or_else(|| {
+        ApiErrorResponse::bad_request("principal_type must be 'account' or 'role'")
+    })?;
+
+    let removed = state
+        .root_acls
+        .delete_grant(&root_id, principal_type, &principal_id);
+    state
+        .persist_root_acl_delete(&root_id, principal_type, &principal_id)
+        .await;
+
+    record_admin_audit_persisted(
+        &state,
+        &super_admin.0,
+        AuditEventType::StorageRootModified,
+        &format!("urn:umh:storage:root:{root_id}:acl"),
+        AuditOutcome::Success,
+        &format!(
+            "{{\"deleted\":{removed},\"principal_type\":\"{}\",\"principal_id\":\"{}\"}}",
+            principal_type.as_str(),
+            principal_id
+        ),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "root_id": root_id,
+        "deleted": removed,
+    })))
+}
+
 /// Builds and returns the Storage Studio sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -300,8 +456,24 @@ pub fn router() -> Router<AppState> {
             "/storage/roots/{id}",
             get(get_root).put(update_root).delete(unmount_root),
         )
+        .route(
+            "/storage/roots/{id}/acl",
+            get(list_root_acls).put(upsert_root_acl),
+        )
+        .route(
+            "/storage/roots/{id}/acl/{principal_type}/{principal_id}",
+            axum::routing::delete(delete_root_acl),
+        )
         .route("/storage/roots/{id}/probe", post(probe_root))
         .route("/storage/telemetry", get(get_telemetry))
+        .route(
+            "/storage/analytics",
+            get(crate::routes::analytics::get_storage_analytics),
+        )
+        .route(
+            "/storage/analytics/refresh",
+            post(crate::routes::analytics::refresh_storage_analytics),
+        )
         .route(
             "/storage/governance/dashboard",
             get(get_governance_dashboard),

@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 umh-core = { workspace = true }
 umh-crypto = { workspace = true }
+umh-networking = { workspace = true }
+blake3 = { workspace = true }
 
 # Asynchronous runtime and serialization
 tokio = { workspace = true }

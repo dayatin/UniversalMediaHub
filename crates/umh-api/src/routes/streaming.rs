@@ -25,8 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     io::SeekFrom,
-    path::Path as FsPath,
+    path::{Path as FsPath, PathBuf},
     process::Stdio,
+    sync::atomic::Ordering,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -42,6 +43,7 @@ use umh_streaming::{
         generate_master_playlist, generate_media_playlist, AbrLadder, HlsSegment,
         DEFAULT_HLS_SEGMENT_DURATION_SECS, DEFAULT_HLS_TARGET_DURATION_SECS,
     },
+    cache::SegmentCacheStats,
     hwaccel::HwAccelType,
     matrix::{
         evaluate_playback_decision, ClientDeviceProfile, PlaybackRequestOptions, StreamingDecision,
@@ -52,6 +54,7 @@ use umh_streaming::{
 
 use crate::{
     middleware::{
+        acl::{can_read_file_path, can_read_media_id},
         auth::{AuthenticatedSession, RequireAdmin},
         error::ApiErrorResponse,
     },
@@ -95,6 +98,11 @@ pub fn router() -> Router<AppState> {
         .route(
             "/streaming/subtitles/{media_id}/{stream_index}",
             get(get_subtitles),
+        )
+        .route("/streaming/trickplay/{media_id}", get(get_trickplay_frame))
+        .route(
+            "/streaming/trickplay/{media_id}/cues.vtt",
+            get(get_trickplay_cues),
         )
 }
 
@@ -261,6 +269,36 @@ pub struct StreamingCapabilitiesResponse {
     pub prefer_cpu_override: bool,
     /// Client/server AI & GPU upscaling evaluation policy.
     pub upscaling: UpscalingPolicyInfo,
+    /// Bounded LRU transcode segment cache telemetry (`Subphase 3.1.2`).
+    pub segment_cache: SegmentCacheStats,
+    /// Cumulative automatic GPU-to-CPU fallback transitions observed since boot.
+    pub gpu_fallback_count: u64,
+}
+
+fn server_upscale_enabled() -> bool {
+    std::env::var("UMH_ENABLE_SERVER_UPSCALE")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn server_upscale_mode() -> &'static str {
+    match std::env::var("UMH_SERVER_UPSCALE_MODE")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("libplacebo") => "libplacebo",
+        _ => "lanczos",
+    }
+}
+
+fn build_upscale_filter_expr(target_height: u32) -> String {
+    if server_upscale_mode() == "libplacebo" {
+        format!("libplacebo=w=-2:h={target_height}:upscaler=ewa_lanczos")
+    } else {
+        format!("scale=-2:{target_height}:flags=lanczos,unsharp=5:5:0.75:5:5:0.0")
+    }
 }
 
 fn prefer_cpu_transcode_override() -> bool {
@@ -278,85 +316,101 @@ fn select_video_encoder(state: &AppState) -> HwAccelType {
     }
 }
 
-fn apply_video_encoder_args(
-    cmd: &mut tokio::process::Command,
+fn push_video_encoder_args(
+    args: &mut Vec<String>,
     hw: HwAccelType,
     target_bitrate_kbps: Option<u32>,
 ) {
-    cmd.arg("-c:v").arg(hw.h264_encoder());
+    args.push("-c:v".into());
+    args.push(hw.h264_encoder().into());
     match hw {
         HwAccelType::IntelQsv => {
-            cmd.arg("-pix_fmt")
-                .arg("nv12")
-                .arg("-preset")
-                .arg("veryfast")
-                .arg("-g")
-                .arg("48")
-                .arg("-keyint_min")
-                .arg("48");
+            args.extend([
+                "-pix_fmt".into(),
+                "nv12".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-g".into(),
+                "48".into(),
+                "-keyint_min".into(),
+                "48".into(),
+            ]);
         }
         HwAccelType::NvidiaNvenc => {
-            cmd.arg("-pix_fmt")
-                .arg("yuv420p")
-                .arg("-preset")
-                .arg("p4")
-                .arg("-g")
-                .arg("48");
+            args.extend([
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-preset".into(),
+                "p4".into(),
+                "-g".into(),
+                "48".into(),
+            ]);
         }
         HwAccelType::AmdAmf => {
-            cmd.arg("-pix_fmt").arg("yuv420p").arg("-g").arg("48");
+            args.extend([
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-g".into(),
+                "48".into(),
+            ]);
         }
         HwAccelType::AppleVideoToolbox => {
-            cmd.arg("-pix_fmt").arg("nv12").arg("-g").arg("48");
+            args.extend(["-pix_fmt".into(), "nv12".into(), "-g".into(), "48".into()]);
         }
         HwAccelType::LinuxVaapi => {
-            cmd.arg("-g").arg("48");
+            args.extend(["-g".into(), "48".into()]);
         }
         HwAccelType::CpuFallback => {
-            cmd.arg("-pix_fmt")
-                .arg("yuv420p")
-                .arg("-preset")
-                .arg("veryfast")
-                .arg("-g")
-                .arg("48")
-                .arg("-keyint_min")
-                .arg("48")
-                .arg("-sc_threshold")
-                .arg("0");
+            args.extend([
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-g".into(),
+                "48".into(),
+                "-keyint_min".into(),
+                "48".into(),
+                "-sc_threshold".into(),
+                "0".into(),
+            ]);
         }
     }
 
     if let Some(kbps) = target_bitrate_kbps {
-        cmd.arg("-b:v")
-            .arg(format!("{kbps}k"))
-            .arg("-maxrate")
-            .arg(format!("{}k", (kbps * 11) / 10))
-            .arg("-bufsize")
-            .arg(format!("{}k", kbps * 2));
+        args.extend([
+            "-b:v".into(),
+            format!("{kbps}k"),
+            "-maxrate".into(),
+            format!("{}k", (kbps * 11) / 10),
+            "-bufsize".into(),
+            format!("{}k", kbps * 2),
+        ]);
     } else {
         match hw {
             HwAccelType::IntelQsv => {
-                cmd.arg("-global_quality").arg("23");
+                args.extend(["-global_quality".into(), "23".into()]);
             }
             HwAccelType::NvidiaNvenc => {
-                cmd.arg("-cq").arg("23");
+                args.extend(["-cq".into(), "23".into()]);
             }
             HwAccelType::AmdAmf => {
-                cmd.arg("-rc")
-                    .arg("cqp")
-                    .arg("-qp_i")
-                    .arg("23")
-                    .arg("-qp_p")
-                    .arg("23");
+                args.extend([
+                    "-rc".into(),
+                    "cqp".into(),
+                    "-qp_i".into(),
+                    "23".into(),
+                    "-qp_p".into(),
+                    "23".into(),
+                ]);
             }
             HwAccelType::AppleVideoToolbox => {
-                cmd.arg("-q:v").arg("65");
+                args.extend(["-q:v".into(), "65".into()]);
             }
             HwAccelType::LinuxVaapi => {
-                cmd.arg("-qp").arg("23");
+                args.extend(["-qp".into(), "23".into()]);
             }
             HwAccelType::CpuFallback => {
-                cmd.arg("-crf").arg("23");
+                args.extend(["-crf".into(), "23".into()]);
             }
         }
     }
@@ -369,6 +423,16 @@ pub async fn get_streaming_capabilities(
 ) -> Json<StreamingCapabilitiesResponse> {
     let caps = state.get_hwaccel_capabilities();
     let effective = select_video_encoder(&state);
+    let upscale_on = server_upscale_enabled();
+    let server_ai_upscaling = if upscale_on {
+        if server_upscale_mode() == "libplacebo" {
+            "opt_in_libplacebo"
+        } else {
+            "opt_in_lanczos"
+        }
+    } else {
+        "deferred_high_cost"
+    };
     Json(StreamingCapabilitiesResponse {
         preferred_engine: effective.as_str().to_string(),
         h264_encoder: effective.h264_encoder(),
@@ -384,9 +448,11 @@ pub async fn get_streaming_capabilities(
         prefer_cpu_override: prefer_cpu_transcode_override(),
         upscaling: UpscalingPolicyInfo {
             client_shader_supported: true,
-            server_ai_upscaling: "deferred_high_cost",
+            server_ai_upscaling,
             recommended_mode: "client_compositor_sharpen",
         },
+        segment_cache: state.segment_cache.stats(),
+        gpu_fallback_count: state.gpu_fallback_total(),
     })
 }
 
@@ -422,7 +488,7 @@ pub async fn evaluate_decision(
 }
 
 /// Request payload for establishing a new streaming session.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartSessionRequest {
     /// Target media item identifier.
     pub media_id: String,
@@ -521,7 +587,7 @@ async fn cleanup_session_worker(state: &AppState, session_id: &str) {
 }
 
 /// Response payload after establishing a streaming session.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StartSessionResponse {
     /// Unique session identifier.
     pub session_id: String,
@@ -600,12 +666,371 @@ fn find_catalog_version(
     None
 }
 
+/// Builds the FFmpeg HLS command argument list for a session and encoder (`Subphase 3.1.2`).
+#[allow(clippy::too_many_arguments)]
+fn build_hls_ffmpeg_args(
+    file_path: &str,
+    session_dir: &FsPath,
+    tiers: &[AbrVariantSpec],
+    needs_video_transcode: bool,
+    hw_encoder: HwAccelType,
+    start_offset_secs: f64,
+    audio_map_spec: &str,
+    optional_audio_map: &str,
+    has_audio: bool,
+    can_copy_audio: bool,
+    apply_upscale: bool,
+    source_height: u32,
+) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "warning".to_string(),
+        "-y".to_string(),
+    ];
+    if start_offset_secs >= 0.5 {
+        args.push("-ss".to_string());
+        args.push(format!("{start_offset_secs:.2}"));
+    }
+    args.push("-i".to_string());
+    args.push(file_path.to_string());
+
+    if needs_video_transcode && tiers.len() > 1 {
+        let mut fc = format!("[0:v:0]split={}", tiers.len());
+        for tier in tiers {
+            fc.push_str(&format!("[v{}in]", tier.tier_index));
+        }
+        fc.push(';');
+        for (i, tier) in tiers.iter().enumerate() {
+            if i > 0 {
+                fc.push(';');
+            }
+            if apply_upscale && tier.height > source_height {
+                fc.push_str(&format!(
+                    "[v{}in]{}[v{}]",
+                    tier.tier_index,
+                    build_upscale_filter_expr(tier.height),
+                    tier.tier_index
+                ));
+            } else {
+                fc.push_str(&format!(
+                    "[v{}in]scale=-2:{}[v{}]",
+                    tier.tier_index, tier.height, tier.tier_index
+                ));
+            }
+        }
+        args.push("-filter_complex".to_string());
+        args.push(fc);
+
+        for tier in tiers {
+            let tier_dir = session_dir.join(format!("stream_{}", tier.tier_index));
+            let seg_pattern = tier_dir.join("segment_%d.ts");
+            let pl_out = tier_dir.join("index.m3u8");
+
+            args.push("-map".to_string());
+            args.push(format!("[v{}]", tier.tier_index));
+            if has_audio {
+                args.push("-map".to_string());
+                args.push(audio_map_spec.to_string());
+            }
+            push_video_encoder_args(&mut args, hw_encoder, Some(tier.video_bitrate_kbps));
+            if has_audio {
+                args.extend([
+                    "-c:a".to_string(),
+                    "aac".to_string(),
+                    "-ac".to_string(),
+                    "2".to_string(),
+                    "-b:a".to_string(),
+                    format!("{}k", tier.audio_bitrate_kbps),
+                ]);
+            }
+            args.extend([
+                "-sn".to_string(),
+                "-f".to_string(),
+                "hls".to_string(),
+                "-hls_time".to_string(),
+                "4".to_string(),
+                "-hls_list_size".to_string(),
+                "0".to_string(),
+                "-hls_playlist_type".to_string(),
+                "event".to_string(),
+                "-hls_segment_filename".to_string(),
+                seg_pattern.display().to_string(),
+                pl_out.display().to_string(),
+            ]);
+        }
+    } else {
+        let tier = &tiers[0];
+        let tier_dir = session_dir.join("stream_0");
+        let seg_pattern = tier_dir.join("segment_%d.ts");
+        let pl_out = tier_dir.join("index.m3u8");
+
+        args.push("-map".to_string());
+        args.push("0:v:0".to_string());
+        args.push("-map".to_string());
+        args.push(optional_audio_map.to_string());
+
+        if needs_video_transcode {
+            if apply_upscale && source_height < 1080 {
+                let target_h = source_height.clamp(720, 1080);
+                args.push("-vf".to_string());
+                args.push(build_upscale_filter_expr(target_h));
+            }
+            push_video_encoder_args(&mut args, hw_encoder, None);
+        } else {
+            args.extend(["-c:v".to_string(), "copy".to_string()]);
+        }
+
+        if can_copy_audio {
+            args.extend(["-c:a".to_string(), "copy".to_string()]);
+        } else {
+            args.extend([
+                "-c:a".to_string(),
+                "aac".to_string(),
+                "-ac".to_string(),
+                "2".to_string(),
+                "-b:a".to_string(),
+                format!("{}k", tier.audio_bitrate_kbps),
+            ]);
+        }
+
+        args.extend([
+            "-sn".to_string(),
+            "-f".to_string(),
+            "hls".to_string(),
+            "-hls_time".to_string(),
+            "4".to_string(),
+            "-hls_list_size".to_string(),
+            "0".to_string(),
+            "-hls_playlist_type".to_string(),
+            "event".to_string(),
+            "-hls_segment_filename".to_string(),
+            seg_pattern.display().to_string(),
+            pl_out.display().to_string(),
+        ]);
+    }
+    args
+}
+
+/// Spawns the HLS transcode command and supervises GPU encoders with automatic CPU `libx264` fallback.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_managed_hls_process(
+    state: AppState,
+    session_id: String,
+    session_dir: PathBuf,
+    primary_program: String,
+    primary_args: Vec<String>,
+    primary_encoder: HwAccelType,
+    fallback_program: String,
+    fallback_args: Vec<String>,
+) -> bool {
+    let mut cmd = tokio::process::Command::new(&primary_program);
+    cmd.args(&primary_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(if primary_encoder != HwAccelType::CpuFallback {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .kill_on_drop(true);
+
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(
+                session_id = %session_id,
+                program = %primary_program,
+                error = %e,
+                "Failed to spawn primary HLS worker"
+            );
+            if primary_encoder != HwAccelType::CpuFallback {
+                state.gpu_fallback_count.fetch_add(1, Ordering::Relaxed);
+                let mut fb_cmd = tokio::process::Command::new(&fallback_program);
+                fb_cmd
+                    .args(&fallback_args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+                if let Ok(fb_child) = fb_cmd.spawn() {
+                    let fb_guard =
+                        TranscodeProcessGuard::new(fb_child, &session_id, Some(session_dir));
+                    state
+                        .hls_processes
+                        .lock()
+                        .await
+                        .insert(session_id, fb_guard);
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
+
+    let guard = TranscodeProcessGuard::new(child, &session_id, Some(session_dir.clone()));
+    state
+        .hls_processes
+        .lock()
+        .await
+        .insert(session_id.clone(), guard);
+
+    if primary_encoder != HwAccelType::CpuFallback {
+        let watch_state = state.clone();
+        let watch_sid = session_id.clone();
+        let watch_dir = session_dir.clone();
+        tokio::spawn(async move {
+            // Monitor hardware-accelerated worker; fall back transparently to libx264 on non-zero exit
+            for _ in 0..400 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                let exited_opt = {
+                    let mut map = watch_state.hls_processes.lock().await;
+                    let Some(guard_ref) = map.get_mut(&watch_sid) else {
+                        return;
+                    };
+                    match guard_ref.try_wait() {
+                        Some(status) if status.success() => return,
+                        Some(status) => {
+                            let stderr_handle = guard_ref.take_stderr();
+                            guard_ref.detach_scratch();
+                            map.remove(&watch_sid);
+                            Some((status, stderr_handle))
+                        }
+                        None => None,
+                    }
+                };
+
+                if let Some((status, stderr_opt)) = exited_opt {
+                    let mut err_snippet = String::new();
+                    if let Some(mut se) = stderr_opt {
+                        let mut buf = vec![0u8; 1024];
+                        if let Ok(n) = se.read(&mut buf).await {
+                            err_snippet = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+                        }
+                    }
+                    warn!(
+                        session_id = %watch_sid,
+                        hw_encoder = %primary_encoder.as_str(),
+                        exit_code = ?status.code(),
+                        stderr = %err_snippet,
+                        "GPU transcode worker exited abnormally; failing over transparently to libx264"
+                    );
+                    watch_state
+                        .gpu_fallback_count
+                        .fetch_add(1, Ordering::Relaxed);
+
+                    let first_seg = watch_dir.join("stream_0").join("segment_0.ts");
+                    if !first_seg.is_file() {
+                        // Clean incomplete output artifacts before fallback encoder starts writing
+                        if let Ok(mut rd) = tokio::fs::read_dir(&watch_dir).await {
+                            while let Ok(Some(entry)) = rd.next_entry().await {
+                                let p = entry.path();
+                                if p.is_dir()
+                                    && p.file_name()
+                                        .and_then(|n| n.to_str())
+                                        .is_some_and(|n| n.starts_with("stream_"))
+                                {
+                                    let _ = tokio::fs::remove_dir_all(&p).await;
+                                    let _ = tokio::fs::create_dir_all(&p).await;
+                                }
+                            }
+                        }
+                    }
+
+                    let mut fb_cmd = tokio::process::Command::new(&fallback_program);
+                    fb_cmd
+                        .args(&fallback_args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true);
+                    match fb_cmd.spawn() {
+                        Ok(fb_child) => {
+                            let fb_guard = TranscodeProcessGuard::new(
+                                fb_child,
+                                &watch_sid,
+                                Some(watch_dir.clone()),
+                            );
+                            watch_state
+                                .hls_processes
+                                .lock()
+                                .await
+                                .insert(watch_sid.clone(), fb_guard);
+                        }
+                        Err(e) => {
+                            warn!(session_id = %watch_sid, error = %e, "CPU libx264 fallback spawn failed");
+                        }
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    true
+}
+
 /// Establishes a new media streaming session (`FR-STM-001`, `FR-STM-005`).
+/// Starts a streaming session for a verified federation Hub on a `StorageNode` (`Subphase 5.2.1`).
+pub(crate) async fn start_session_federated(
+    state: &AppState,
+    req: StartSessionRequest,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Json<StartSessionResponse>, ApiErrorResponse> {
+    let (version, duration) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_catalog_version(&catalog, &req.media_id, &req.version_id)
+            .or_else(|| {
+                find_primary_catalog_version(&catalog, &req.media_id).map(|v| (v.clone(), 3600))
+            })
+            .ok_or_else(|| {
+                ApiErrorResponse::not_found(format!(
+                    "Media '{}' version '{}' not found in catalog",
+                    req.media_id, req.version_id
+                ))
+            })?
+    };
+
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &version.file_id)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+
+    let profile_id = format!("fed_hub_{}", hub.hub_id);
+    let device_id = hub.hub_id.clone();
+    start_session_inner(state, req, version, duration, profile_id, device_id).await
+}
+
+/// Initiates an adaptive streaming or direct-play session (`POST /api/v1/streaming/sessions`).
 pub async fn start_session(
     State(state): State<AppState>,
     session: AuthenticatedSession,
     Json(req): Json<StartSessionRequest>,
 ) -> Result<Json<StartSessionResponse>, ApiErrorResponse> {
+    if crate::routes::federation::is_federated_media_id(&req.media_id) {
+        if state.root_acls.is_enforced()
+            && !can_read_media_id(&state, session.account_id(), session.role(), &req.media_id)
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!(
+                    "You do not have permission to stream media '{}'",
+                    req.media_id
+                ),
+            ));
+        }
+        return crate::routes::federation::proxy_federated_start_session(&state, req, None).await;
+    }
+
     let (version, duration) = {
         let catalog = state
             .media_catalog
@@ -614,9 +1039,9 @@ pub async fn start_session(
 
         if let Some((v, d)) = find_catalog_version(&catalog, &req.media_id, &req.version_id) {
             (v, req.duration_secs.unwrap_or(d))
-        } else if let Some(fb) = req.fallback_version {
+        } else if let Some(ref fb) = req.fallback_version {
             let dur = req.duration_secs.unwrap_or(3600);
-            (fb, dur)
+            (fb.clone(), dur)
         } else {
             return Err(ApiErrorResponse::not_found(format!(
                 "Media '{}' version '{}' not found in catalog",
@@ -624,6 +1049,21 @@ pub async fn start_session(
             )));
         }
     };
+
+    if !can_read_file_path(
+        &state,
+        session.account_id(),
+        session.role(),
+        &version.file_id,
+    ) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!(
+                "You do not have permission to stream media '{}'",
+                req.media_id
+            ),
+        ));
+    }
 
     let profile_id = session
         .profile_id()
@@ -643,6 +1083,17 @@ pub async fn start_session(
         }
     }
 
+    start_session_inner(&state, req, version, duration, profile_id, device_id).await
+}
+
+async fn start_session_inner(
+    state: &AppState,
+    req: StartSessionRequest,
+    version: MediaVersion,
+    duration: u32,
+    profile_id: String,
+    device_id: String,
+) -> Result<Json<StartSessionResponse>, ApiErrorResponse> {
     // Prune expired idle sessions automatically so crashed browser tabs do not leak transcode slots
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -650,7 +1101,7 @@ pub async fn start_session(
         .as_secs();
     if let Ok(pruned) = state.streaming_sessions.prune_idle_sessions(now) {
         for dead in pruned {
-            cleanup_session_worker(&state, &dead.session_id).await;
+            cleanup_session_worker(state, &dead.session_id).await;
         }
     }
 
@@ -664,7 +1115,7 @@ pub async fn start_session(
                     let _ = state
                         .streaming_sessions
                         .terminate_session(&candidate.session_id);
-                    cleanup_session_worker(&state, &candidate.session_id).await;
+                    cleanup_session_worker(state, &candidate.session_id).await;
                 }
             }
         }
@@ -681,6 +1132,7 @@ pub async fn start_session(
         .streaming_sessions
         .create_session(&req.client_profile, &version, params)
         .map_err(ApiErrorResponse::from)?;
+    state.ai_governor.notify_playback_start();
 
     // Allocate ephemeral session scratch directory
     let _ = state
@@ -736,144 +1188,78 @@ pub async fn start_session(
             let active_audio_meta = selected_audio_stream_idx
                 .and_then(|idx| version.audio_streams.iter().find(|a| a.stream_index == idx))
                 .or_else(|| version.audio_streams.first());
-            let hw_encoder = select_video_encoder(&state);
-            let mut cmd = tokio::process::Command::new("ffmpeg");
-            cmd.arg("-hide_banner")
-                .arg("-loglevel")
-                .arg("warning")
-                .arg("-y");
-            if start_offset_secs >= 0.5 {
-                cmd.arg("-ss").arg(format!("{start_offset_secs:.2}"));
-            }
-            cmd.arg("-i").arg(&version.file_id);
 
-            if needs_video_transcode && tiers.len() > 1 {
-                let mut fc = format!("[0:v:0]split={}", tiers.len());
-                for tier in &tiers {
-                    fc.push_str(&format!("[v{}in]", tier.tier_index));
-                }
-                fc.push(';');
-                for (i, tier) in tiers.iter().enumerate() {
-                    if i > 0 {
-                        fc.push(';');
-                    }
-                    fc.push_str(&format!(
-                        "[v{}in]scale=-2:{}[v{}]",
-                        tier.tier_index, tier.height, tier.tier_index
-                    ));
-                }
-                cmd.arg("-filter_complex").arg(fc);
+            let hw_encoder = select_video_encoder(state);
+            let apply_upscale = sess.server_upscale && server_upscale_enabled();
+            let can_copy_audio = sess.decision.is_direct_stream()
+                && active_audio_meta.is_some_and(|a| {
+                    matches!(a.codec, umh_media::taxonomy::AudioCodec::Aac)
+                        && a.channels <= umh_media::taxonomy::AudioChannels::Stereo
+                });
+            let optional_audio_map = match selected_audio_stream_idx {
+                Some(idx) => format!("0:{idx}?"),
+                None => "0:a:0?".to_string(),
+            };
 
-                for tier in &tiers {
-                    let tier_dir = session_dir.join(format!("stream_{}", tier.tier_index));
-                    let seg_pattern = tier_dir.join("segment_%d.ts");
-                    let pl_out = tier_dir.join("index.m3u8");
-
-                    cmd.arg("-map").arg(format!("[v{}]", tier.tier_index));
-                    if has_audio {
-                        cmd.arg("-map").arg(&audio_map_spec);
-                    }
-                    apply_video_encoder_args(&mut cmd, hw_encoder, Some(tier.video_bitrate_kbps));
-                    if has_audio {
-                        cmd.arg("-c:a")
-                            .arg("aac")
-                            .arg("-ac")
-                            .arg("2")
-                            .arg("-b:a")
-                            .arg(format!("{}k", tier.audio_bitrate_kbps));
-                    }
-                    cmd.arg("-sn")
-                        .arg("-f")
-                        .arg("hls")
-                        .arg("-hls_time")
-                        .arg("4")
-                        .arg("-hls_list_size")
-                        .arg("0")
-                        .arg("-hls_playlist_type")
-                        .arg("event")
-                        .arg("-hls_segment_filename")
-                        .arg(&seg_pattern)
-                        .arg(&pl_out);
-                }
+            let primary_args = build_hls_ffmpeg_args(
+                &version.file_id,
+                &session_dir,
+                &tiers,
+                needs_video_transcode,
+                hw_encoder,
+                start_offset_secs,
+                &audio_map_spec,
+                &optional_audio_map,
+                has_audio,
+                can_copy_audio,
+                apply_upscale,
+                version.height,
+            );
+            let fallback_args = if needs_video_transcode && hw_encoder != HwAccelType::CpuFallback {
+                build_hls_ffmpeg_args(
+                    &version.file_id,
+                    &session_dir,
+                    &tiers,
+                    true,
+                    HwAccelType::CpuFallback,
+                    start_offset_secs,
+                    &audio_map_spec,
+                    &optional_audio_map,
+                    has_audio,
+                    can_copy_audio,
+                    apply_upscale,
+                    version.height,
+                )
             } else {
-                let tier = &tiers[0];
-                let tier_dir = session_dir.join("stream_0");
-                let seg_pattern = tier_dir.join("segment_%d.ts");
-                let pl_out = tier_dir.join("index.m3u8");
+                primary_args.clone()
+            };
 
-                let optional_audio_map = match selected_audio_stream_idx {
-                    Some(idx) => format!("0:{idx}?"),
-                    None => "0:a:0?".to_string(),
-                };
-                cmd.arg("-map")
-                    .arg("0:v:0")
-                    .arg("-map")
-                    .arg(&optional_audio_map);
+            let spawned = spawn_managed_hls_process(
+                state.clone(),
+                sess.session_id.clone(),
+                session_dir,
+                "ffmpeg".to_string(),
+                primary_args,
                 if needs_video_transcode {
-                    apply_video_encoder_args(&mut cmd, hw_encoder, None);
+                    hw_encoder
                 } else {
-                    cmd.arg("-c:v").arg("copy");
-                }
+                    HwAccelType::CpuFallback
+                },
+                "ffmpeg".to_string(),
+                fallback_args,
+            )
+            .await;
 
-                let can_copy_audio = sess.decision.is_direct_stream()
-                    && active_audio_meta.is_some_and(|a| {
-                        matches!(a.codec, umh_media::taxonomy::AudioCodec::Aac)
-                            && a.channels <= umh_media::taxonomy::AudioChannels::Stereo
-                    });
-                if can_copy_audio {
-                    cmd.arg("-c:a").arg("copy");
-                } else {
-                    cmd.arg("-c:a")
-                        .arg("aac")
-                        .arg("-ac")
-                        .arg("2")
-                        .arg("-b:a")
-                        .arg(format!("{}k", tier.audio_bitrate_kbps));
-                }
-
-                cmd.arg("-sn")
-                    .arg("-f")
-                    .arg("hls")
-                    .arg("-hls_time")
-                    .arg("4")
-                    .arg("-hls_list_size")
-                    .arg("0")
-                    .arg("-hls_playlist_type")
-                    .arg("event")
-                    .arg("-hls_segment_filename")
-                    .arg(&seg_pattern)
-                    .arg(&pl_out);
-            }
-
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-
-            match cmd.spawn() {
-                Ok(child) => {
-                    let guard =
-                        TranscodeProcessGuard::new(child, &sess.session_id, Some(session_dir));
-                    state
-                        .hls_processes
-                        .lock()
-                        .await
-                        .insert(sess.session_id.clone(), guard);
-                    debug!(
-                        session_id = %sess.session_id,
-                        file = %version.file_id,
-                        tiers = tiers.len(),
-                        transcode_video = needs_video_transcode,
-                        "Spawned background FFmpeg ABR HLS worker"
-                    );
-                }
-                Err(e) => {
-                    warn!(
-                        session_id = %sess.session_id,
-                        error = %e,
-                        "Failed to spawn FFmpeg binary for HLS playback"
-                    );
-                }
+            if spawned {
+                debug!(
+                    session_id = %sess.session_id,
+                    file = %version.file_id,
+                    tiers = tiers.len(),
+                    transcode_video = needs_video_transcode,
+                    encoder = %hw_encoder.as_str(),
+                    server_upscale = apply_upscale,
+                    "Spawned managed FFmpeg ABR HLS worker"
+                );
             }
         }
     }
@@ -970,20 +1356,31 @@ pub async fn get_session_details(
     Path(id): Path<String>,
 ) -> Result<Json<StreamingSession>, ApiErrorResponse> {
     validate_session_id(&id)?;
-    let session = state
-        .streaming_sessions
-        .get_session(&id)
-        .map_err(ApiErrorResponse::from)?
-        .ok_or_else(|| {
-            ApiErrorResponse::not_found(format!("Streaming session '{id}' not found"))
-        })?;
+    if id.starts_with("sess_fed_") {
+        return crate::routes::federation::proxy_federated_session_details(&state, &id, &auth)
+            .await;
+    }
+    let session = get_session_details_federated(&state, &id)?;
     ensure_session_access(&session, &auth)?;
 
     Ok(Json(session))
 }
 
+/// Fetches detailed metrics for a verified federation Hub (`Subphase 5.2.1`).
+pub(crate) fn get_session_details_federated(
+    state: &AppState,
+    id: &str,
+) -> Result<StreamingSession, ApiErrorResponse> {
+    validate_session_id(id)?;
+    state
+        .streaming_sessions
+        .get_session(id)
+        .map_err(ApiErrorResponse::from)?
+        .ok_or_else(|| ApiErrorResponse::not_found(format!("Streaming session '{id}' not found")))
+}
+
 /// Request payload for recording client playback heartbeat.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct HeartbeatRequest {
     /// Current playback offset in seconds.
     pub position_secs: f64,
@@ -1000,6 +1397,10 @@ pub async fn record_session_heartbeat(
     Json(req): Json<HeartbeatRequest>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
     validate_session_id(&id)?;
+    if id.starts_with("sess_fed_") {
+        return crate::routes::federation::proxy_federated_heartbeat(&state, &id, &auth, &req)
+            .await;
+    }
     if let Some(existing) = state
         .streaming_sessions
         .get_session(&id)
@@ -1008,36 +1409,59 @@ pub async fn record_session_heartbeat(
         ensure_session_access(&existing, &auth)?;
     }
 
+    heartbeat_session_inner(&state, &id, req.position_secs, req.is_paused, true).await
+}
+
+/// Records a federated node streaming heartbeat without modifying local Hub watch history (`Subphase 5.2.1`).
+pub(crate) async fn heartbeat_session_federated(
+    state: &AppState,
+    id: &str,
+    req: &HeartbeatRequest,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    validate_session_id(id)?;
+    heartbeat_session_inner(state, id, req.position_secs, req.is_paused, false).await
+}
+
+async fn heartbeat_session_inner(
+    state: &AppState,
+    id: &str,
+    position_secs: f64,
+    is_paused: bool,
+    sync_watch_history: bool,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
     state
         .streaming_sessions
-        .record_heartbeat(&id, req.position_secs, req.is_paused)
+        .record_heartbeat(id, position_secs, is_paused)
         .map_err(ApiErrorResponse::from)?;
 
     // Synchronize position to watch history if session is resolved
-    if let Ok(Some(sess)) = state.streaming_sessions.get_session(&id) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let now_str = format!("{now}");
-        state.watch_history.update_progress(
-            &sess.profile_id,
-            &sess.media_id,
-            req.position_secs as u32,
-            sess.duration_secs,
-            Some(&sess.device_id),
-            sess.selected_audio_index,
-            sess.selected_subtitle_index,
-            sess.selected_subtitle_index.is_some(),
-            &now_str,
-        );
+    if sync_watch_history {
+        if let Ok(Some(sess)) = state.streaming_sessions.get_session(id) {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let now_str = format!("{now}");
+            let wp = state.watch_history.update_progress(
+                &sess.profile_id,
+                &sess.media_id,
+                position_secs as u32,
+                sess.duration_secs,
+                Some(&sess.device_id),
+                sess.selected_audio_index,
+                sess.selected_subtitle_index,
+                sess.selected_subtitle_index.is_some(),
+                &now_str,
+            );
+            state.persist_watch_progress(&wp).await;
+        }
     }
 
     Ok(Json(json!({
         "status": "ok",
         "session_id": id,
-        "position_secs": req.position_secs,
-        "is_paused": req.is_paused,
+        "position_secs": position_secs,
+        "is_paused": is_paused,
     })))
 }
 
@@ -1048,6 +1472,10 @@ pub async fn terminate_session(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
     validate_session_id(&id)?;
+    if id.starts_with("sess_fed_") {
+        return crate::routes::federation::proxy_federated_terminate_session(&state, &id, &auth)
+            .await;
+    }
     if let Some(existing) = state
         .streaming_sessions
         .get_session(&id)
@@ -1056,15 +1484,32 @@ pub async fn terminate_session(
         ensure_session_access(&existing, &auth)?;
     }
 
+    terminate_session_inner(&state, &id).await
+}
+
+/// Terminates a local session on behalf of a verified federation Hub (`Subphase 5.2.1`).
+pub(crate) async fn terminate_session_federated(
+    state: &AppState,
+    id: &str,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    validate_session_id(id)?;
+    terminate_session_inner(state, id).await
+}
+
+async fn terminate_session_inner(
+    state: &AppState,
+    id: &str,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
     let session = state
         .streaming_sessions
-        .terminate_session(&id)
+        .terminate_session(id)
         .map_err(ApiErrorResponse::from)?;
+    state.ai_governor.notify_playback_stop();
 
-    if let Some(mut guard) = state.hls_processes.lock().await.remove(&id) {
+    if let Some(mut guard) = state.hls_processes.lock().await.remove(id) {
         let _ = guard.kill();
     }
-    let _ = state.scratch_manager.clean_session_scratch(&id);
+    let _ = state.scratch_manager.clean_session_scratch(id);
 
     Ok(Json(json!({
         "status": "terminated",
@@ -1091,6 +1536,7 @@ pub async fn prune_idle_sessions(
     {
         let mut procs = state.hls_processes.lock().await;
         for sess in &pruned {
+            state.ai_governor.notify_playback_stop();
             if let Some(mut guard) = procs.remove(&sess.session_id) {
                 let _ = guard.kill();
             }
@@ -1106,19 +1552,16 @@ pub async fn prune_idle_sessions(
     })))
 }
 
-/// Serves RFC 8216 compliant HLS Master Playlist (`FR-STM-002`, `FR-STM-003`).
-pub async fn get_master_playlist(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(query): Query<StreamAuthQuery>,
-    Path(session_id): Path<String>,
+pub(crate) async fn get_master_playlist_inner(
+    state: &AppState,
+    session_id: &str,
+    query_token: Option<&str>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
-    validate_session_id(&session_id)?;
+    validate_session_id(session_id)?;
 
     let session = state
         .streaming_sessions
-        .get_session(&session_id)
+        .get_session(session_id)
         .map_err(ApiErrorResponse::from)?
         .ok_or_else(|| {
             ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
@@ -1132,9 +1575,9 @@ pub async fn get_master_playlist(
         ));
     }
 
-    let token_qs = token_query_suffix(query.token.as_deref());
-    let session_dir = state.scratch_manager.session_dir(&session_id);
-    let has_worker = state.hls_processes.lock().await.contains_key(&session_id)
+    let token_qs = token_query_suffix(query_token);
+    let session_dir = state.scratch_manager.session_dir(session_id);
+    let has_worker = state.hls_processes.lock().await.contains_key(session_id)
         || session_dir.join("stream_0").exists();
 
     let playlist_str = if has_worker {
@@ -1204,22 +1647,78 @@ pub async fn get_master_playlist(
         .into_response())
 }
 
-/// Serves RFC 8216 compliant HLS Media Variant Playlist (`FR-STM-003`).
-pub async fn get_variant_playlist(
+/// Serves RFC 8216 compliant HLS Master Playlist (`FR-STM-002`, `FR-STM-003`).
+pub async fn get_master_playlist(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
-    Path((session_id, tier_idx)): Path<(String, usize)>,
+    Path(session_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
     validate_session_id(&session_id)?;
+
+    if session_id.starts_with("sess_fed_") {
+        if state.root_acls.is_enforced() {
+            let media_opt = state.federated_catalog.read().ok().and_then(|p| {
+                p.hls_routes
+                    .get(&session_id)
+                    .map(|r| r.fed_media_id.clone())
+            });
+            if let Some(ref mid) = media_opt {
+                if !can_read_media_id(&state, &claims.account_id, claims.role, mid) {
+                    return Err(ApiErrorResponse::forbidden(
+                        "MEDIA_ACL_DENIED",
+                        format!("You do not have permission to stream '{mid}'"),
+                    ));
+                }
+            }
+        }
+        return crate::routes::federation::proxy_federated_hls_master(
+            &state,
+            &session_id,
+            &headers,
+            query.token.as_deref(),
+        )
+        .await;
+    }
+
+    let session = state
+        .streaming_sessions
+        .get_session(&session_id)
+        .map_err(ApiErrorResponse::from)?
+        .ok_or_else(|| {
+            ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
+        })?;
+
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &session.media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!(
+                "You do not have permission to stream '{}'",
+                session.media_id
+            ),
+        ));
+    }
+
+    get_master_playlist_inner(&state, &session_id, query.token.as_deref()).await
+}
+
+pub(crate) async fn get_variant_playlist_inner(
+    state: &AppState,
+    session_id: &str,
+    tier_idx: usize,
+    query_token: Option<&str>,
+) -> Result<Response, ApiErrorResponse> {
+    validate_session_id(session_id)?;
     if tier_idx >= 8 {
         return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
     }
 
     let session = state
         .streaming_sessions
-        .get_session(&session_id)
+        .get_session(session_id)
         .map_err(ApiErrorResponse::from)?
         .ok_or_else(|| {
             ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
@@ -1233,11 +1732,10 @@ pub async fn get_variant_playlist(
         ));
     }
 
-    let token_qs = token_query_suffix(query.token.as_deref());
-    let session_dir = state.scratch_manager.session_dir(&session_id);
+    let token_qs = token_query_suffix(query_token);
+    let session_dir = state.scratch_manager.session_dir(session_id);
     let tier_dir = session_dir.join(format!("stream_{tier_idx}"));
-    let has_worker =
-        state.hls_processes.lock().await.contains_key(&session_id) || tier_dir.exists();
+    let has_worker = state.hls_processes.lock().await.contains_key(session_id) || tier_dir.exists();
 
     let playlist_str = if has_worker {
         let playlist_path = tier_dir.join("index.m3u8");
@@ -1323,18 +1821,43 @@ pub async fn get_variant_playlist(
         .into_response())
 }
 
-/// Serves HLS MPEG-TS segment data (`FR-STM-003`).
-pub async fn get_hls_segment(
+/// Serves RFC 8216 compliant HLS Media Variant Playlist (`FR-STM-003`).
+pub async fn get_variant_playlist(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
-    Path((session_id, tier_idx, filename)): Path<(String, usize, String)>,
+    Path((session_id, tier_idx)): Path<(String, usize)>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
     validate_session_id(&session_id)?;
-    validate_hls_segment_name(&filename)?;
     if tier_idx >= 8 {
         return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
+    }
+
+    if session_id.starts_with("sess_fed_") {
+        if state.root_acls.is_enforced() {
+            let media_opt = state.federated_catalog.read().ok().and_then(|p| {
+                p.hls_routes
+                    .get(&session_id)
+                    .map(|r| r.fed_media_id.clone())
+            });
+            if let Some(ref mid) = media_opt {
+                if !can_read_media_id(&state, &claims.account_id, claims.role, mid) {
+                    return Err(ApiErrorResponse::forbidden(
+                        "MEDIA_ACL_DENIED",
+                        format!("You do not have permission to stream '{mid}'"),
+                    ));
+                }
+            }
+        }
+        return crate::routes::federation::proxy_federated_hls_variant(
+            &state,
+            &session_id,
+            tier_idx,
+            &headers,
+            query.token.as_deref(),
+        )
+        .await;
     }
 
     let session = state
@@ -1345,21 +1868,82 @@ pub async fn get_hls_segment(
             ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
         })?;
 
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &session.media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!(
+                "You do not have permission to stream '{}'",
+                session.media_id
+            ),
+        ));
+    }
+
+    get_variant_playlist_inner(&state, &session_id, tier_idx, query.token.as_deref()).await
+}
+
+pub(crate) async fn get_hls_segment_inner(
+    state: &AppState,
+    session_id: &str,
+    tier_idx: usize,
+    filename: &str,
+) -> Result<Response, ApiErrorResponse> {
+    validate_session_id(session_id)?;
+    validate_hls_segment_name(filename)?;
+    if tier_idx >= 8 {
+        return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
+    }
+
+    let session = state
+        .streaming_sessions
+        .get_session(session_id)
+        .map_err(ApiErrorResponse::from)?
+        .ok_or_else(|| {
+            ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
+        })?;
+
     // Refresh activity heartbeat on live segment fetches so active streams are never treated as stale
-    let _ = state.streaming_sessions.record_heartbeat(
-        &session_id,
-        session.current_position_secs,
-        false,
+    let _ =
+        state
+            .streaming_sessions
+            .record_heartbeat(session_id, session.current_position_secs, false);
+
+    let cache_key = format!(
+        "m={}|v={}|a={:?}|off={}|up={}|t={}|f={}",
+        session.media_id,
+        session.version_id,
+        session.selected_audio_index,
+        session.start_time_secs,
+        session.server_upscale,
+        tier_idx,
+        filename
     );
 
-    let session_dir = state.scratch_manager.session_dir(&session_id);
+    if let Some(cached_bytes) = state.segment_cache.get(&cache_key) {
+        return Ok((
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "video/mp2t"),
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (
+                    header::HeaderName::from_static("x-umh-segment-cache"),
+                    "hit",
+                ),
+            ],
+            cached_bytes,
+        )
+            .into_response());
+    }
+
+    let session_dir = state.scratch_manager.session_dir(session_id);
     let tier_dir = session_dir.join(format!("stream_{tier_idx}"));
     let worker_mode =
-        state.hls_processes.lock().await.contains_key(&session_id) || tier_dir.exists();
+        state.hls_processes.lock().await.contains_key(session_id) || tier_dir.exists();
     let seg_path = if worker_mode {
-        tier_dir.join(&filename)
+        tier_dir.join(filename)
     } else {
-        session_dir.join(&filename)
+        session_dir.join(filename)
     };
 
     if worker_mode && !seg_path.is_file() {
@@ -1372,9 +1956,11 @@ pub async fn get_hls_segment(
     }
 
     let bytes = if seg_path.is_file() {
-        tokio::fs::read(&seg_path)
-            .await
-            .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to read segment: {e}")))?
+        let data = tokio::fs::read(&seg_path).await.map_err(|e| {
+            ApiErrorResponse::internal_error(format!("Failed to read segment: {e}"))
+        })?;
+        state.segment_cache.put(&cache_key, &data);
+        data
     } else if worker_mode {
         return Err(ApiErrorResponse::not_found(format!(
             "HLS segment '{filename}' is not available"
@@ -1404,10 +1990,77 @@ pub async fn get_hls_segment(
         [
             (header::CONTENT_TYPE, "video/mp2t"),
             (header::CACHE_CONTROL, "public, max-age=86400"),
+            (
+                header::HeaderName::from_static("x-umh-segment-cache"),
+                "miss",
+            ),
         ],
         bytes,
     )
         .into_response())
+}
+
+/// Serves HLS MPEG-TS segment data (`FR-STM-003`).
+pub async fn get_hls_segment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StreamAuthQuery>,
+    Path((session_id, tier_idx, filename)): Path<(String, usize, String)>,
+) -> Result<Response, ApiErrorResponse> {
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    validate_session_id(&session_id)?;
+    validate_hls_segment_name(&filename)?;
+    if tier_idx >= 8 {
+        return Err(ApiErrorResponse::bad_request("Invalid ABR stream tier"));
+    }
+
+    if session_id.starts_with("sess_fed_") {
+        if state.root_acls.is_enforced() {
+            let media_opt = state.federated_catalog.read().ok().and_then(|p| {
+                p.hls_routes
+                    .get(&session_id)
+                    .map(|r| r.fed_media_id.clone())
+            });
+            if let Some(ref mid) = media_opt {
+                if !can_read_media_id(&state, &claims.account_id, claims.role, mid) {
+                    return Err(ApiErrorResponse::forbidden(
+                        "MEDIA_ACL_DENIED",
+                        format!("You do not have permission to stream '{mid}'"),
+                    ));
+                }
+            }
+        }
+        return crate::routes::federation::proxy_federated_hls_segment(
+            &state,
+            &session_id,
+            tier_idx,
+            &filename,
+            &headers,
+        )
+        .await;
+    }
+
+    let session = state
+        .streaming_sessions
+        .get_session(&session_id)
+        .map_err(ApiErrorResponse::from)?
+        .ok_or_else(|| {
+            ApiErrorResponse::not_found(format!("Streaming session '{session_id}' not found"))
+        })?;
+
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &session.media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!(
+                "You do not have permission to stream '{}'",
+                session.media_id
+            ),
+        ));
+    }
+
+    get_hls_segment_inner(&state, &session_id, tier_idx, &filename).await
 }
 
 /// Streams a bounded byte slice from a physical OS file in 256 KB chunks.
@@ -1450,13 +2103,68 @@ fn infer_video_mime(file_path: &str) -> &'static str {
 }
 
 /// Serves byte-range progressive stream with HTTP 206 Partial Content (`FR-STM-001`).
+/// Direct byte-range streaming export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn direct_stream_federated(
+    state: &AppState,
+    media_id: &str,
+    version_id: &str,
+    headers: &HeaderMap,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let file_id = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        if let Some((v, _)) = find_catalog_version(&catalog, media_id, version_id) {
+            v.file_id
+        } else if let Some(v) = find_primary_catalog_version(&catalog, media_id) {
+            v.file_id.clone()
+        } else {
+            return Err(ApiErrorResponse::not_found(format!(
+                "Media '{media_id}' version '{version_id}' not found in catalog"
+            )));
+        }
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &file_id)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    serve_direct_stream_inner(&file_id, headers).await
+}
+
+/// Serves byte-range progressive stream with HTTP 206 Partial Content (`FR-STM-001`).
 pub async fn direct_stream(
     State(state): State<AppState>,
     Path((media_id, version_id)): Path<(String, String)>,
     Query(query): Query<StreamAuthQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        if state.root_acls.is_enforced()
+            && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!("You do not have permission to stream '{media_id}'"),
+            ));
+        }
+        return crate::routes::federation::proxy_federated_direct_stream(
+            &state,
+            &media_id,
+            &version_id,
+            &headers,
+        )
+        .await;
+    }
 
     let (_version, file_id) = {
         let catalog = state
@@ -1474,12 +2182,26 @@ pub async fn direct_stream(
         }
     };
 
-    let mime = infer_video_mime(&file_id);
+    if !can_read_file_path(&state, &claims.account_id, claims.role, &file_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to stream '{media_id}'"),
+        ));
+    }
+
+    serve_direct_stream_inner(&file_id, &headers).await
+}
+
+async fn serve_direct_stream_inner(
+    file_id: &str,
+    headers: &HeaderMap,
+) -> Result<Response, ApiErrorResponse> {
+    let mime = infer_video_mime(file_id);
     let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
 
-    if let Ok(metadata) = tokio::fs::metadata(&file_id).await {
+    if let Ok(metadata) = tokio::fs::metadata(file_id).await {
         let total_size = metadata.len();
-        let mut file = tokio::fs::File::open(&file_id)
+        let mut file = tokio::fs::File::open(file_id)
             .await
             .map_err(|e| ApiErrorResponse::internal_error(format!("Failed to open file: {e}")))?;
 
@@ -1613,6 +2335,34 @@ pub async fn direct_stream(
         .into_response())
 }
 
+/// WebVTT subtitle export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_subtitles_federated(
+    state: &AppState,
+    media_id: &str,
+    stream_index: u32,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let source_opt =
+            state.media_catalog.read().ok().and_then(|c| {
+                find_primary_catalog_version(&c, media_id).map(|v| v.file_id.clone())
+            });
+        if let Some(ref src) = source_opt {
+            let root_id =
+                crate::middleware::acl::resolve_root_id_for_path(state, src).ok_or_else(|| {
+                    ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied")
+                })?;
+            if !hub.allows_root(&root_id) {
+                return Err(ApiErrorResponse::forbidden(
+                    "FEDERATION_ROOT_DENIED",
+                    "Root is not shared with this Primary Hub",
+                ));
+            }
+        }
+    }
+    get_subtitles_inner(state, media_id, stream_index).await
+}
+
 /// Delivers live-extracted or sidecar WebVTT subtitle tracks (`FR-STM-006`).
 pub async fn get_subtitles(
     State(state): State<AppState>,
@@ -1620,7 +2370,32 @@ pub async fn get_subtitles(
     Query(query): Query<StreamAuthQuery>,
     Path((media_id, stream_index)): Path<(String, u32)>,
 ) -> Result<Response, ApiErrorResponse> {
-    let _claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access subtitles for '{media_id}'"),
+        ));
+    }
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        return crate::routes::federation::proxy_federated_subtitles(
+            &state,
+            &media_id,
+            stream_index,
+            &headers,
+        )
+        .await;
+    }
+    get_subtitles_inner(&state, &media_id, stream_index).await
+}
+
+async fn get_subtitles_inner(
+    state: &AppState,
+    media_id: &str,
+    stream_index: u32,
+) -> Result<Response, ApiErrorResponse> {
     let safe_id: String = media_id
         .chars()
         .map(|c| {
@@ -1653,7 +2428,7 @@ pub async fn get_subtitles(
             .media_catalog
             .read()
             .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
-        find_primary_catalog_version(&catalog, &media_id).map(|v| {
+        find_primary_catalog_version(&catalog, media_id).map(|v| {
             let sub = v
                 .subtitle_streams
                 .iter()
@@ -1752,6 +2527,394 @@ pub async fn get_subtitles(
         [
             (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        vtt,
+    )
+        .into_response())
+}
+
+/// Query parameters for trickplay timeline frame requests.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct TrickplayQuery {
+    /// Bearer access token passed via URL query string when custom headers cannot be attached.
+    pub token: Option<String>,
+    /// Requested playback timestamp in seconds.
+    #[serde(default)]
+    pub t: f64,
+    /// Optional bucket quantization step in seconds (defaults to 5s, clamped to 2..30).
+    #[serde(default)]
+    pub interval: Option<u32>,
+}
+
+fn sanitize_media_cache_key(media_id: &str) -> String {
+    media_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn find_catalog_media_source(catalog: &MediaCatalog, media_id: &str) -> Option<(String, u32)> {
+    if let Some(movie) = catalog.get_movie(media_id) {
+        if let Some(v) = movie.versions.first() {
+            return Some((v.file_id.clone(), movie.duration_secs));
+        }
+    }
+    for series in catalog.all_series() {
+        for season in &series.seasons {
+            for ep in &season.episodes {
+                if ep.id == media_id {
+                    if let Some(v) = ep.versions.first() {
+                        return Some((v.file_id.clone(), ep.duration_secs));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn extract_trickplay_jpeg(source_path: &str, seek_secs: u64, dest_path: &FsPath) -> bool {
+    let tmp_path = dest_path.with_extension("tmp.jpg");
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-y")
+        .arg("-ss")
+        .arg(seek_secs.to_string())
+        .arg("-i")
+        .arg(source_path)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-vf")
+        .arg("scale=320:-2")
+        .arg("-q:v")
+        .arg("5")
+        .arg(&tmp_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(4), cmd.status()).await else {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return false;
+    };
+
+    if status.success()
+        && tokio::fs::metadata(&tmp_path)
+            .await
+            .is_ok_and(|m| m.len() > 128)
+        && tokio::fs::rename(&tmp_path, dest_path).await.is_ok()
+    {
+        return true;
+    }
+    let _ = tokio::fs::remove_file(&tmp_path).await;
+    false
+}
+
+/// Trickplay frame export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_trickplay_frame_federated(
+    state: &AppState,
+    media_id: &str,
+    ts: f64,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let (source_path, duration_secs) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_catalog_media_source(&catalog, media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &source_path)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    serve_trickplay_frame_inner(state, media_id, &source_path, duration_secs, ts, None).await
+}
+
+/// Serves a cached or on-demand FFmpeg trickplay JPEG preview for a quantized timeline bucket:
+/// `GET /api/v1/streaming/trickplay/{media_id}?t=<secs>`.
+pub async fn get_trickplay_frame(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TrickplayQuery>,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access trickplay frames for '{media_id}'"),
+        ));
+    }
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        return crate::routes::federation::proxy_federated_trickplay_frame(
+            &state, &media_id, query.t, &headers,
+        )
+        .await;
+    }
+
+    let (source_path, duration_secs) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_catalog_media_source(&catalog, &media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+
+    if state.root_acls.is_enforced()
+        && !can_read_file_path(&state, &claims.account_id, claims.role, &source_path)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access trickplay source for '{media_id}'"),
+        ));
+    }
+
+    serve_trickplay_frame_inner(
+        &state,
+        &media_id,
+        &source_path,
+        duration_secs,
+        query.t,
+        query.interval,
+    )
+    .await
+}
+
+async fn serve_trickplay_frame_inner(
+    state: &AppState,
+    media_id: &str,
+    source_path: &str,
+    duration_secs: u32,
+    t: f64,
+    interval: Option<u32>,
+) -> Result<Response, ApiErrorResponse> {
+    let interval_secs = u64::from(interval.unwrap_or(5).clamp(2, 30));
+    let requested = if t.is_finite() && t > 0.0 {
+        t.min(f64::from(duration_secs.max(1)))
+    } else {
+        0.0
+    };
+    let bucket_secs = ((requested / interval_secs as f64).floor() as u64) * interval_secs;
+
+    let safe_id = sanitize_media_cache_key(media_id);
+    let trickplay_dir = state
+        .scratch_manager
+        .scratch_root()
+        .join("trickplay")
+        .join(&safe_id);
+    let cache_path = trickplay_dir.join(format!("{bucket_secs}.jpg"));
+
+    if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+        if bytes.len() > 128 {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                    (
+                        header::HeaderName::from_static("x-umh-trickplay-cache"),
+                        "hit",
+                    ),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    static TRICKPLAY_SEM: tokio::sync::OnceCell<std::sync::Arc<tokio::sync::Semaphore>> =
+        tokio::sync::OnceCell::const_new();
+    let sem = TRICKPLAY_SEM
+        .get_or_init(|| async { std::sync::Arc::new(tokio::sync::Semaphore::new(2)) })
+        .await;
+    let _permit = sem
+        .acquire()
+        .await
+        .map_err(|_| ApiErrorResponse::internal_error("Trickplay extractor semaphore closed"))?;
+
+    // Re-check cache after acquiring bounded extractor permit
+    if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+        if bytes.len() > 128 {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                    (
+                        header::HeaderName::from_static("x-umh-trickplay-cache"),
+                        "hit",
+                    ),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    if let Err(e) = tokio::fs::create_dir_all(&trickplay_dir).await {
+        debug!(error = %e, "Failed to create trickplay cache directory");
+    }
+
+    // Keep cached buckets bounded (<= 240 frames per media item)
+    if let Ok(mut entries) = tokio::fs::read_dir(&trickplay_dir).await {
+        let mut count = 0usize;
+        let mut oldest: Option<(SystemTime, std::path::PathBuf)> = None;
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            count += 1;
+            if let Ok(meta) = entry.metadata().await {
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                if oldest.as_ref().is_none_or(|(t, _)| mtime < *t) {
+                    oldest = Some((mtime, entry.path()));
+                }
+            }
+        }
+        if count >= 240 {
+            if let Some((_, old_path)) = oldest {
+                let _ = tokio::fs::remove_file(old_path).await;
+            }
+        }
+    }
+
+    let extracted = extract_trickplay_jpeg(source_path, bucket_secs, &cache_path).await;
+    if extracted {
+        if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+            return Ok((
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "private, max-age=86400"),
+                    (
+                        header::HeaderName::from_static("x-umh-trickplay-cache"),
+                        "miss",
+                    ),
+                ],
+                Body::from(bytes),
+            )
+                .into_response());
+        }
+    }
+
+    Err(ApiErrorResponse::not_found(format!(
+        "Trickplay preview unavailable for '{media_id}' at {bucket_secs}s"
+    )))
+}
+
+fn format_vtt_timestamp(total_secs: u64) -> String {
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    format!("{h:02}:{m:02}:{s:02}.000")
+}
+
+/// Trickplay VTT cue export for verified federation Hubs (`Subphase 5.2.1`).
+pub(crate) async fn get_trickplay_cues_federated(
+    state: &AppState,
+    media_id: &str,
+    hub: &crate::routes::federation_proxy::VerifiedFederatedHub,
+) -> Result<Response, ApiErrorResponse> {
+    let (source_path, duration_secs) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_catalog_media_source(&catalog, media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+    if !hub.allowed_root_ids.iter().any(|r| r == "*") {
+        let root_id = crate::middleware::acl::resolve_root_id_for_path(state, &source_path)
+            .ok_or_else(|| ApiErrorResponse::forbidden("FEDERATION_ROOT_DENIED", "Root denied"))?;
+        if !hub.allows_root(&root_id) {
+            return Err(ApiErrorResponse::forbidden(
+                "FEDERATION_ROOT_DENIED",
+                "Root is not shared with this Primary Hub",
+            ));
+        }
+    }
+    serve_trickplay_cues_inner(media_id, duration_secs, None)
+}
+
+/// Serves a WebVTT trickplay cue index mapping timeline buckets to frame preview URLs:
+/// `GET /api/v1/streaming/trickplay/{media_id}/cues.vtt`.
+pub async fn get_trickplay_cues(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TrickplayQuery>,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access trickplay cues for '{media_id}'"),
+        ));
+    }
+    if crate::routes::federation::is_federated_media_id(&media_id) {
+        return crate::routes::federation::proxy_federated_trickplay_cues(
+            &state, &media_id, &headers,
+        )
+        .await;
+    }
+
+    let (_source_path, duration_secs) = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(format!("Catalog lock poisoned: {e}")))?;
+        find_catalog_media_source(&catalog, &media_id)
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+
+    serve_trickplay_cues_inner(&media_id, duration_secs, query.interval)
+}
+
+fn serve_trickplay_cues_inner(
+    media_id: &str,
+    duration_secs: u32,
+    interval_opt: Option<u32>,
+) -> Result<Response, ApiErrorResponse> {
+    let interval = u64::from(interval_opt.unwrap_or(5).clamp(2, 30));
+    let total = u64::from(duration_secs.max(1));
+    let mut vtt = String::from("WEBVTT\n\n");
+    let mut cur = 0u64;
+    while cur < total {
+        let end = (cur + interval).min(total);
+        vtt.push_str(&format!(
+            "{} --> {}\n/api/v1/streaming/trickplay/{}?t={}\n\n",
+            format_vtt_timestamp(cur),
+            format_vtt_timestamp(end),
+            media_id,
+            cur
+        ));
+        cur += interval;
+    }
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
         ],
         vtt,
     )

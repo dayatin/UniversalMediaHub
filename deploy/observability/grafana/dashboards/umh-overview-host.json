@@ -1,0 +1,78 @@
+{
+  "title": "UMH — Host System, Health & Backup RPO",
+  "uid": "umh-overview-host",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "tags": ["umh", "host", "backups"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Overall System Health",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_system_health", "refId": "A" }],
+      "fieldConfig": { "defaults": { "min": 0, "max": 1, "unit": "none" } }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "SQLite Persistence Connected",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_database_connected", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Host Uptime",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_process_uptime_seconds", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Last Encrypted Backup Age",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "time() - umh_backup_last_success_timestamp_seconds", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Host CPU Utilization (%)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [{ "expr": "umh_process_cpu_percent", "legendFormat": "CPU %", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Host Memory RSS (Bytes)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [{ "expr": "umh_process_memory_rss_bytes", "legendFormat": "RSS Memory", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HTTP API Throughput & Error Rate",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(umh_http_requests_total{status=\"2xx\"}[5m])", "legendFormat": "2xx/s", "refId": "A" },
+        { "expr": "rate(umh_http_requests_total{status=\"4xx\"}[5m])", "legendFormat": "4xx/s", "refId": "B" },
+        { "expr": "rate(umh_http_requests_total{status=\"5xx\"}[5m])", "legendFormat": "5xx/s", "refId": "C" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Encrypted Backup Size & Runs",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_backup_last_size_bytes", "legendFormat": "Snapshot Bytes", "refId": "A" },
+        { "expr": "umh_backup_failures_total", "legendFormat": "Failures Total", "refId": "B" }
+      ]
+    }
+  ]
+}

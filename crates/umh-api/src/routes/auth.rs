@@ -11,7 +11,14 @@ use serde::{Deserialize, Serialize};
 use umh_identity::{AccountPublicView, ProfilePublicView};
 
 use crate::{
-    middleware::{auth::AuthenticatedSession, error::ApiErrorResponse},
+    middleware::{
+        auth::AuthenticatedSession,
+        error::ApiErrorResponse,
+        rate_limit::{
+            enforce_sliding_rate_limit, record_rate_limit_audit, ClientIp, BOOTSTRAP_MAX_PER_MIN,
+            LOGIN_FAILURE_MAX_PER_MIN, RATE_LIMIT_WINDOW,
+        },
+    },
     state::AppState,
 };
 
@@ -24,6 +31,9 @@ pub struct BootstrapRequest {
     pub username: String,
     /// Password for initial SuperAdmin.
     pub password: String,
+    /// Optional initial household profile display name.
+    #[serde(default)]
+    pub profile_name: Option<String>,
 }
 
 /// First-run setup bootstrap status response payload (`FR-IAM-001`).
@@ -116,9 +126,21 @@ pub struct MeResponse {
 /// Handler for first-run bootstrap setup: `POST /api/v1/auth/bootstrap` (`FR-IAM-001`).
 pub async fn bootstrap(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<BootstrapRequest>,
 ) -> Result<Response, ApiErrorResponse> {
-    // 1. Check if bootstrap is pending
+    let bootstrap_bucket = format!("bootstrap:ip:{client_ip}");
+    enforce_sliding_rate_limit(
+        &state,
+        &bootstrap_bucket,
+        BOOTSTRAP_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:auth:bootstrap",
+        "Too many bootstrap attempts; please retry later",
+    )
+    .await?;
+
+    // 1. Check if bootstrap is pending and verify token before mutating account state
     if !state.bootstrap_manager.is_pending() {
         return Err(ApiErrorResponse::conflict(
             "BOOTSTRAP_ALREADY_COMPLETED",
@@ -126,10 +148,15 @@ pub async fn bootstrap(
         ));
     }
 
+    state
+        .bootstrap_manager
+        .verify_token(&payload.token)
+        .map_err(ApiErrorResponse::from)?;
+
     // 2. Validate password strength
     umh_identity::validate_password_strength(&payload.password).map_err(ApiErrorResponse::from)?;
 
-    // 3. Pre-create password hash using account manager's hasher config
+    // 3. Create initial SuperAdmin account using account manager's hasher config
     let account = state
         .account_manager
         .create_account(
@@ -144,6 +171,21 @@ pub async fn bootstrap(
         .bootstrap_manager
         .redeem(&payload.token, &payload.username, &account.password_hash)
         .map_err(ApiErrorResponse::from)?;
+
+    // 5. Persist initial SuperAdmin account and optional default profile to SQLite
+    state.persist_account(&account).await;
+    if let Some(ref prof_name) = payload.profile_name {
+        let trimmed = prof_name.trim();
+        if !trimmed.is_empty() {
+            if let Ok(prof) =
+                state
+                    .account_manager
+                    .create_profile(&account.id, trimmed, false, None)
+            {
+                state.persist_profile(&prof).await;
+            }
+        }
+    }
 
     // Remove on-disk setup token file so spent tokens cannot mislead subsequent users
     if std::path::Path::new("data/setup_token.txt").exists() {
@@ -170,13 +212,56 @@ pub async fn bootstrap_status(State(state): State<AppState>) -> impl IntoRespons
 /// Handler for user login: `POST /api/v1/auth/login` (`FR-IAM-001`, `FR-IAM-009`).
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Response, ApiErrorResponse> {
+    let username_clean = payload.username.trim().to_lowercase();
+    let ip_bucket = format!("login:ip:{client_ip}");
+    let acct_bucket = format!("login:acct:{username_clean}");
+
+    // Reject before Argon2 hashing if either IP or account has exceeded the failure budget
+    let blocked_retry = state
+        .rate_limiter
+        .check(&ip_bucket, LOGIN_FAILURE_MAX_PER_MIN, RATE_LIMIT_WINDOW)
+        .err()
+        .or_else(|| {
+            state
+                .rate_limiter
+                .check(&acct_bucket, LOGIN_FAILURE_MAX_PER_MIN, RATE_LIMIT_WINDOW)
+                .err()
+        });
+
+    if let Some(retry_after) = blocked_retry {
+        record_rate_limit_audit(
+            &state,
+            &client_ip,
+            &format!("urn:umh:auth:login:{username_clean}"),
+            &format!("{{\"retry_after_secs\":{retry_after}}}"),
+        )
+        .await;
+        return Err(ApiErrorResponse::too_many_requests(
+            retry_after,
+            "Too many failed login attempts; please wait before trying again",
+        ));
+    }
+
     // 1. Authenticate credentials
-    let account = state
+    let account = match state
         .account_manager
         .authenticate(&payload.username, &payload.password)
-        .map_err(ApiErrorResponse::from)?;
+    {
+        Ok(acc) => {
+            state.rate_limiter.clear(&acct_bucket);
+            acc
+        }
+        Err(err) => {
+            state.rate_limiter.record(&ip_bucket, RATE_LIMIT_WINDOW);
+            if !username_clean.is_empty() {
+                state.rate_limiter.record(&acct_bucket, RATE_LIMIT_WINDOW);
+            }
+            return Err(ApiErrorResponse::from(err));
+        }
+    };
 
     // 2. Resolve or fallback device ID
     let device_id = payload
@@ -190,6 +275,8 @@ pub async fn login(
         .create_session(&account.id, None, &device_id, account.role)
         .map_err(ApiErrorResponse::from)?;
 
+    state.persist_session(&token_pair.session_id).await;
+
     Ok((StatusCode::OK, Json(token_pair)).into_response())
 }
 
@@ -198,16 +285,22 @@ pub async fn refresh(
     State(state): State<AppState>,
     Json(payload): Json<RefreshTokenRequest>,
 ) -> Result<Response, ApiErrorResponse> {
-    let token_pair = state
-        .session_token_manager
-        .refresh_session(
-            &payload.session_id,
-            &payload.refresh_token,
-            &payload.device_id,
-        )
-        .map_err(ApiErrorResponse::from)?;
-
-    Ok((StatusCode::OK, Json(token_pair)).into_response())
+    match state.session_token_manager.refresh_session(
+        &payload.session_id,
+        &payload.refresh_token,
+        &payload.device_id,
+    ) {
+        Ok(token_pair) => {
+            state.persist_session(&token_pair.session_id).await;
+            Ok((StatusCode::OK, Json(token_pair)).into_response())
+        }
+        Err(err) => {
+            if matches!(err, umh_identity::IdentityError::RefreshTokenReused) {
+                state.persist_session_revocation(&payload.session_id).await;
+            }
+            Err(ApiErrorResponse::from(err))
+        }
+    }
 }
 
 /// Handler for user logout: `POST /api/v1/auth/logout` (`FR-IAM-009`, `NFR-SEC-003`).
@@ -219,6 +312,8 @@ pub async fn logout(
         .session_token_manager
         .revoke_session(session.session_id())
         .map_err(ApiErrorResponse::from)?;
+
+    state.persist_session_revocation(session.session_id()).await;
 
     let response = LogoutResponse {
         revoked: true,
@@ -303,6 +398,8 @@ pub async fn switch_profile(
         .switch_profile(session.session_id(), payload.profile_id)
         .map_err(ApiErrorResponse::from)?;
 
+    state.persist_session(&token_pair.session_id).await;
+
     Ok((StatusCode::OK, Json(token_pair)).into_response())
 }
 
@@ -343,6 +440,8 @@ pub async fn revoke_session(
         .revoke_session(&payload.session_id)
         .map_err(ApiErrorResponse::from)?;
 
+    state.persist_session_revocation(&payload.session_id).await;
+
     let response = LogoutResponse {
         revoked: true,
         message: format!("Session '{}' successfully revoked", payload.session_id),
@@ -365,6 +464,12 @@ pub async fn change_password(
             &payload.new_password,
         )
         .map_err(ApiErrorResponse::from)?;
+
+    if let Some(updated) = state.account_manager.get_account(session.account_id()) {
+        state
+            .persist_account_password(&updated.id, &updated.password_hash, updated.updated_at)
+            .await;
+    }
 
     let response = LogoutResponse {
         revoked: false,

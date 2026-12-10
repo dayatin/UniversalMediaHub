@@ -7,6 +7,7 @@
 
 pub mod abr;
 pub mod audio;
+pub mod cache;
 pub mod error;
 pub mod hls;
 pub mod hwaccel;
@@ -25,6 +26,10 @@ pub use audio::{
     build_audio_transcode_args, AudioTranscodeCommandRunner, AudioTranscodeOptions,
     AudioTranscodePipeline, MockAudioTranscodeRunner, ProcessAudioTranscodeRunner,
     DEFAULT_AUDIO_TRANSCODE_BITRATE_KBPS,
+};
+pub use cache::{
+    SegmentCacheConfig, SegmentCacheStats, TranscodeSegmentCache, DEFAULT_TRANSCODE_CACHE_MB,
+    MAX_TRANSCODE_CACHE_MB,
 };
 pub use error::{Result, StreamingError};
 pub use hls::{build_hls_transcode_args, HlsStreamSession, HlsTranscodeOptions};

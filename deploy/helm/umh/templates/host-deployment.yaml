@@ -1,0 +1,25 @@
+{{- if eq .Values.database.mode "postgres" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "umh.fullname" . }}-host
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.host.autoscaling.enabled }}
+  replicas: {{ .Values.host.replicas }}
+  {{- end }}
+  strategy:
+    {{- toYaml .Values.host.strategy | nindent 4 }}
+  selector:
+    matchLabels:
+      {{- include "umh.host.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-env.yaml") . | sha256sum }}
+      labels:
+        {{- include "umh.host.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- include "umh.host.podSpec" . | nindent 6 }}
+{{- end }}

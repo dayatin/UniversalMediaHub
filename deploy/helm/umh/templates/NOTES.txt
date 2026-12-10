@@ -1,0 +1,35 @@
+Universal Media Hub ({{ .Chart.Name }} {{ .Chart.AppVersion }}) has been deployed!
+
+Release Name : {{ .Release.Name }}
+Namespace    : {{ .Release.Namespace }}
+Database Mode: {{ .Values.database.mode }}
+Host Replicas: {{ .Values.host.replicas }}
+
+{{- if eq .Values.database.mode "sqlite" }}
+[Persistence] Single-writer SQLite mode active on ReadWriteOnce PVC ({{ include "umh.dataPvcName" . }}).
+              To scale host.replicas > 1, migrate to database.mode=postgres or enable Litestream backup.
+{{- else if eq .Values.database.mode "litestream" }}
+[Persistence] Litestream continuous WAL replication enabled -> {{ .Values.database.litestream.replicaUrl }}.
+              Restore initContainer automatically recovers /data/umh.db on empty PVCs.
+{{- else if eq .Values.database.mode "postgres" }}
+[Persistence] PostgreSQL HA mode active; stateless host Deployment scaled across {{ .Values.host.replicas }} replica(s).
+{{- end }}
+
+{{- if .Values.ingress.enabled }}
+Web UI & Streaming API:
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  https://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else }}
+Port-forward to access UMH locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "umh.fullname" . }}-host {{ .Values.host.service.httpPort }}:{{ .Values.host.service.httpPort }}
+  Then open: http://127.0.0.1:{{ .Values.host.service.httpPort }}
+{{- end }}
+
+{{- if .Values.relay.enabled }}
+Blind Zero-Knowledge Relay service: {{ include "umh.fullname" . }}-relay
+  Control Port: {{ .Values.relay.service.controlPort }}
+  Data Port   : {{ .Values.relay.service.dataPort }}
+{{- end }}

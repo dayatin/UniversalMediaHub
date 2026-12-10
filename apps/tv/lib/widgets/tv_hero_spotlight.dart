@@ -6,11 +6,13 @@ import 'dpad_focus_builder.dart';
 class TvHeroSpotlight extends StatelessWidget {
   final Movie? movie;
   final VoidCallback? onPlay;
+  final VoidCallback? onDetails;
 
   const TvHeroSpotlight({
     super.key,
     this.movie,
     this.onPlay,
+    this.onDetails,
   });
 
   @override
@@ -119,38 +121,82 @@ class TvHeroSpotlight extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: 20),
-                  DPadFocusBuilder(
-                    autoFocus: true,
-                    onSelect: onPlay,
-                    borderRadius: BorderRadius.circular(10),
-                    builder: (context, isFocused) {
-                      return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                        decoration: BoxDecoration(
-                          color: isFocused ? TvTheme.accent : TvTheme.accent.withAlpha(220),
+                  FocusTraversalGroup(
+                    policy: ReadingOrderTraversalPolicy(),
+                    child: Wrap(
+                      spacing: 16,
+                      runSpacing: 12,
+                      children: [
+                        DPadFocusBuilder(
+                          autoFocus: true,
+                          onSelect: onPlay,
                           borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.play_arrow,
-                              color: isFocused ? Colors.black : Colors.white,
-                              size: 24,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Play Now',
-                              style: TextStyle(
-                                color: isFocused ? Colors.black : Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
+                          builder: (context, isFocused) {
+                            return Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: isFocused ? TvTheme.accent : TvTheme.accent.withAlpha(220),
+                                borderRadius: BorderRadius.circular(10),
                               ),
-                            ),
-                          ],
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.play_arrow,
+                                    color: isFocused ? Colors.black : Colors.white,
+                                    size: 24,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    m.watchProgress > 0.03 ? 'Resume' : 'Play Now',
+                                    style: TextStyle(
+                                      color: isFocused ? Colors.black : Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
                         ),
-                      );
-                    },
+                        if (onDetails != null)
+                          DPadFocusBuilder(
+                            onSelect: onDetails,
+                            borderRadius: BorderRadius.circular(10),
+                            builder: (context, isFocused) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                decoration: BoxDecoration(
+                                  color: isFocused
+                                      ? TvTheme.surfaceLight
+                                      : TvTheme.surfaceLight.withAlpha(180),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.info_outline,
+                                      color: isFocused ? TvTheme.accent : Colors.white,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'More Info',
+                                      style: TextStyle(
+                                        color: isFocused ? TvTheme.accent : Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 15,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -158,11 +204,38 @@ class TvHeroSpotlight extends StatelessWidget {
             const SizedBox(width: 24),
             Expanded(
               flex: 2,
-              child: Center(
-                child: Icon(
-                  Icons.movie_creation,
-                  size: 140,
-                  color: TvTheme.surfaceLight.withAlpha(160),
+              child: Container(
+                height: (210 * tvScale).clamp(170.0, 260.0),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  gradient: LinearGradient(
+                    begin: Alignment.topRight,
+                    end: Alignment.bottomLeft,
+                    colors: [
+                      TvTheme.accent.withAlpha(45),
+                      TvTheme.surfaceLight.withAlpha(180),
+                    ],
+                  ),
+                  border: Border.all(color: TvTheme.surfaceLight),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.movie_creation,
+                      size: 88,
+                      color: TvTheme.accent,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      m.resolution,
+                      style: const TextStyle(
+                        color: TvTheme.textPrimary,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),

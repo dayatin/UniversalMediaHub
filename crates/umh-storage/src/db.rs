@@ -77,11 +77,20 @@ impl SqliteDb {
         Self::connect(config).await
     }
 
-    /// Open or create an SQLite database file and immediately execute all pending migrations.
+    /// Open or create an SQLite database file and immediately execute pre-flight checks + migrations.
     pub async fn open_and_migrate(path: impl AsRef<Path>) -> Result<Self, UMHError> {
-        let db = Self::open_file(path).await?;
+        let p = path.as_ref();
+        let db = Self::open_file(p).await?;
+        let _ = crate::migrations::run_preflight_checks(db.pools.write(), Some(p)).await?;
         db.run_migrations().await?;
         Ok(db)
+    }
+
+    /// Run read-only rolling-upgrade pre-flight schema checks without modifying tables.
+    pub async fn preflight_check(
+        &self,
+    ) -> Result<crate::migrations::MigrationPreflightReport, UMHError> {
+        crate::migrations::inspect_migration_preflight(self.pools.write()).await
     }
 
     /// Execute all pending embedded migrations on the `WritePool`.

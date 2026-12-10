@@ -9,17 +9,24 @@
 #![warn(missing_docs)]
 
 pub mod audit;
+pub mod backup;
 pub mod fingerprint;
 pub mod hash;
 pub mod identity;
 pub mod keystore;
 pub mod pairing;
+pub mod tunnel;
 
 // Clean re-exports of primary types and functions
 pub use audit::{
     compute_entry_hash, compute_genesis_hash, verify_audit_chain, AuditActor, AuditChainBuilder,
     AuditChainVerificationResult, AuditClientContext, AuditEventType, AuditOutcome, AuditRecord,
     AUDIT_GENESIS_DOMAIN_PREFIX, AUDIT_RECORD_CANONICAL_PREFIX,
+};
+pub use backup::{
+    decrypt_backup_bundle, encrypt_backup_bundle, is_encrypted_backup_archive, BackupKdfParams,
+    DEFAULT_ARGON2_M_COST_KIB, DEFAULT_ARGON2_P_COST, DEFAULT_ARGON2_T_COST,
+    ENCRYPTED_BACKUP_HEADER_LEN, ENCRYPTED_BACKUP_MAGIC, ENCRYPTED_BACKUP_VERSION,
 };
 pub use fingerprint::{compute_device_id, compute_visual_fingerprint, verify_visual_fingerprint};
 pub use hash::{derive_key, hash, hash_hex, keyed_hash};
@@ -30,3 +37,4 @@ pub use pairing::{
     PairingRequest, PairingSessionManager, PairingState, MAX_PAIRING_FAILED_ATTEMPTS,
     PAIRING_CHALLENGE_TTL_SECS,
 };
+pub use tunnel::{EncryptedTunnelStream, TunnelPeerIdentity};

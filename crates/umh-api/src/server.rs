@@ -60,12 +60,15 @@ impl ApiServer {
         let router = build_router(self.state.clone());
 
         info!("Starting Axum HTTP server loop with graceful shutdown handler...");
-        axum::serve(listener, router)
-            .with_graceful_shutdown(shutdown_signal)
-            .await
-            .map_err(|e| {
-                UMHError::Internal(format!("API server loop encountered unhandled error: {e}"))
-            })?;
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal)
+        .await
+        .map_err(|e| {
+            UMHError::Internal(format!("API server loop encountered unhandled error: {e}"))
+        })?;
 
         info!("UMH API Server drained in-flight requests and shut down cleanly (5s SLA satisfied)");
         Ok(())

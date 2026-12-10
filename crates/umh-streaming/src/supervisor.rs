@@ -192,6 +192,21 @@ impl TranscodeProcessGuard {
         }
     }
 
+    /// Polls non-blocking exit status of the supervised child process if it has exited.
+    pub fn try_wait(&mut self) -> Option<std::process::ExitStatus> {
+        if self.killed {
+            return None;
+        }
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
+    }
+
+    /// Detaches scratch directory ownership so dropping this guard will not purge active scratch files.
+    pub fn detach_scratch(&mut self) {
+        self.scratch_dir = None;
+    }
+
     /// Explicitly kills the child process and removes scratch resources.
     pub fn kill(&mut self) -> Result<()> {
         if self.killed {

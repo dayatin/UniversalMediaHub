@@ -80,6 +80,9 @@ pub struct StreamingSession {
     pub selected_audio_index: Option<u32>,
     /// Selected subtitle stream index.
     pub selected_subtitle_index: Option<u32>,
+    /// Opt-in server-side FFmpeg upscaling enabled for this session (`Subphase 3.1.2`).
+    #[serde(default)]
+    pub server_upscale: bool,
 }
 
 impl StreamingSession {
@@ -266,6 +269,7 @@ impl StreamingSessionManager {
             transcode_task_id,
             selected_audio_index: params.options.selected_audio_index,
             selected_subtitle_index: params.options.selected_subtitle_index,
+            server_upscale: params.options.server_upscale,
         };
 
         {

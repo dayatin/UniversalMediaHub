@@ -10,7 +10,9 @@ pub mod error;
 pub mod face;
 pub mod governor;
 pub mod hardware;
+pub mod local_indexer;
 pub mod markers;
+pub mod onnx_runtime;
 pub mod privacy;
 pub mod recommendations;
 pub mod search;
@@ -29,10 +31,15 @@ pub use face::{
 };
 pub use governor::{AiResourceGovernor, GovernorMetrics, InferencePermit};
 pub use hardware::{ExecutionProvider, HardwareCapabilities};
+pub use local_indexer::{
+    analyze_photo_rgb, decode_photo_rgb24, extract_local_faces, index_photo_from_path,
+    LocalPhotoAiExtraction, ONNX_SCENE_LABELS,
+};
 pub use markers::{
     AudioFingerprint, BlackFrameTransition, DetectedMarkers, MarkerDetector, MarkerInterval,
     MarkerType, SeasonEpisodeFingerprint, SilenceInterval,
 };
+pub use onnx_runtime::{encode_linear_onnx_model, OnnxSession, OnnxTensor};
 pub use privacy::{
     AiAuditEvent, ConsentStatus, DisclosedScope, EgressFirewall, PrivacyConsentGate,
     PrivacyConsentRecord,

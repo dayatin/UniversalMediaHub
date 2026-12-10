@@ -80,7 +80,7 @@ class SimulatedAvPlayerPlatformChannel implements AvPlayerPlatformChannel {
   Future<void> dispose() async {}
 }
 
-class AvPlayerPlaybackBridge implements NativePlaybackBridge {
+class AvPlayerPlaybackBridge extends NativePlaybackBridge {
   final AvPlayerPlatformChannel channel;
 
   @override

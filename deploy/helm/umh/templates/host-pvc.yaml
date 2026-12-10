@@ -1,0 +1,43 @@
+{{- if and .Values.storage.data.enabled (not .Values.storage.data.existingClaim) (ne .Values.database.mode "postgres") }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "umh.dataPvcName" . }}
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+  {{- with .Values.storage.data.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.data.accessModes | nindent 4 }}
+  {{- if .Values.storage.data.storageClassName }}
+  storageClassName: {{ .Values.storage.data.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.data.size }}
+{{- end }}
+{{- if and .Values.storage.media.enabled (not .Values.storage.media.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "umh.mediaPvcName" . }}
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+  {{- with .Values.storage.media.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.media.accessModes | nindent 4 }}
+  {{- if .Values.storage.media.storageClassName }}
+  storageClassName: {{ .Values.storage.media.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.media.size }}
+{{- end }}

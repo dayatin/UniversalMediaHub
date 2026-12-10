@@ -82,7 +82,7 @@ class SimulatedMpvPlatformChannel implements MpvPlatformChannel {
   Future<void> dispose() async {}
 }
 
-class MpvPlaybackBridge implements NativePlaybackBridge {
+class MpvPlaybackBridge extends NativePlaybackBridge {
   final MpvPlatformChannel channel;
 
   @override

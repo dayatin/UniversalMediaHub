@@ -33,7 +33,11 @@ use umh_storage::{
 };
 
 use crate::{
-    middleware::{auth::AuthenticatedSession, error::ApiErrorResponse},
+    middleware::{
+        acl::{can_read_root, require_root_read, require_root_write},
+        auth::AuthenticatedSession,
+        error::ApiErrorResponse,
+    },
     state::AppState,
 };
 
@@ -54,13 +58,14 @@ pub fn router() -> Router<AppState> {
         .route("/files/delete", delete(delete_entry))
         .route("/files/rename", post(rename_entry))
         .route("/files/copy", post(copy_entry))
+        .route("/files/transfer", post(transfer_entry))
         .route("/files/versions", get(list_file_versions))
         .route("/files/versions/restore", post(restore_file_version))
         .route("/files/search", get(search_files))
 }
 
 /// Helper resolving an enrolled storage root, local VFS provider, and containment sandbox.
-fn resolve_vfs_and_sandbox(
+pub(crate) fn resolve_vfs_and_sandbox(
     state: &AppState,
     root_id: &str,
 ) -> Result<(LocalFileSystemVfs, StorageSandbox, StorageRootView), ApiErrorResponse> {
@@ -152,15 +157,16 @@ pub struct BrowseDirectoryResponse {
     pub total_count: usize,
 }
 
-/// Browses a directory in an enrolled storage root (`FR-FIL-001`).
-pub async fn browse_directory(
-    State(state): State<AppState>,
-    _session: AuthenticatedSession,
-    Query(query): Query<BrowseQueryParams>,
+/// Internal VFS directory browser shared by authenticated routes and federation export.
+pub(crate) async fn browse_directory_inner(
+    state: &AppState,
+    root_id: &str,
+    raw_path_opt: Option<&str>,
+    force_readonly: bool,
 ) -> Result<Json<BrowseDirectoryResponse>, ApiErrorResponse> {
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &query.root_id)?;
+    let (vfs, _, root) = resolve_vfs_and_sandbox(state, root_id)?;
 
-    let raw_path = query.path.as_deref().unwrap_or("/");
+    let raw_path = raw_path_opt.unwrap_or("/");
     let vfs_path = VfsPath::new(raw_path).map_err(ApiErrorResponse::from)?;
 
     let entries = vfs
@@ -190,7 +196,8 @@ pub async fn browse_directory(
                 size_bytes: e.metadata.size_bytes,
                 modified_epoch_secs: e.metadata.modified_at_utc_ms.unwrap_or(0) / 1000,
                 mime_type: mime,
-                is_readonly: e.metadata.is_readonly
+                is_readonly: force_readonly
+                    || e.metadata.is_readonly
                     || root.access_mode == StorageAccessMode::ReadOnly,
             }
         })
@@ -208,7 +215,7 @@ pub async fn browse_directory(
     let parent_path = vfs_path.parent().map(|p| p.as_str().to_string());
 
     Ok(Json(BrowseDirectoryResponse {
-        root_id: query.root_id,
+        root_id: root_id.to_string(),
         current_path: vfs_path.as_str().to_string(),
         parent_path,
         total_count: items.len(),
@@ -216,13 +223,34 @@ pub async fn browse_directory(
     }))
 }
 
-/// Query parameters for downloading a file (`FR-FIL-001`).
+/// Browses a directory in an enrolled storage root (`FR-FIL-001`).
+pub async fn browse_directory(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Query(query): Query<BrowseQueryParams>,
+) -> Result<Json<BrowseDirectoryResponse>, ApiErrorResponse> {
+    require_root_read(&state, session.account_id(), session.role(), &query.root_id)?;
+    if crate::routes::federation::is_federated_root_id(&query.root_id) {
+        return crate::routes::federation::proxy_federated_file_browse(
+            &state,
+            &query.root_id,
+            query.path.as_deref(),
+        )
+        .await;
+    }
+    browse_directory_inner(&state, &query.root_id, query.path.as_deref(), false).await
+}
+
+/// Query parameters for downloading or previewing a file (`FR-FIL-001`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct DownloadQueryParams {
     /// Storage root ID.
     pub root_id: String,
     /// Relative virtual file path.
     pub path: String,
+    /// When true, sets `Content-Disposition: inline` for browser previewing (PDF, text, media).
+    #[serde(default)]
+    pub inline: Option<bool>,
 }
 
 /// Streams a bounded byte range from a VFS file in 256 KB chunks to prevent OOM on large files.
@@ -274,15 +302,16 @@ fn ensure_upload_owner(
     Ok(())
 }
 
-/// Downloads a file with byte-range slicing (`FR-FIL-001`) supporting HTTP 206 Partial Content.
-pub async fn download_file(
-    State(state): State<AppState>,
-    _session: AuthenticatedSession,
-    headers: HeaderMap,
-    Query(query): Query<DownloadQueryParams>,
+/// Internal range-capable download helper shared by user downloads & federated export proxy.
+pub(crate) async fn download_file_inner(
+    state: &AppState,
+    root_id: &str,
+    path: &str,
+    inline: bool,
+    headers: &HeaderMap,
 ) -> Result<Response, ApiErrorResponse> {
-    let (vfs, _, _) = resolve_vfs_and_sandbox(&state, &query.root_id)?;
-    let vfs_path = VfsPath::new(&query.path).map_err(ApiErrorResponse::from)?;
+    let (vfs, _, _) = resolve_vfs_and_sandbox(state, root_id)?;
+    let vfs_path = VfsPath::new(path).map_err(ApiErrorResponse::from)?;
 
     let meta = vfs
         .metadata(&vfs_path)
@@ -347,8 +376,13 @@ pub async fn download_file(
         }
     }
 
-    // Full 200 OK streamed download
+    // Full 200 OK streamed download (supports inline preview via `?inline=true`)
     let body = stream_vfs_range(vfs, vfs_path, 0, total_size);
+    let disposition = if inline {
+        format!("inline; filename=\"{filename}\"")
+    } else {
+        format!("attachment; filename=\"{filename}\"")
+    };
 
     Ok((
         StatusCode::OK,
@@ -356,14 +390,39 @@ pub async fn download_file(
             (header::CONTENT_TYPE, &mime[..]),
             (header::ACCEPT_RANGES, "bytes"),
             (header::CONTENT_LENGTH, &total_size.to_string()[..]),
-            (
-                header::CONTENT_DISPOSITION,
-                &format!("attachment; filename=\"{filename}\"")[..],
-            ),
+            (header::CONTENT_DISPOSITION, &disposition[..]),
         ],
         body,
     )
         .into_response())
+}
+
+/// Downloads a file with byte-range slicing (`FR-FIL-001`) supporting HTTP 206 Partial Content.
+pub async fn download_file(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    headers: HeaderMap,
+    Query(query): Query<DownloadQueryParams>,
+) -> Result<Response, ApiErrorResponse> {
+    require_root_read(&state, session.account_id(), session.role(), &query.root_id)?;
+    if crate::routes::federation::is_federated_root_id(&query.root_id) {
+        return crate::routes::federation::proxy_federated_file_download(
+            &state,
+            &query.root_id,
+            &query.path,
+            query.inline.unwrap_or(false),
+            &headers,
+        )
+        .await;
+    }
+    download_file_inner(
+        &state,
+        &query.root_id,
+        &query.path,
+        query.inline.unwrap_or(false),
+        &headers,
+    )
+    .await
 }
 
 /// Query parameters for inspecting file metadata and checksum.
@@ -398,14 +457,15 @@ pub struct FileMetadataResponse {
     pub is_readonly: bool,
 }
 
-/// Queries metadata and BLAKE3 checksum for a file or directory (`FR-FIL-004`).
-pub async fn get_file_metadata(
-    State(state): State<AppState>,
-    _session: AuthenticatedSession,
-    Query(query): Query<MetadataQueryParams>,
+/// Internal metadata + BLAKE3 helper shared by user queries and federated export.
+pub(crate) async fn get_file_metadata_inner(
+    state: &AppState,
+    root_id: &str,
+    path: &str,
+    force_readonly: bool,
 ) -> Result<Json<FileMetadataResponse>, ApiErrorResponse> {
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &query.root_id)?;
-    let vfs_path = VfsPath::new(&query.path).map_err(ApiErrorResponse::from)?;
+    let (vfs, _, root) = resolve_vfs_and_sandbox(state, root_id)?;
+    let vfs_path = VfsPath::new(path).map_err(ApiErrorResponse::from)?;
 
     let meta = vfs
         .metadata(&vfs_path)
@@ -423,7 +483,7 @@ pub async fn get_file_metadata(
     let mime = guess_mime_type(&filename);
 
     Ok(Json(FileMetadataResponse {
-        root_id: query.root_id,
+        root_id: root_id.to_string(),
         path: vfs_path.as_str().to_string(),
         name: filename,
         file_type,
@@ -431,8 +491,28 @@ pub async fn get_file_metadata(
         modified_epoch_secs: meta.modified_at_utc_ms.unwrap_or(0) / 1000,
         blake3_hex,
         mime_type: mime,
-        is_readonly: meta.is_readonly || root.access_mode == StorageAccessMode::ReadOnly,
+        is_readonly: force_readonly
+            || meta.is_readonly
+            || root.access_mode == StorageAccessMode::ReadOnly,
     }))
+}
+
+/// Queries metadata and BLAKE3 checksum for a file or directory (`FR-FIL-004`).
+pub async fn get_file_metadata(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Query(query): Query<MetadataQueryParams>,
+) -> Result<Json<FileMetadataResponse>, ApiErrorResponse> {
+    require_root_read(&state, session.account_id(), session.role(), &query.root_id)?;
+    if crate::routes::federation::is_federated_root_id(&query.root_id) {
+        return crate::routes::federation::proxy_federated_file_metadata(
+            &state,
+            &query.root_id,
+            &query.path,
+        )
+        .await;
+    }
+    get_file_metadata_inner(&state, &query.root_id, &query.path, false).await
 }
 
 /// Request payload to initiate a chunked upload session (`FR-FIL-004`).
@@ -479,6 +559,13 @@ pub async fn init_upload(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (_, sandbox, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
 
     // Physical Root Ceiling check
@@ -598,6 +685,16 @@ pub async fn upload_chunk(
 ) -> Result<Json<UploadChunkResponse>, ApiErrorResponse> {
     ensure_upload_owner(&state, &upload_id, &session)?;
 
+    let upload_session = state.upload_manager.get(&upload_id).ok_or_else(|| {
+        ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
+    })?;
+    require_root_write(
+        &state,
+        session.account_id(),
+        session.role(),
+        &upload_session.root_id,
+    )?;
+
     let active = state.upload_manager.get(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
     })?;
@@ -650,6 +747,16 @@ pub async fn commit_upload(
 ) -> Result<Json<UploadCommitResponse>, ApiErrorResponse> {
     ensure_upload_owner(&state, &upload_id, &session)?;
 
+    let upload_session = state.upload_manager.get(&upload_id).ok_or_else(|| {
+        ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
+    })?;
+    require_root_write(
+        &state,
+        session.account_id(),
+        session.role(),
+        &upload_session.root_id,
+    )?;
+
     let active = state.upload_manager.remove(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
     })?;
@@ -674,6 +781,9 @@ pub async fn commit_upload(
         .mutation_engine
         .commit_staging_session(active.staging_session)
         .map_err(ApiErrorResponse::from)?;
+    state
+        .storage_analytics_cache
+        .invalidate_root(&upload_session.root_id);
 
     info!(
         upload_id = %upload_id,
@@ -697,6 +807,16 @@ pub async fn abort_upload(
     Path(upload_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
     ensure_upload_owner(&state, &upload_id, &session)?;
+
+    let upload_session = state.upload_manager.get(&upload_id).ok_or_else(|| {
+        ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
+    })?;
+    require_root_write(
+        &state,
+        session.account_id(),
+        session.role(),
+        &upload_session.root_id,
+    )?;
 
     let active = state.upload_manager.remove(&upload_id).ok_or_else(|| {
         ApiErrorResponse::not_found(format!("Upload session '{upload_id}' not found"))
@@ -739,6 +859,13 @@ pub async fn create_directory(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
@@ -787,6 +914,13 @@ pub async fn delete_entry(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
@@ -812,6 +946,7 @@ pub async fn delete_entry(
             .await
             .map_err(ApiErrorResponse::from)?;
     }
+    state.storage_analytics_cache.invalidate_root(&req.root_id);
 
     Ok(Json(json!({
         "status": "deleted",
@@ -843,6 +978,13 @@ pub async fn rename_entry(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
@@ -859,6 +1001,7 @@ pub async fn rename_entry(
     vfs.rename(&from_vfs, &to_vfs)
         .await
         .map_err(ApiErrorResponse::from)?;
+    state.storage_analytics_cache.invalidate_root(&req.root_id);
 
     Ok(Json(json!({
         "status": "renamed",
@@ -891,6 +1034,13 @@ pub async fn copy_entry(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
@@ -907,11 +1057,359 @@ pub async fn copy_entry(
     vfs.copy(&from_vfs, &to_vfs)
         .await
         .map_err(ApiErrorResponse::from)?;
+    state.storage_analytics_cache.invalidate_root(&req.root_id);
 
     Ok(Json(json!({
         "status": "copied",
         "from": from_vfs.as_str(),
         "to": to_vfs.as_str(),
+    })))
+}
+
+/// Transfer operation mode for cross-folder/cross-root drag-and-drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferMode {
+    /// Duplicate source file or directory tree to destination.
+    Copy,
+    /// Transfer source file or directory tree to destination and delete source upon success.
+    Move,
+}
+
+/// Request payload for copying or moving an entry across folders or enrolled storage roots (`Subphase 5.1.1`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TransferFileRequest {
+    /// Source storage root ID.
+    pub source_root_id: String,
+    /// Source virtual path.
+    pub source_path: String,
+    /// Destination storage root ID (may match `source_root_id` or differ for cross-root transfers).
+    pub dest_root_id: String,
+    /// Destination virtual path.
+    pub dest_path: String,
+    /// Operation mode (`"copy"` or `"move"`).
+    pub mode: TransferMode,
+}
+
+fn join_vfs_child(parent: &VfsPath, name: &str) -> Result<VfsPath, ApiErrorResponse> {
+    let raw = if parent.as_str() == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", parent.as_str())
+    };
+    VfsPath::new(&raw).map_err(ApiErrorResponse::from)
+}
+
+async fn measure_vfs_tree_bytes(
+    vfs: &LocalFileSystemVfs,
+    root_path: &VfsPath,
+    file_type: VfsFileType,
+) -> Result<u64, ApiErrorResponse> {
+    if file_type == VfsFileType::File {
+        let meta = vfs
+            .metadata(root_path)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        return Ok(meta.size_bytes);
+    }
+    let mut total = 0u64;
+    let mut stack = vec![root_path.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = vfs.read_dir(&dir).await.map_err(ApiErrorResponse::from)?;
+        for entry in entries {
+            if entry.name == ".umh-staging" || entry.name == ".umh-versions" {
+                continue;
+            }
+            let child = join_vfs_child(&dir, &entry.name)?;
+            if entry.metadata.file_type == VfsFileType::Directory {
+                stack.push(child);
+            } else {
+                total = total.saturating_add(entry.metadata.size_bytes);
+            }
+        }
+    }
+    Ok(total)
+}
+
+async fn stream_copy_single_file(
+    src_vfs: &LocalFileSystemVfs,
+    src_path: &VfsPath,
+    dst_vfs: &LocalFileSystemVfs,
+    dst_path: &VfsPath,
+    size_bytes: u64,
+) -> Result<(), ApiErrorResponse> {
+    if let Some(parent) = dst_path.parent() {
+        if parent.as_str() != "/" {
+            dst_vfs
+                .create_dir(&parent, true)
+                .await
+                .map_err(ApiErrorResponse::from)?;
+        }
+    }
+    const CHUNK: usize = 256 * 1024;
+    if size_bytes == 0 {
+        dst_vfs
+            .write_chunk(dst_path, 0, &[])
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        return Ok(());
+    }
+    let mut offset = 0u64;
+    while offset < size_bytes {
+        let to_read = (size_bytes - offset).min(CHUNK as u64) as usize;
+        let bytes = src_vfs
+            .read_range(src_path, offset, to_read)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        if bytes.is_empty() {
+            break;
+        }
+        dst_vfs
+            .write_chunk(dst_path, offset, &bytes)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        offset += bytes.len() as u64;
+    }
+    dst_vfs
+        .truncate(dst_path, offset)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    Ok(())
+}
+
+async fn copy_vfs_tree(
+    src_vfs: &LocalFileSystemVfs,
+    dst_vfs: &LocalFileSystemVfs,
+    src_root: &VfsPath,
+    dst_root: &VfsPath,
+) -> Result<(usize, u64), ApiErrorResponse> {
+    let meta = src_vfs
+        .metadata(src_root)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    if meta.file_type == VfsFileType::File {
+        stream_copy_single_file(src_vfs, src_root, dst_vfs, dst_root, meta.size_bytes).await?;
+        return Ok((1, meta.size_bytes));
+    }
+
+    dst_vfs
+        .create_dir(dst_root, true)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    let mut files_count = 0usize;
+    let mut bytes_count = 0u64;
+    let mut stack = vec![(src_root.clone(), dst_root.clone())];
+
+    while let Some((src_dir, dst_dir)) = stack.pop() {
+        let entries = src_vfs
+            .read_dir(&src_dir)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        for entry in entries {
+            if entry.name == ".umh-staging" || entry.name == ".umh-versions" {
+                continue;
+            }
+            let src_child = join_vfs_child(&src_dir, &entry.name)?;
+            let dst_child = join_vfs_child(&dst_dir, &entry.name)?;
+            if entry.metadata.file_type == VfsFileType::Directory {
+                dst_vfs
+                    .create_dir(&dst_child, true)
+                    .await
+                    .map_err(ApiErrorResponse::from)?;
+                stack.push((src_child, dst_child));
+            } else {
+                stream_copy_single_file(
+                    src_vfs,
+                    &src_child,
+                    dst_vfs,
+                    &dst_child,
+                    entry.metadata.size_bytes,
+                )
+                .await?;
+                files_count += 1;
+                bytes_count = bytes_count.saturating_add(entry.metadata.size_bytes);
+            }
+        }
+    }
+    Ok((files_count, bytes_count))
+}
+
+/// Transfers (copies or moves) a file or directory across folders or storage roots (`POST /api/v1/files/transfer`).
+///
+/// Enforces source root Read ACL, destination root Write ACL + ReadOnly ceiling, source Write ACL +
+/// ReadOnly ceiling when `mode == move`, strict path sandbox containment on both roots, and destination quota.
+pub async fn transfer_entry(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Json(req): Json<TransferFileRequest>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    if session.claims.role == AccountRole::GuestUser {
+        return Err(ApiErrorResponse::forbidden(
+            "GUEST_FORBIDDEN",
+            "Guest accounts cannot copy or move files",
+        ));
+    }
+
+    if crate::routes::federation::is_federated_root_id(&req.dest_root_id)
+        || crate::routes::federation::is_federated_root_id(&req.source_root_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Cross-node mutations on federated roots are disallowed; remote nodes are read-only",
+        ));
+    }
+
+    require_root_read(
+        &state,
+        session.account_id(),
+        session.role(),
+        &req.source_root_id,
+    )?;
+    require_root_write(
+        &state,
+        session.account_id(),
+        session.role(),
+        &req.dest_root_id,
+    )?;
+
+    let (src_vfs, _, src_root) = resolve_vfs_and_sandbox(&state, &req.source_root_id)?;
+    let (dst_vfs, _, dst_root) = resolve_vfs_and_sandbox(&state, &req.dest_root_id)?;
+
+    if dst_root.access_mode == StorageAccessMode::ReadOnly
+        || dst_root.status == StorageRootStatus::ReadOnlyLocked
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "READ_ONLY_VIOLATION",
+            format!("Destination root '{}' is read-only", dst_root.name),
+        ));
+    }
+
+    if req.mode == TransferMode::Move {
+        require_root_write(
+            &state,
+            session.account_id(),
+            session.role(),
+            &req.source_root_id,
+        )?;
+        if src_root.access_mode == StorageAccessMode::ReadOnly
+            || src_root.status == StorageRootStatus::ReadOnlyLocked
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "READ_ONLY_VIOLATION",
+                format!(
+                    "Source root '{}' is read-only and cannot be moved from",
+                    src_root.name
+                ),
+            ));
+        }
+    }
+
+    let src_vfs_path = VfsPath::new(&req.source_path).map_err(ApiErrorResponse::from)?;
+    let dst_vfs_path = VfsPath::new(&req.dest_path).map_err(ApiErrorResponse::from)?;
+    if src_vfs_path.as_str() == "/" {
+        return Err(ApiErrorResponse::bad_request(
+            "Cannot copy or move the root directory itself",
+        ));
+    }
+
+    if req.source_root_id == req.dest_root_id {
+        if src_vfs_path.as_str() == dst_vfs_path.as_str() {
+            return Err(ApiErrorResponse::bad_request(
+                "Source and destination paths are identical",
+            ));
+        }
+        let nested_prefix = format!("{}/", src_vfs_path.as_str());
+        if dst_vfs_path.as_str().starts_with(&nested_prefix) {
+            return Err(ApiErrorResponse::bad_request(
+                "Cannot copy or move a folder inside itself",
+            ));
+        }
+    }
+
+    let src_meta = src_vfs
+        .metadata(&src_vfs_path)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+
+    let total_bytes = measure_vfs_tree_bytes(&src_vfs, &src_vfs_path, src_meta.file_type).await?;
+    if !(req.source_root_id == req.dest_root_id && req.mode == TransferMode::Move) {
+        if let Some(quota) = dst_root.quota_bytes {
+            if dst_root.used_bytes.saturating_add(total_bytes) > quota {
+                return Err(ApiErrorResponse::forbidden(
+                    "STORAGE_QUOTA_EXCEEDED",
+                    format!(
+                        "Transfer of {} bytes exceeds quota on '{}'",
+                        total_bytes, dst_root.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    let (files_transferred, bytes_transferred) = if req.source_root_id == req.dest_root_id {
+        if let Some(parent) = dst_vfs_path.parent() {
+            if parent.as_str() != "/" {
+                dst_vfs
+                    .create_dir(&parent, true)
+                    .await
+                    .map_err(ApiErrorResponse::from)?;
+            }
+        }
+        match req.mode {
+            TransferMode::Move => {
+                src_vfs
+                    .rename(&src_vfs_path, &dst_vfs_path)
+                    .await
+                    .map_err(ApiErrorResponse::from)?;
+                (
+                    usize::from(src_meta.file_type == VfsFileType::File).max(1),
+                    total_bytes,
+                )
+            }
+            TransferMode::Copy => {
+                copy_vfs_tree(&src_vfs, &dst_vfs, &src_vfs_path, &dst_vfs_path).await?
+            }
+        }
+    } else {
+        let res = copy_vfs_tree(&src_vfs, &dst_vfs, &src_vfs_path, &dst_vfs_path).await?;
+        if req.mode == TransferMode::Move {
+            if src_meta.file_type == VfsFileType::Directory {
+                src_vfs
+                    .delete_dir(&src_vfs_path, true)
+                    .await
+                    .map_err(ApiErrorResponse::from)?;
+            } else {
+                src_vfs
+                    .delete_file(&src_vfs_path)
+                    .await
+                    .map_err(ApiErrorResponse::from)?;
+            }
+        }
+        res
+    };
+
+    state.storage_analytics_cache.invalidate_all();
+
+    info!(
+        mode = ?req.mode,
+        src_root = %req.source_root_id,
+        from = %src_vfs_path.as_str(),
+        dst_root = %req.dest_root_id,
+        to = %dst_vfs_path.as_str(),
+        files = files_transferred,
+        bytes = bytes_transferred,
+        "VFS transfer completed cleanly"
+    );
+
+    Ok(Json(json!({
+        "status": if req.mode == TransferMode::Move { "moved" } else { "copied" },
+        "mode": req.mode,
+        "source_root_id": req.source_root_id,
+        "from": src_vfs_path.as_str(),
+        "dest_root_id": req.dest_root_id,
+        "to": dst_vfs_path.as_str(),
+        "files_transferred": files_transferred,
+        "bytes_transferred": bytes_transferred,
     })))
 }
 
@@ -927,9 +1425,10 @@ pub struct VersionsQueryParams {
 /// Lists historical archived revisions of a file (`AMB-03`).
 pub async fn list_file_versions(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Query(query): Query<VersionsQueryParams>,
 ) -> Result<Json<Vec<FileVersionRecord>>, ApiErrorResponse> {
+    require_root_read(&state, session.account_id(), session.role(), &query.root_id)?;
     let (_, sandbox, root) = resolve_vfs_and_sandbox(&state, &query.root_id)?;
     let vfs_path = VfsPath::new(&query.path).map_err(ApiErrorResponse::from)?;
     let mutation = resolve_mutation_engine(sandbox, &root);
@@ -964,6 +1463,13 @@ pub async fn restore_file_version(
         ));
     }
 
+    if crate::routes::federation::is_federated_root_id(&req.root_id) {
+        return Err(ApiErrorResponse::forbidden(
+            "FEDERATION_READ_ONLY",
+            "Remote federated storage roots are strictly read-only",
+        ));
+    }
+    require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
     let (_, sandbox, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
@@ -1016,7 +1522,7 @@ pub struct SearchFilesResponse {
 /// Recursively searches files across directory trees beneath storage roots (`FR-FIL-005`).
 pub async fn search_files(
     State(state): State<AppState>,
-    _session: AuthenticatedSession,
+    session: AuthenticatedSession,
     Query(query): Query<SearchFilesQueryParams>,
 ) -> Result<Json<SearchFilesResponse>, ApiErrorResponse> {
     let q_lower = query.q.trim().to_lowercase();
@@ -1028,6 +1534,7 @@ pub async fn search_files(
 
     let roots_to_search: Vec<StorageRootView> = if let Some(ref rid) = query.root_id {
         if let Some(r) = state.storage_manager.get_root(rid) {
+            require_root_read(&state, session.account_id(), session.role(), rid)?;
             vec![r]
         } else {
             return Err(ApiErrorResponse::not_found(format!(
@@ -1035,7 +1542,12 @@ pub async fn search_files(
             )));
         }
     } else {
-        state.storage_manager.list_roots()
+        state
+            .storage_manager
+            .list_roots()
+            .into_iter()
+            .filter(|r| can_read_root(&state, session.account_id(), session.role(), &r.root_id))
+            .collect()
     };
 
     let mut matches = Vec::new();

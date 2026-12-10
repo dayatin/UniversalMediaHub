@@ -13,11 +13,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::str::FromStr;
+use std::time::Duration;
 use tracing::{error, info};
 use umh_core::logging::{init_tracing, LoggingConfig};
 use umh_networking::relay::{RelayConfig, RelayServer};
+
+fn run_relay_healthcheck(control_port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], control_port));
+    TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok()
+}
 
 fn parse_env_var<T: FromStr>(key: &str, alt_key: &str, default: T) -> T {
     std::env::var(key)
@@ -29,6 +35,15 @@ fn parse_env_var<T: FromStr>(key: &str, alt_key: &str, default: T) -> T {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if std::env::args().any(|a| a == "--healthcheck") {
+        let control_port: u16 = parse_env_var("RELAY_CONTROL_PORT", "UMH_RELAY_CONTROL_PORT", 9090);
+        if run_relay_healthcheck(control_port) {
+            std::process::exit(0);
+        }
+        eprintln!("umh-relay healthcheck failed on 127.0.0.1:{control_port}");
+        std::process::exit(1);
+    }
+
     // 1. Initialize structured zero-PII logging
     let logging_config = LoggingConfig {
         env_filter: std::env::var("RUST_LOG").unwrap_or_else(|_| "info,umh=debug".to_string()),
@@ -87,4 +102,19 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sy
 
     info!("Relay server cleanly shutdown. Goodbye.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_relay_healthcheck;
+    use std::net::TcpListener;
+
+    #[test]
+    fn relay_healthcheck_detects_listening_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(run_relay_healthcheck(port));
+        drop(listener);
+        assert!(!run_relay_healthcheck(1));
+    }
 }

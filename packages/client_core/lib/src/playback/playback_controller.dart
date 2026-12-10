@@ -35,6 +35,7 @@ class PlaybackController {
 
   Future<bool> startPlayback({
     required String mediaId,
+    String versionId = 'v1',
     int startPositionSeconds = 0,
     int durationSeconds = 0,
     int maxBitrateBps = 8000000,
@@ -43,28 +44,38 @@ class PlaybackController {
     try {
       _decision = await apiClient.evaluatePlaybackDecision(
         mediaId: mediaId,
+        versionId: versionId,
         maxBitrateBps: maxBitrateBps,
         clientCodec: clientCodec,
       );
 
       _session = await apiClient.startStreamingSession(
         mediaId: mediaId,
+        versionId: versionId,
         startPositionSeconds: startPositionSeconds,
+        durationSeconds: durationSeconds > 0 ? durationSeconds : null,
+        maxBitrateBps: maxBitrateBps,
       );
 
+      final directPath = _session!.directStreamUrl ?? _decision!.directStreamUrl;
+      final hlsPath = _session!.masterPlaylistUrl ?? _decision!.hlsMasterPlaylistUrl;
       String streamUrl;
-      if (_decision!.strategy == PlaybackStrategy.directPlay && _decision!.directStreamUrl != null) {
-        streamUrl = '${apiClient.currentBaseUrl}${_decision!.directStreamUrl}';
+      if (_decision!.strategy == PlaybackStrategy.directPlay && directPath != null) {
+        streamUrl = apiClient.resolvePlaybackUri(directPath);
+      } else if (hlsPath != null) {
+        streamUrl = apiClient.resolvePlaybackUri(hlsPath);
       } else {
-        streamUrl = apiClient.getHlsMasterPlaylistUrl(_session!.sessionId);
+        streamUrl = apiClient.getHlsMasterPlaylistUrl(_session!.sessionId, includeTokenQuery: true);
       }
 
-      await bridge.loadSource(
+      await bridge.loadSourceWithHeaders(
         streamUrl,
+        httpHeaders: apiClient.playbackHttpHeaders(),
         strategy: _decision!.strategy,
         startPositionSeconds: startPositionSeconds,
       );
 
+      _lastReportedPositionSeconds = startPositionSeconds;
       await bridge.play();
       _startHeartbeatTimer();
       return true;

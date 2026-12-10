@@ -363,4 +363,106 @@ describe('StorageStore (Svelte 5 Runes Reactive Store)', () => {
 		expect(storage.roots[0].used_bytes).toBe(250);
 		expect(storage.degradedRoots.length).toBe(1);
 	});
+
+	it('calls per-root ACL REST endpoints (listRootAcls, upsertRootAcl, deleteRootAcl)', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => [
+					{
+						grant_id: 'acl_1',
+						root_id: 'r1',
+						principal_type: 'account',
+						principal_id: 'acc_alice',
+						permission: 'read_only',
+						created_at: 1700000000,
+						updated_at: 1700000000
+					}
+				]
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({
+					grant_id: 'acl_1',
+					root_id: 'r1',
+					principal_type: 'account',
+					principal_id: 'acc_alice',
+					permission: 'read_write',
+					created_at: 1700000000,
+					updated_at: 1700000001
+				})
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ root_id: 'r1', deleted: true })
+			});
+		vi.stubGlobal('fetch', fetchMock);
+
+		const grants = await storageApi.listRootAcls('r1');
+		expect(grants).toHaveLength(1);
+		expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/storage/roots/r1/acl');
+
+		const updated = await storageApi.upsertRootAcl('r1', {
+			principal_type: 'account',
+			principal_id: 'acc_alice',
+			permission: 'read_write'
+		});
+		expect(updated.permission).toBe('read_write');
+		expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/storage/roots/r1/acl');
+
+		const deleted = await storageApi.deleteRootAcl('r1', 'account', 'acc_alice');
+		expect(deleted.deleted).toBe(true);
+		expect(fetchMock.mock.calls[2][0]).toBe('/api/v1/storage/roots/r1/acl/account/acc_alice');
+	});
+
+	it('calls GET /api/v1/storage/analytics and POST /api/v1/storage/analytics/refresh', async () => {
+		const mockAnalytics = {
+			generated_at_epoch_secs: 1700001000,
+			cache_hit: true,
+			compute_ms: 4,
+			summary: {
+				total_roots: 1,
+				physical_volumes_count: 1,
+				physical_total_bytes: 2_000_000_000_000,
+				physical_used_bytes: 500_000_000_000,
+				physical_available_bytes: 1_500_000_000_000,
+				tree_used_bytes: 12_000_000,
+				total_files: 3,
+				total_dirs: 1,
+				duplicate_groups: 0,
+				duplicate_files: 0,
+				reclaimable_bytes: 0
+			},
+			physical_volumes: [],
+			roots: [],
+			categories: [],
+			largest_files: [],
+			duplicate_candidates: []
+		};
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => mockAnalytics
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				status: 200,
+				json: async () => ({ ...mockAnalytics, cache_hit: false })
+			});
+		vi.stubGlobal('fetch', fetchMock);
+
+		const a1 = await storageApi.getAnalytics();
+		expect(a1.cache_hit).toBe(true);
+		expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/storage/analytics');
+
+		const a2 = await storageApi.refreshAnalytics();
+		expect(a2.cache_hit).toBe(false);
+		expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/storage/analytics/refresh');
+	});
 });

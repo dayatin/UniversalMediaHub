@@ -153,5 +153,123 @@ Opening Title Card
 
       await controller.dispose();
     });
+
+    test('Parses live Rust EvaluateDecisionResponse and StartSessionResponse DirectPlay MKV HEVC', () async {
+      Map<String, dynamic>? capturedDecisionBody;
+      Map<String, dynamic>? capturedSessionBody;
+      Map<String, dynamic>? capturedProgressBody;
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/api/v1/streaming/decision') {
+          capturedDecisionBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'decision': {'DirectPlay': {'container': 'mkv'}},
+              'category': 'DirectPlay',
+              'consumes_transcode_slot': false,
+              'is_direct_play': true,
+              'is_remux': false,
+              'is_audio_transcode': false,
+              'is_full_transcode': false,
+              'effective_bitrate_kbps': 18500,
+            }),
+            200,
+          );
+        } else if (request.url.path == '/api/v1/streaming/sessions') {
+          capturedSessionBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'session_id': 'sess-dp-42',
+              'media_id': 'med-hevc-4k',
+              'version_id': 'v1',
+              'decision': {'DirectPlay': {'container': 'mkv'}},
+              'master_playlist_url': null,
+              'direct_stream_url': '/api/v1/streaming/direct/med-hevc-4k/v1',
+              'bitrate_kbps': 18500,
+              'duration_secs': 5400,
+              'audio_streams': [
+                {
+                  'stream_index': 1,
+                  'codec': 'Eac3',
+                  'channels': 6,
+                  'language': 'eng',
+                  'title': 'English 5.1 E-AC-3',
+                  'is_default': true,
+                },
+                {
+                  'stream_index': 2,
+                  'codec': 'Aac',
+                  'channels': 2,
+                  'language': 'jpn',
+                  'title': 'Japanese Stereo',
+                  'is_default': false,
+                },
+              ],
+              'subtitle_streams': [
+                {
+                  'stream_index': 3,
+                  'language': 'eng',
+                  'title': 'English SDH',
+                  'is_default': true,
+                  'is_forced': false,
+                }
+              ],
+              'selected_audio_index': 1,
+              'selected_subtitle_index': null,
+              'start_offset_secs': 120.0,
+            }),
+            200,
+          );
+        } else if (request.url.path == '/api/v1/media/watch-history/progress') {
+          capturedProgressBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response('{"status":"saved"}', 200);
+        } else if (request.method == 'DELETE' && request.url.path == '/api/v1/streaming/sessions/sess-dp-42') {
+          return http.Response('{"status":"terminated"}', 200);
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final apiClient = ApiClient(
+        baseUrl: 'http://127.0.0.1:8080',
+        accessToken: 'jwt-test-token',
+        httpClient: mockClient,
+      );
+      final bridge = SimulatedPlaybackBridge();
+      final controller = PlaybackController(apiClient: apiClient, bridge: bridge);
+
+      await controller.initialize();
+      final ok = await controller.startPlayback(
+        mediaId: 'med-hevc-4k',
+        startPositionSeconds: 120,
+        durationSeconds: 5400,
+      );
+
+      expect(ok, isTrue);
+      expect(capturedDecisionBody?['client_profile']?['platform'], equals('DesktopMpv'));
+      expect(capturedSessionBody?['version_id'], equals('v1'));
+      expect(capturedSessionBody?['start_secs'], equals(120.0));
+      expect(controller.decision?.strategy, equals(PlaybackStrategy.directPlay));
+      expect(controller.session?.audioStreams, hasLength(2));
+      expect(controller.session?.subtitleStreams, hasLength(1));
+      expect(
+        bridge.loadedUrl,
+        equals('http://127.0.0.1:8080/api/v1/streaming/direct/med-hevc-4k/v1?token=jwt-test-token'),
+      );
+
+      await controller.stop();
+      expect(capturedProgressBody?['position_secs'], equals(120.0));
+      expect(capturedProgressBody?['duration_secs'], equals(3600.0));
+      await controller.dispose();
+    });
+  });
+
+  group('MediaKitPlaybackBridge & PlayerNotifier', () {
+    test('MediaKitPlaybackBridge exposes initial hardware telemetry state', () {
+      final bridge = MediaKitPlaybackBridge();
+      expect(bridge.engineType, equals(PlaybackEngineType.mediaKit));
+      expect(bridge.currentTelemetry.hardwareAccelerated, isTrue);
+      expect(bridge.currentTelemetry.hwdecMode, equals('auto-safe'));
+      expect(bridge.currentStatus, equals(PlaybackStatus.idle));
+    });
   });
 }

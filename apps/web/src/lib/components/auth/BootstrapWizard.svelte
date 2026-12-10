@@ -64,7 +64,7 @@
 			</svg>
 		</div>
 		<h2 class="text-2xl font-bold tracking-tight text-ink">Initial Host Setup Wizard</h2>
-		<p class="text-xs text-ink-muted">Redeem your one-time bootstrap token (FR-IAM-001) to create the primary SuperAdmin account</p>
+		<p class="text-xs text-ink-muted">Redeem your one-time bootstrap token to create the primary SuperAdmin account</p>
 	</div>
 
 	<!-- Info Banner -->

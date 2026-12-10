@@ -31,6 +31,7 @@ class _MobileShellState extends ConsumerState<MobileShell> {
       ref.read(authNotifierProvider.notifier).initialize();
       ref.read(mediaNotifierProvider.notifier).loadAll();
       ref.read(storageNotifierProvider.notifier).loadRoots();
+      ref.read(offlineModeProvider.notifier).initialize();
     });
   }
 
@@ -94,9 +95,19 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                     ),
                     const VerticalDivider(thickness: 1, width: 1, color: AppTheme.surfaceLight),
                     Expanded(
-                      child: IndexedStack(
-                        index: _currentIndex,
-                        children: _screens,
+                      child: Column(
+                        children: [
+                          OfflineStatusBanner(
+                            accentColor: AppTheme.accent,
+                            onOpenDownloads: () => setState(() => _currentIndex = 3),
+                          ),
+                          Expanded(
+                            child: IndexedStack(
+                              index: _currentIndex,
+                              children: _screens,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -106,9 +117,19 @@ class _MobileShellState extends ConsumerState<MobileShell> {
           }
 
           return Scaffold(
-            body: IndexedStack(
-              index: _currentIndex,
-              children: _screens,
+            body: Column(
+              children: [
+                OfflineStatusBanner(
+                  accentColor: AppTheme.accent,
+                  onOpenDownloads: () => setState(() => _currentIndex = 3),
+                ),
+                Expanded(
+                  child: IndexedStack(
+                    index: _currentIndex,
+                    children: _screens,
+                  ),
+                ),
+              ],
             ),
             bottomNavigationBar: BottomNavigationBar(
             currentIndex: _currentIndex,

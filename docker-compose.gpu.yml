@@ -1,0 +1,86 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Hardware GPU Transcoding Compose Override
+#
+# Usage:
+#   Intel QSV / AMD VA-API (/dev/dri):
+#     docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+#   NVIDIA NVENC (Container Toolkit):
+#     docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile nvidia up -d umh-host-nvidia
+#
+# Non-root permissions (NFR-SEC-001):
+#   Pass your host's `video` and `render` GIDs (`getent group video render`) via
+#   VIDEO_GID and RENDER_GID in `.env` so non-root UID 10001 accesses `/dev/dri`.
+# ==============================================================================
+
+services:
+  umh-host:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${VIDEO_GID:-44}"
+      - "${RENDER_GID:-109}"
+    environment:
+      - UMH_HW_ACCEL=${UMH_HW_ACCEL:-qsv}
+      - UMH_MAX_TRANSCODE_CONCURRENCY=${UMH_MAX_TRANSCODE_CONCURRENCY:-2}
+      - LIBVA_DRIVER_NAME=${LIBVA_DRIVER_NAME:-iHD}
+
+  # Optional dedicated NVIDIA NVENC service definition (enable with `--profile nvidia`)
+  umh-host-nvidia:
+    container_name: umh-host-nvidia
+    profiles: ["nvidia"]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.host
+    image: ${UMH_HOST_IMAGE:-ghcr.io/universalmediahub/umh-host:latest}
+    user: "${UMH_UID:-10001}:${UMH_GID:-10001}"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "${UMH_HOST_PORT:-8080}:8080"
+      - "${UMH_HOST_HTTPS_PORT:-8443}:8443"
+    environment:
+      - UMH_DATA_DIR=/data
+      - UMH_ARTWORK_DIR=/data/artwork
+      - UMH_STORAGE_DIR=/storage
+      - UMH_CACHE_DIR=/cache
+      - UMH_BIND_ADDR=0.0.0.0:8080
+      - UMH_ROLE=${UMH_ROLE:-PrimaryHub}
+      - UMH_HW_ACCEL=nvenc
+      - UMH_MAX_TRANSCODE_CONCURRENCY=${UMH_MAX_TRANSCODE_CONCURRENCY:-3}
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+    volumes:
+      - type: bind
+        source: ${UMH_HOST_DATA_DIR:-./data/host}
+        target: /data
+      - type: bind
+        source: ${UMH_HOST_STORAGE_DIR:-./storage}
+        target: /storage
+        read_only: ${UMH_STORAGE_READ_ONLY:-false}
+      - type: volume
+        source: transcode_cache
+        target: /cache/transcode
+    deploy:
+      resources:
+        limits:
+          memory: ${UMH_HOST_MEMORY_LIMIT:-2048M}
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, video, compute, utility]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/umh-host", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - umh-net

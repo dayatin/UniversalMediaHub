@@ -8,6 +8,7 @@
 	import LoginForm from './auth/LoginForm.svelte';
 	import BootstrapWizard from './auth/BootstrapWizard.svelte';
 	import ProfileSwitcher from './auth/ProfileSwitcher.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { wsClient } from '$lib/api/ws';
 	import type { WsConnectionStatus } from '$lib/types/events';
@@ -29,12 +30,16 @@
 	let isLoginOpen = $state(false);
 	let isBootstrapOpen = $state(false);
 	let isProfileSwitcherOpen = $state(false);
+	let isSyncBannerDismissed = $state(false);
 	let wsStatus = $state<WsConnectionStatus>(wsClient.getStatus());
 
 	$effect(() => {
 		auth.init();
 		const unsub = wsClient.onStatusChange((s) => {
 			wsStatus = s;
+			if (s.state === 'authenticated' || s.state === 'connected') {
+				isSyncBannerDismissed = false;
+			}
 		});
 		return unsub;
 	});
@@ -55,12 +60,19 @@
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="min-h-screen flex flex-col bg-canvas text-ink font-sans selection:bg-accent selection:text-accent-ink pb-[calc(4.25rem+env(safe-area-inset-bottom))] md:pb-0">
+	<a
+		href="#main-content"
+		class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:px-3.5 focus:py-2 focus:rounded-xl focus:bg-accent focus:text-accent-ink focus:text-xs focus:font-bold focus:shadow-lg"
+	>
+		Skip to main content
+	</a>
 	<!-- Top Sticky Application Header -->
 	<Header
 		{activeTab}
 		nodeRole="Primary Hub (Hybrid)"
 		version="v0.1.0"
 		onOpenLogin={() => (isLoginOpen = true)}
+		onOpenBootstrap={() => (isBootstrapOpen = true)}
 		onSelectTab={handleSelectTab}
 		onOpenCommandPalette={() => (isCommandPaletteOpen = true)}
 	/>
@@ -78,6 +90,46 @@
 
 		<!-- Main Workspace Content -->
 		<div class="flex-1 min-w-0 flex flex-col overflow-y-auto overflow-x-hidden">
+			{#if auth.isAuthenticated && !isSyncBannerDismissed && (wsStatus.state === 'disconnected' || wsStatus.state === 'revoked')}
+				<div class="bg-amber-500/10 border-b border-amber-500/30 px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-2 text-amber-800 dark:text-amber-200">
+						<span class="w-2 h-2 rounded-full shrink-0 {wsStatus.state === 'revoked' ? 'bg-red-500' : 'bg-amber-500'}"></span>
+						{#if wsStatus.state === 'revoked'}
+							<span>Your session was revoked or expired. Sign in again to restore library access and sync.</span>
+						{:else}
+							<span>Signed in as <strong>{auth.account?.username ?? 'user'}</strong> — real-time sync connection is paused.</span>
+						{/if}
+					</div>
+					<div class="flex items-center gap-2 shrink-0">
+						{#if wsStatus.state === 'revoked'}
+							<button
+								type="button"
+								onclick={() => (isLoginOpen = true)}
+								class="px-2.5 py-1 rounded-lg bg-accent text-accent-ink font-semibold hover:bg-accent-hover transition-colors"
+							>
+								Sign In
+							</button>
+						{:else}
+							<button
+								type="button"
+								onclick={() => wsClient.connect()}
+								class="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400 transition-colors"
+							>
+								Reconnect Sync
+							</button>
+							<button
+								type="button"
+								onclick={() => (isSyncBannerDismissed = true)}
+								aria-label="Dismiss sync notice"
+								class="px-1.5 py-1 text-ink-muted hover:text-ink"
+							>
+								Dismiss
+							</button>
+						{/if}
+					</div>
+				</div>
+			{/if}
+
 			<div class="flex-1">
 				{#if children}
 					{@render children()}
@@ -86,19 +138,33 @@
 
 			<!-- Universal Status Bar & Footer -->
 			<footer class="border-t border-edge bg-surface-inset px-4 py-3 text-xs text-ink-muted flex flex-col sm:flex-row items-center justify-between gap-3">
-				<div class="flex items-center gap-3">
+				<div class="flex flex-wrap items-center gap-3">
 					<span class="font-medium text-ink">Universal Media Hub (UMH)</span>
 					<span class="text-ink-muted">•</span>
 					<span class="text-[11px] text-ink-muted">Node: Primary Hub</span>
 					<span class="text-ink-muted">•</span>
-					{#if wsStatus.lastPingLatencyMs !== null}
+					{#if wsStatus.state === 'authenticated' || wsStatus.state === 'connected'}
 						<Badge variant="success" size="sm">
-							WS Latency: {wsStatus.lastPingLatencyMs}ms
+							{wsStatus.lastPingLatencyMs !== null
+								? `Sync Live (${wsStatus.lastPingLatencyMs}ms)`
+								: 'Sync Live'}
 						</Badge>
+					{:else if wsStatus.state === 'connecting'}
+						<Badge variant="warning" size="sm">
+							Connecting Sync{wsStatus.reconnectAttempts > 0 ? ` (#${wsStatus.reconnectAttempts})` : '...'}
+						</Badge>
+					{:else if wsStatus.state === 'revoked'}
+						<Badge variant="danger" size="sm">Session Expired</Badge>
+					{:else if auth.isAuthenticated}
+						<button
+							type="button"
+							onclick={() => wsClient.connect()}
+							class="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-500/25 transition-colors"
+						>
+							Sync Paused · Reconnect
+						</button>
 					{:else}
-						<Badge variant="neutral" size="sm">
-							Connected
-						</Badge>
+						<Badge variant="neutral" size="sm">Guest Session</Badge>
 					{/if}
 				</div>
 
@@ -135,7 +201,13 @@
 
 	<!-- Login Modal Dialog -->
 	{#if isLoginOpen}
-		<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+		<div
+			class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Sign In"
+			use:focusTrap={{ onClose: () => (isLoginOpen = false) }}
+		>
 			<div class="relative w-full max-w-md">
 				<button
 					type="button"
@@ -160,7 +232,13 @@
 
 	<!-- Bootstrap Setup Modal Dialog -->
 	{#if isBootstrapOpen}
-		<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+		<div
+			class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+			role="dialog"
+			aria-modal="true"
+			aria-label="Initial Host Setup"
+			use:focusTrap={{ onClose: () => (isBootstrapOpen = false) }}
+		>
 			<div class="relative w-full max-w-lg">
 				<button
 					type="button"

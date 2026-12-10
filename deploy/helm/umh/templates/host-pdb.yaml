@@ -1,0 +1,13 @@
+{{- if and (eq .Values.database.mode "postgres") .Values.host.podDisruptionBudget.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "umh.fullname" . }}-host
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.host.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "umh.host.selectorLabels" . | nindent 6 }}
+{{- end }}

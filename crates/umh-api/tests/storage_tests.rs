@@ -342,3 +342,140 @@ async fn test_real_os_disk_capacity_probe_reports_volume_space() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_subphase_5_1_1_storage_analytics_os_volumes_categories_duplicates_and_acl() {
+    let state = AppState::test_state();
+    let admin_token = create_auth_token(&state, "analytics_admin", AccountRole::SuperAdmin);
+    let alice_acc = state
+        .account_manager
+        .create_account(
+            "alice_analytics",
+            "SuperSecurePass123!",
+            AccountRole::StandardUser,
+        )
+        .unwrap();
+    let alice_token = state
+        .session_token_manager
+        .create_session(&alice_acc.id, None, "dev_alice", AccountRole::StandardUser)
+        .unwrap()
+        .access_token;
+
+    let app = build_router(state.clone());
+    let pid = std::process::id();
+    let dir_a = std::env::temp_dir().join(format!("umh_analytics_a_{pid}"));
+    let dir_b = std::env::temp_dir().join(format!("umh_analytics_b_{pid}"));
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+
+    // Shared 4 KB duplicate payload in both roots + PDF + video file
+    let dup_payload = vec![0x42u8; 4096];
+    fs::write(dir_a.join("manual.pdf"), &dup_payload).unwrap();
+    fs::write(dir_a.join("clip.mp4"), vec![0x11u8; 8192]).unwrap();
+    fs::write(dir_b.join("manual_backup.pdf"), &dup_payload).unwrap();
+    fs::write(dir_b.join("README.md"), b"# Analytics Readme\n- Item").unwrap();
+
+    let root_a = state
+        .storage_manager
+        .enroll_root(
+            umh_storage::EnrollRootRequest {
+                name: "Vault A".into(),
+                path: dir_a.to_string_lossy().to_string(),
+                storage_class: Some(umh_storage::StorageClass::FastNvme),
+                access_mode: Some(umh_storage::StorageAccessMode::ReadWrite),
+                quota_bytes: None,
+                versioning_enabled: None,
+            },
+            "dev_host",
+        )
+        .await
+        .unwrap();
+
+    let root_b = state
+        .storage_manager
+        .enroll_root(
+            umh_storage::EnrollRootRequest {
+                name: "Vault B".into(),
+                path: dir_b.to_string_lossy().to_string(),
+                storage_class: Some(umh_storage::StorageClass::LocalDisk),
+                access_mode: Some(umh_storage::StorageAccessMode::ReadWrite),
+                quota_bytes: None,
+                versioning_enabled: None,
+            },
+            "dev_host",
+        )
+        .await
+        .unwrap();
+
+    // 1. Admin analytics sees both roots, deduplicated OS volume capacity, largest file, and duplicate group
+    let (status, res1) = send_request(
+        &app,
+        "GET",
+        "/api/v1/storage/analytics",
+        None,
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(res1["cache_hit"], false);
+    assert_eq!(res1["summary"]["total_roots"], 2);
+    assert_eq!(res1["summary"]["total_files"], 4);
+    assert_eq!(res1["summary"]["duplicate_groups"], 1);
+    assert_eq!(res1["summary"]["reclaimable_bytes"], 4096);
+    assert_eq!(res1["largest_files"][0]["name"], "clip.mp4");
+    assert_eq!(res1["largest_files"][0]["size_bytes"], 8192);
+
+    // Physical OS drive stats match host OS volume probe and are deduplicated (1 physical drive for %TEMP%)
+    let os_vol = umh_storage::StorageStudioManager::probe_os_disk_volume(&dir_a).unwrap();
+    assert_eq!(res1["summary"]["physical_volumes_count"], 1);
+    assert_eq!(
+        res1["physical_volumes"][0]["total_bytes"],
+        os_vol.total_bytes
+    );
+    assert_eq!(res1["summary"]["physical_total_bytes"], os_vol.total_bytes);
+
+    // 2. Second request hits cache (< 100ms)
+    let (status2, res2) = send_request(
+        &app,
+        "GET",
+        "/api/v1/storage/analytics",
+        None,
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert_eq!(res2["cache_hit"], true);
+    assert!(res2["compute_ms"].as_u64().unwrap_or(999) < 100);
+
+    // 3. Per-root ACL isolation: Alice only has read access to Vault B (explicitly denied on Vault A)
+    state.root_acls.upsert_grant(
+        &root_a.root_id,
+        umh_api::middleware::acl::AclPrincipalType::Account,
+        &alice_acc.id,
+        umh_api::middleware::acl::AclPermission::None,
+    );
+    state.root_acls.upsert_grant(
+        &root_b.root_id,
+        umh_api::middleware::acl::AclPrincipalType::Account,
+        &alice_acc.id,
+        umh_api::middleware::acl::AclPermission::ReadOnly,
+    );
+
+    let (status_alice, res_alice) = send_request(
+        &app,
+        "GET",
+        "/api/v1/storage/analytics",
+        None,
+        Some(&alice_token),
+    )
+    .await;
+    assert_eq!(status_alice, StatusCode::OK);
+    assert_eq!(res_alice["summary"]["total_roots"], 1);
+    assert_eq!(res_alice["summary"]["total_files"], 2);
+    assert_eq!(res_alice["summary"]["duplicate_groups"], 0);
+
+    let _ = fs::remove_dir_all(&dir_a);
+    let _ = fs::remove_dir_all(&dir_b);
+}

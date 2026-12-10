@@ -313,4 +313,190 @@ describe('Streaming REST API Client (Subphase 2.2.7)', () => {
 		expect(playerStore.streamOffsetSecs).toBe(615);
 		expect(playerStore.currentTime).toBe(615);
 	});
+
+	it('persists and restores Cinema, Minimal, and Theater player skins', () => {
+		const storageMap = new Map<string, string>();
+		const origWin = globalThis.window;
+		vi.stubGlobal('window', {
+			localStorage: {
+				getItem: (k: string) => storageMap.get(k) ?? null,
+				setItem: (k: string, v: string) => {
+					storageMap.set(k, v);
+				}
+			}
+		});
+
+		playerStore.setSkin('theater');
+		expect(playerStore.skin).toBe('theater');
+		expect(storageMap.get('umh_player_skin')).toBe('theater');
+
+		playerStore.cycleSkin();
+		expect(playerStore.skin).toBe('cinema');
+
+		playerStore.cycleSkin();
+		expect(playerStore.skin).toBe('minimal');
+
+		storageMap.set('umh_player_skin', 'theater');
+		playerStore.initSkinPreferences();
+		expect(playerStore.skin).toBe('theater');
+
+		vi.stubGlobal('window', origWin);
+	});
+
+	it('builds trickplay frame & VTT cue URLs and persists subtitle style + playback rate preferences', async () => {
+		const storageMap = new Map<string, string>();
+		const origWin = globalThis.window;
+		vi.stubGlobal('window', {
+			localStorage: {
+				getItem: (k: string) => storageMap.get(k) ?? null,
+				setItem: (k: string, v: string) => {
+					storageMap.set(k, v);
+				},
+				removeItem: (k: string) => {
+					storageMap.delete(k);
+				}
+			}
+		});
+
+		const frameUrl = streamingApi.getTrickplayUrl('mov-1', 12.7, 5);
+		expect(frameUrl).toContain('/api/v1/streaming/trickplay/mov-1?');
+		expect(frameUrl).toContain('t=10');
+		expect(frameUrl).toContain('interval=5');
+
+		const cuesUrl = streamingApi.getTrickplayCuesUrl('mov-1', 10);
+		expect(cuesUrl).toContain('/api/v1/streaming/trickplay/mov-1/cues.vtt?');
+		expect(cuesUrl).toContain('interval=10');
+
+		playerStore.setPlaybackRate(1.5);
+		playerStore.updateSubtitleStyle({
+			fontSize: 'xlarge',
+			textColor: '#fde047',
+			bgOpacity: 0.85,
+			edgeStyle: 'outline',
+			offsetMs: -500
+		});
+
+		expect(storageMap.get('umh_player_rate')).toBe('1.5');
+		const savedStyle = JSON.parse(storageMap.get('umh_subtitle_prefs') || '{}');
+		expect(savedStyle.fontSize).toBe('xlarge');
+		expect(savedStyle.offsetMs).toBe(-500);
+
+		// Reset and restore via initPreferences()
+		playerStore.playbackRate = 1.0;
+		playerStore.resetSubtitleStyle();
+		storageMap.set('umh_player_rate', '1.25');
+		storageMap.set(
+			'umh_subtitle_prefs',
+			JSON.stringify({
+				fontSize: 'large',
+				textColor: '#67e8f9',
+				bgOpacity: 0.55,
+				edgeStyle: 'shadow',
+				offsetMs: 250
+			})
+		);
+		storageMap.set('umh_player_pref_audio', 'jpn');
+		storageMap.set('umh_player_pref_sub', 'eng');
+
+		playerStore.initPreferences();
+		expect(playerStore.playbackRate).toBe(1.25);
+		expect(playerStore.subtitleStyle.fontSize).toBe('large');
+		expect(playerStore.subtitleStyle.textColor).toBe('#67e8f9');
+		expect(playerStore.subtitleStyle.offsetMs).toBe(250);
+		expect(playerStore.preferredAudioLanguage).toBe('jpn');
+		expect(playerStore.preferredSubtitleLanguage).toBe('eng');
+
+		// Preferred language auto-matching on next media load
+		const prefSession: StreamingSession = {
+			...mockSession,
+			id: 'sess-pref-1',
+			selected_audio_index: null,
+			selected_subtitle_index: null,
+			audio_streams: [
+				{ stream_index: 1, codec: 'Aac', channels: 'Stereo', language: 'eng', title: 'English', is_default: false },
+				{ stream_index: 2, codec: 'Aac', channels: 'Stereo', language: 'jpn', title: 'Japanese', is_default: false }
+			],
+			subtitle_streams: [
+				{ stream_index: 3, codec: 'SubRip', language: 'spa', title: 'Spanish', is_default: false, is_forced: false, is_sdh: false, is_external: false },
+				{ stream_index: 4, codec: 'SubRip', language: 'eng', title: 'English', is_default: false, is_forced: false, is_sdh: false, is_external: false }
+			]
+		};
+		vi.spyOn(mediaApi, 'getWatchProgress').mockRejectedValue(new Error('not found'));
+		const startPrefSpy = vi.spyOn(streamingApi, 'startSession').mockResolvedValueOnce(prefSession);
+
+		await playerStore.loadAndPlay('mov-1', 'v-1080p', 'Pref Test', '');
+		expect(startPrefSpy).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				options: expect.objectContaining({
+					preferred_audio_language: 'jpn',
+					preferred_subtitle_language: 'eng'
+				})
+			})
+		);
+		expect(playerStore.selectedAudioTrackId).toBe(2);
+		expect(playerStore.selectedSubtitleTrackId).toBe(4);
+
+		vi.stubGlobal('window', origWin);
+	});
+
+	it('adapts HLS buffer sizing to connection quality and persists opt-in server upscale flag', async () => {
+		const storageMap = new Map<string, string>();
+		const origWin = globalThis.window;
+		const origNav = globalThis.navigator;
+		vi.stubGlobal('window', {
+			localStorage: {
+				getItem: (k: string) => storageMap.get(k) ?? null,
+				setItem: (k: string, v: string) => {
+					storageMap.set(k, v);
+				},
+				removeItem: (k: string) => {
+					storageMap.delete(k);
+				}
+			}
+		});
+
+		vi.stubGlobal('navigator', { connection: { saveData: true, effectiveType: '2g' } });
+		expect(playerStore.getAdaptiveBufferConfig().maxBufferLength).toBe(14);
+
+		vi.stubGlobal('navigator', { connection: { saveData: false, effectiveType: '4g', downlink: 12 } });
+		expect(playerStore.getAdaptiveBufferConfig().maxBufferLength).toBe(42);
+
+		vi.spyOn(api, 'get').mockResolvedValueOnce({
+			preferred_engine: 'IntelQsv',
+			h264_encoder: 'h264_qsv',
+			hevc_encoder: 'hevc_qsv',
+			has_gpu_acceleration: true,
+			available_engines: ['IntelQsv', 'CpuFallback'],
+			max_concurrent_transcodes: 4,
+			active_transcodes: 0,
+			prefer_cpu_override: false,
+			upscaling: {
+				client_shader_supported: true,
+				server_ai_upscaling: 'opt_in_lanczos',
+				recommended_mode: 'client_compositor_sharpen'
+			},
+			segment_cache: {
+				max_bytes: 268435456,
+				current_bytes: 4096,
+				entry_count: 1,
+				hits: 3,
+				misses: 1,
+				evictions: 0
+			},
+			gpu_fallback_count: 0
+		});
+		await playerStore.loadCapabilities();
+		expect(playerStore.capabilities?.upscaling.server_ai_upscaling).toBe('opt_in_lanczos');
+
+		await playerStore.toggleServerUpscale();
+		expect(playerStore.serverUpscale).toBe(true);
+		expect(storageMap.get('umh_player_server_upscale')).toBe('1');
+
+		playerStore.serverUpscale = false;
+		playerStore.initPreferences();
+		expect(playerStore.serverUpscale).toBe(true);
+
+		vi.stubGlobal('navigator', origNav);
+		vi.stubGlobal('window', origWin);
+	});
 });

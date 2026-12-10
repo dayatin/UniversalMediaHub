@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mediaStore } from '../src/lib/stores/media.svelte';
 import { mediaApi } from '../src/lib/api/media';
+import { playerStore } from '../src/lib/stores/player.svelte';
 import { api } from '../src/lib/api/client';
 import type { Movie, Series, MediaVersion, WatchProgress, ScannerProgress } from '../src/lib/types/media';
 
@@ -81,6 +82,8 @@ describe('Media Store & Utilities (Subphase 2.2.6)', () => {
 		mediaStore.photos = [];
 		mediaStore.continueWatching = [];
 		mediaStore.nextUp = [];
+		mediaStore.favorites = [];
+		mediaStore.watchHistory = [];
 		mediaStore.searchQuery = '';
 		mediaStore.selectedGenre = '';
 		mediaStore.activeDomain = 'movies';
@@ -367,5 +370,517 @@ describe('Media REST API Client (Subphase 2.2.6)', () => {
 
 		mediaStore.searchQuery = 'nonexistent';
 		expect(mediaStore.filteredEpisodes.length).toBe(0);
+	});
+
+	it('resolves spotlightHero for movies and falls back cleanly to TV series', () => {
+		mediaStore.movies = [];
+		mediaStore.series = [];
+		mediaStore.searchQuery = '';
+		mediaStore.selectedGenre = '';
+		expect(mediaStore.spotlightHero).toBeNull();
+
+		mediaStore.series = [mockSeries];
+		expect(mediaStore.spotlightHero?.kind).toBe('series');
+		expect(mediaStore.spotlightHero?.id).toBe('ser-1');
+		expect(mediaStore.spotlightHero?.playMediaId).toBe('ep-1');
+
+		mediaStore.movies = [mockMovie];
+		expect(mediaStore.spotlightHero?.kind).toBe('movie');
+		expect(mediaStore.spotlightHero?.id).toBe('mov-1');
+	});
+
+	it('aggregates recentlyAdded across movies and series and resolves favorites via API', async () => {
+		mediaStore.movies = [mockMovie];
+		mediaStore.series = [mockSeries];
+		mediaStore.searchQuery = '';
+		mediaStore.selectedGenre = '';
+		mediaStore.favorites = [];
+		expect(mediaStore.recentlyAdded.map((r) => r.id)).toEqual(['mov-1', 'ser-1']);
+
+		const addSpy = vi.spyOn(mediaApi, 'addFavorite').mockResolvedValue({
+			media_id: 'ser-1',
+			is_favorite: true,
+			added_at: '2026-12-09T12:00:00Z'
+		});
+		const delSpy = vi.spyOn(mediaApi, 'removeFavorite').mockResolvedValue({
+			media_id: 'ser-1',
+			is_favorite: false,
+			removed: true
+		});
+
+		const added = await mediaStore.toggleFavorite('ser-1');
+		expect(added).toBe(true);
+		expect(addSpy).toHaveBeenCalledWith('ser-1');
+		expect(mediaStore.isFavorite('ser-1')).toBe(true);
+		expect(mediaStore.favoriteItems.map((f) => f.id)).toEqual(['ser-1']);
+
+		const removed = await mediaStore.toggleFavorite('ser-1');
+		expect(removed).toBe(false);
+		expect(delSpy).toHaveBeenCalledWith('ser-1');
+		expect(mediaStore.isFavorite('ser-1')).toBe(false);
+		expect(mediaStore.favoriteItems.length).toBe(0);
+
+		addSpy.mockRestore();
+		delSpy.mockRestore();
+	});
+
+	it('executes SQLite FTS5 unifiedSearch URL params, multi-facet filtering, tags CRUD, and local artwork URLs', async () => {
+		const getSpy = vi.spyOn(api, 'get').mockResolvedValue({
+			movies: [mockMovie],
+			series: [],
+			tracks: [],
+			photos: [],
+			elapsed_ms: 4.2,
+			engine: 'sqlite_fts5'
+		});
+		vi.spyOn(api, 'getBaseUrl').mockReturnValue('http://127.0.0.1:8080');
+		vi.spyOn(api, 'getAccessToken').mockReturnValue('tok321');
+
+		mediaStore.clearFilters();
+		mediaStore.movies = [mockMovie];
+		mediaStore.series = [mockSeries];
+
+		const res = await mediaApi.unifiedSearch({
+			q: 'Matrix',
+			domain: 'movies',
+			genre: 'Sci-Fi',
+			year: 1999,
+			resolution: '1080p',
+			tag: 'cyberpunk',
+			codec: 'h264'
+		});
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/search?q=Matrix&domain=movies&genre=Sci-Fi&year=1999&resolution=1080p&tag=cyberpunk&codec=h264'
+		);
+		expect(res.engine).toBe('sqlite_fts5');
+
+		expect(mediaApi.getArtworkUrl('mov-1', 'poster')).toBe(
+			'http://127.0.0.1:8080/api/v1/media/items/mov-1/artwork/poster?token=tok321'
+		);
+		expect(mediaStore.resolvePosterUrl('movie', 'mov-1', 'C:\\media\\poster.jpg')).toBe(
+			'http://127.0.0.1:8080/api/v1/media/items/mov-1/artwork/poster?token=tok321'
+		);
+		expect(mediaStore.resolveBackdropUrl('movie', 'mov-1', 'C:\\media\\fanart.jpg', null)).toBe(
+			'http://127.0.0.1:8080/api/v1/media/items/mov-1/artwork/backdrop?token=tok321'
+		);
+
+		const addTagSpy = vi.spyOn(mediaApi, 'addItemTag').mockResolvedValue(['cyberpunk']);
+		const listTagSpy = vi
+			.spyOn(mediaApi, 'listTagsSnapshot')
+			.mockResolvedValue({ tags: [{ tag: 'cyberpunk', count: 1 }], item_tags: { 'mov-1': ['cyberpunk'] } });
+		const delTagSpy = vi.spyOn(mediaApi, 'removeItemTag').mockResolvedValue([]);
+
+		await mediaStore.addTag('mov-1', 'Cyberpunk');
+		expect(addTagSpy).toHaveBeenCalledWith('mov-1', 'cyberpunk');
+		expect(mediaStore.allTagNames).toContain('cyberpunk');
+
+		mediaStore.selectedTag = 'cyberpunk';
+		mediaStore.selectedYear = '2024';
+		mediaStore.selectedResolution = '4K';
+		mediaStore.selectedCodec = 'hevc';
+		expect(mediaStore.filteredMovies.map((m) => m.id)).toEqual(['mov-1']);
+
+		mediaStore.selectedCodec = 'av1';
+		expect(mediaStore.filteredMovies.length).toBe(0);
+
+		listTagSpy.mockResolvedValueOnce({ tags: [], item_tags: {} });
+		await mediaStore.removeTag('mov-1', 'cyberpunk');
+		expect(delTagSpy).toHaveBeenCalledWith('mov-1', 'cyberpunk');
+		mediaStore.clearFilters();
+		expect(mediaStore.hasActiveFilters).toBe(false);
+
+		getSpy.mockRestore();
+		addTagSpy.mockRestore();
+		listTagSpy.mockRestore();
+		delTagSpy.mockRestore();
+	});
+
+	it('manages collections, ordered playlists, stale cleanup, recommendations, and player queue launch', async () => {
+		const samplePlaylist = {
+			id: 'pl-1',
+			profile_id: 'prof-1',
+			name: 'Weekend Queue',
+			description: 'Sequential marathon',
+			media_domain: 'video',
+			created_at: '2026-12-10T00:00:00Z',
+			updated_at: '2026-12-10T00:00:00Z',
+			item_count: 2,
+			stale_count: 0,
+			items: [
+				{
+					item_id: 'pli-1',
+					media_id: 'mov-1',
+					kind: 'movie',
+					title: 'Interstellar Odyssey',
+					subtitle: '2024 • Movie',
+					version_id: 'v-4k',
+					duration_secs: 7200,
+					position: 0,
+					available: true,
+					added_at: '2026-12-10T00:00:00Z'
+				},
+				{
+					item_id: 'pli-2',
+					media_id: 'ep-1',
+					kind: 'episode',
+					title: 'Ghost in the Net',
+					subtitle: 'S1 • E1',
+					version_id: 'v-ep1',
+					duration_secs: 2700,
+					position: 1,
+					available: true,
+					added_at: '2026-12-10T00:01:00Z'
+				}
+			]
+		};
+
+		const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({ ...samplePlaylist, items: [], item_count: 0 });
+		const pl = await mediaApi.createPlaylist('Weekend Queue', 'Sequential marathon', 'video');
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/playlists', {
+			name: 'Weekend Queue',
+			description: 'Sequential marathon',
+			media_domain: 'video'
+		});
+		expect(pl.id).toBe('pl-1');
+
+		mediaStore.playlists = [samplePlaylist];
+		const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce({
+			...samplePlaylist,
+			items: [samplePlaylist.items[1], samplePlaylist.items[0]]
+		});
+
+		await mediaStore.movePlaylistItem('pl-1', 0, 1);
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/playlists/pl-1/reorder', {
+			item_ids: ['pli-2', 'pli-1']
+		});
+		expect(mediaStore.playlists[0].items.map((i) => i.item_id)).toEqual(['pli-2', 'pli-1']);
+
+		const cleanSpy = vi.spyOn(mediaApi, 'cleanupPlaylist').mockResolvedValueOnce({
+			playlist_id: 'pl-1',
+			removed_count: 1,
+			playlist: { ...samplePlaylist, stale_count: 0 }
+		});
+		await mediaStore.cleanupPlaylist('pl-1');
+		expect(cleanSpy).toHaveBeenCalledWith('pl-1');
+
+		const recSpy = vi.spyOn(api, 'get').mockResolvedValueOnce({
+			seed_title: 'Interstellar Odyssey',
+			top_genres: ['Sci-Fi'],
+			reason: 'Because you watched Interstellar Odyssey',
+			items: [
+				{
+					id: 'ser-1',
+					kind: 'series',
+					title: 'Cyberpunk Chronicles',
+					subtitle: '1 Season(s)',
+					genres: ['Sci-Fi'],
+					community_rating: 9.0,
+					poster_path: null,
+					play_media_id: 'ep-1',
+					play_version_id: null,
+					duration_secs: 2700,
+					match_reason: 'Because you watched Interstellar Odyssey · Sci-Fi'
+				}
+			]
+		});
+		await mediaStore.loadRecommendations();
+		expect(recSpy).toHaveBeenCalledWith('/api/v1/media/recommendations?limit=16');
+		expect(mediaStore.recommendations?.seed_title).toBe('Interstellar Odyssey');
+
+		const playSpy = vi.spyOn(playerStore, 'loadAndPlay').mockResolvedValueOnce();
+		await playerStore.startPlaylistQueue(
+			'pl-1',
+			'Weekend Queue',
+			[
+				{ mediaId: 'mov-1', versionId: 'v-4k', title: 'Interstellar Odyssey', subtitle: '2024 • Movie', durationSecs: 7200 },
+				{ mediaId: 'ep-1', versionId: 'v-ep1', title: 'Ghost in the Net', subtitle: 'S1 • E1', durationSecs: 2700 }
+			],
+			0
+		);
+		expect(playerStore.activeQueueId).toBe('pl-1');
+		expect(playerStore.activeQueueName).toBe('Weekend Queue');
+		expect(playerStore.activeQueueItems.length).toBe(2);
+		expect(playSpy).toHaveBeenCalledWith('mov-1', 'v-4k', 'Interstellar Odyssey', '2024 • Movie');
+		playerStore.clearPlaylistQueue();
+		expect(playerStore.activeQueueId).toBeNull();
+
+		postSpy.mockRestore();
+		putSpy.mockRestore();
+		cleanSpy.mockRestore();
+		recSpy.mockRestore();
+		playSpy.mockRestore();
+	});
+
+	it('virtualizes 5,000+ photos cleanly, builds WebP thumbnail URLs, and clusters GPS map pins', async () => {
+		const { buildTimelineVirtualRows, sliceVisibleRows, clusterMapPins } = await import(
+			'../src/lib/utils/photoTimelineLayout'
+		);
+
+		vi.spyOn(api, 'getBaseUrl').mockReturnValue('http://127.0.0.1:8080');
+		vi.spyOn(api, 'getAccessToken').mockReturnValue('tok411');
+
+		expect(mediaApi.getPhotoThumbnailUrl('photo-1', 320)).toBe(
+			'http://127.0.0.1:8080/api/v1/media/photos/photo-1/thumbnail?size=320&token=tok411'
+		);
+		expect(mediaApi.getPhotoThumbnailUrl('photo-1', 1080)).toBe(
+			'http://127.0.0.1:8080/api/v1/media/photos/photo-1/thumbnail?size=1080&token=tok411'
+		);
+
+		const syntheticPhotos = Array.from({ length: 5000 }, (_, i) => {
+			const day = (i % 28) + 1;
+			const month = ((Math.floor(i / 28) % 12) + 1);
+			const dd = String(day).padStart(2, '0');
+			const mm = String(month).padStart(2, '0');
+			return {
+				id: `ph-${i}`,
+				file_id: `/photos/img_${i}.jpg`,
+				title: `Photo ${i}`,
+				date_taken: `2025-${mm}-${dd}T12:00:00Z`,
+				width: 1920,
+				height: 1080,
+				has_gps: i % 2 === 0,
+				gps_latitude: i % 2 === 0 ? 35.6762 : null,
+				gps_longitude: i % 2 === 0 ? 139.6503 : null
+			};
+		});
+
+		const layout = buildTimelineVirtualRows(syntheticPhotos, 5, 190, 40);
+		expect(layout.dayStarts.length).toBeGreaterThan(100);
+		expect(layout.dayStarts[0].key).toBe('2025-12-28');
+
+		const visibleMid = sliceVisibleRows(layout.rows, 24000, 640, 220);
+		const renderedTiles = visibleMid.reduce(
+			(sum, r) => sum + (r.kind === 'items' ? r.items.length : 0),
+			0
+		);
+		expect(renderedTiles).toBeGreaterThan(10);
+		expect(renderedTiles).toBeLessThanOrEqual(45);
+
+		// Map clustering combines dense pins at zoom 2 and splits distant pins
+		const clustered = clusterMapPins(
+			[
+				{ id: 'p1', title: 'Tokyo 1', lat: 35.67, lon: 139.65, width: 640, height: 480 },
+				{ id: 'p2', title: 'Tokyo 2', lat: 35.69, lon: 139.69, width: 640, height: 480 },
+				{ id: 'p3', title: 'Paris', lat: 48.85, lon: 2.35, width: 640, height: 480 }
+			],
+			2,
+			900,
+			500,
+			35,
+			60,
+			46
+		);
+		const clusterTokyo = clustered.find((c) => c.kind === 'cluster');
+		const singleParis = clustered.find((c) => c.kind === 'single');
+		expect(clusterTokyo?.kind).toBe('cluster');
+		if (clusterTokyo?.kind === 'cluster') expect(clusterTokyo.count).toBe(2);
+		expect(singleParis?.kind).toBe('single');
+
+		const getSpy = vi
+			.spyOn(api, 'get')
+			.mockResolvedValueOnce({ total: 1, gps_count: 1, buckets: [], photos: [syntheticPhotos[0]] })
+			.mockResolvedValueOnce({
+				total_geotagged: 1,
+				pins: [{ id: 'ph-0', title: 'Photo 0', lat: 35.6762, lon: 139.6503, width: 640, height: 480 }]
+			});
+		await mediaStore.loadPhotoViews();
+		expect(mediaStore.photoTimeline?.total).toBe(1);
+		expect(mediaStore.photoMapPins.length).toBe(1);
+		mediaStore.openPhotoOnMap('ph-0');
+		expect(mediaStore.activeDomain).toBe('photos');
+		expect(mediaStore.photoViewMode).toBe('map');
+		expect(mediaStore.focusedMapPhotoId).toBe('ph-0');
+		getSpy.mockRestore();
+	});
+
+	it('manages photo albums, batch selection, slideshow/editor launch, FormData edits, and ReadOnly root detection', async () => {
+		const { isPathOnReadOnlyRoot } = await import('../src/lib/utils/photoTimelineLayout');
+
+		const sampleRoots = [
+			{
+				root_id: 'r-rw',
+				name: 'Pictures RW',
+				path: 'D:\\Pictures',
+				canonical_host_path: 'D:\\Pictures',
+				storage_class: 'LocalDisk',
+				access_mode: 'ReadWrite',
+				status: 'Active',
+				total_bytes: 1000,
+				used_bytes: 100,
+				available_bytes: 900,
+				usage_percentage: 10,
+				versioning_enabled: true,
+				created_at: 0,
+				updated_at: 0
+			},
+			{
+				root_id: 'r-ro',
+				name: 'Archive RO',
+				path: 'D:\\Pictures\\ArchiveRO',
+				canonical_host_path: 'D:\\Pictures\\ArchiveRO',
+				storage_class: 'LocalDisk',
+				access_mode: 'ReadOnly',
+				status: 'Active',
+				total_bytes: 1000,
+				used_bytes: 100,
+				available_bytes: 900,
+				usage_percentage: 10,
+				versioning_enabled: false,
+				created_at: 0,
+				updated_at: 0
+			}
+		] as any;
+
+		expect(isPathOnReadOnlyRoot('D:\\Pictures\\trip.jpg', sampleRoots)).toBe(false);
+		expect(isPathOnReadOnlyRoot('D:\\Pictures\\ArchiveRO\\locked.jpg', sampleRoots)).toBe(true);
+
+		const sampleAlbum = {
+			id: 'alb-1',
+			profile_id: 'prof-1',
+			name: 'Tokyo Trip',
+			description: 'Highlights',
+			cover_photo_id: 'ph-1',
+			created_at: '100',
+			updated_at: '100',
+			photo_count: 1,
+			photos: [{ id: 'ph-1', file_id: 'D:\\Pictures\\trip.jpg', title: 'Shibuya', width: 640, height: 480 }]
+		};
+
+		const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce(sampleAlbum).mockResolvedValueOnce({
+			tagged_count: 1,
+			tag: 'travel'
+		});
+		const created = await mediaStore.createPhotoAlbum('Tokyo Trip', 'Highlights', ['ph-1']);
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/photos/albums', {
+			name: 'Tokyo Trip',
+			description: 'Highlights',
+			photo_ids: ['ph-1']
+		});
+		expect(created?.id).toBe('alb-1');
+		expect(mediaStore.photoAlbums.length).toBeGreaterThan(0);
+
+		mediaStore.photos = sampleAlbum.photos;
+		mediaStore.togglePhotoSelection('ph-1');
+		expect(mediaStore.photoSelectMode).toBe(true);
+		expect(mediaStore.selectedPhotoIds).toEqual(['ph-1']);
+
+		const loadTagSpy = vi.spyOn(mediaStore, 'loadTags').mockResolvedValueOnce();
+		const tagOk = await mediaStore.batchTagSelectedPhotos('Travel');
+		expect(tagOk).toBe(true);
+		expect(postSpy).toHaveBeenLastCalledWith('/api/v1/photos/batch/tag', {
+			photo_ids: ['ph-1'],
+			tag: 'travel'
+		});
+
+		const reqSpy = vi.spyOn(api, 'request').mockResolvedValueOnce({
+			saved_mode: 'copy',
+			photo: { id: 'ph-copy', file_id: 'D:\\Pictures\\trip.edited.jpg', title: 'trip edited', width: 640, height: 480 },
+			versions: []
+		});
+		const editRes = await mediaApi.savePhotoEdit('ph-1', new Blob(['jpgdata'], { type: 'image/jpeg' }), 'copy', 'jpg');
+		expect(reqSpy).toHaveBeenCalledTimes(1);
+		expect(editRes.saved_mode).toBe('copy');
+
+		mediaStore.openSlideshow(sampleAlbum.photos, 0);
+		expect(mediaStore.isSlideshowOpen).toBe(true);
+		mediaStore.closeSlideshow();
+		expect(mediaStore.isSlideshowOpen).toBe(false);
+
+		mediaStore.openPhotoEditor(sampleAlbum.photos[0]);
+		expect(mediaStore.editingPhoto?.id).toBe('ph-1');
+		mediaStore.closePhotoEditor();
+		expect(mediaStore.editingPhoto).toBeNull();
+
+		mediaStore.clearPhotoSelection();
+		expect(mediaStore.selectedPhotoIds.length).toBe(0);
+
+		postSpy.mockRestore();
+		loadTagSpy.mockRestore();
+		reqSpy.mockRestore();
+	});
+
+	it('wires local privacy-first AI status, offline indexing, semantic search, and people cluster naming', async () => {
+		const statusPayload = {
+			enabled: true,
+			provider: 'Local Embedded',
+			onnx_models_detected: ['vision_scene.onnx'],
+			zero_outbound_network: true,
+			estimated_ai_ram_mb: 18.2,
+			governor: {
+				active_playback_sessions: 0,
+				is_yielding_to_playback: false,
+				total_preemptions: 0,
+				active_inference_tasks: 0,
+				memory_cap_mb: 1536,
+				worker_threads_cap: 2
+			},
+			worker: {
+				is_indexing: false,
+				queue_depth: 0,
+				processed_photos: 2,
+				skipped_photos: 0,
+				preempted_count: 0,
+				last_engine_mode: 'onnx+vision'
+			},
+			stats: {
+				indexed_photos: 2,
+				total_tags: 4,
+				total_faces: 1,
+				total_clusters: 1,
+				estimated_ram_bytes: 5120
+			}
+		};
+
+		const person = {
+			person_id: 'person-abc123',
+			name: null,
+			representative_photo_id: 'ph-beach',
+			representative_bbox_json: '{"x":0.2,"y":0.2,"width":0.2,"height":0.2}',
+			photo_count: 1,
+			face_count: 1,
+			photo_ids: ['ph-beach'],
+			updated_at: '100'
+		};
+
+		const getSpy = vi
+			.spyOn(api, 'get')
+			.mockResolvedValueOnce(statusPayload)
+			.mockResolvedValueOnce({ enabled: true, total_people: 1, people: [person] })
+			.mockResolvedValueOnce({
+				query: 'beach',
+				total: 1,
+				hits: [
+					{
+						photo: { id: 'ph-beach', file_id: '/photos/beach.jpg', title: 'Beach Day', width: 640, height: 480 },
+						score: 0.91,
+						semantic_score: 0.72,
+						tags: ['beach', 'sky'],
+						matched_people: ['Alex'],
+						engine_mode: 'onnx+vision'
+					}
+				]
+			});
+		const putSpy = vi.spyOn(api, 'put').mockResolvedValueOnce({ person_id: 'person-abc123', name: 'Alex' });
+		const postSpy = vi.spyOn(api, 'post').mockResolvedValueOnce({ status: 'completed', queued_count: 2 });
+
+		await mediaStore.loadAiWorkspace();
+		expect(mediaStore.aiStatus?.enabled).toBe(true);
+		expect(mediaStore.aiPeople.length).toBe(1);
+
+		await mediaStore.renamePersonCluster('person-abc123', 'Alex');
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/photos/people/person-abc123', { name: 'Alex' });
+		expect(mediaStore.aiPeople[0].name).toBe('Alex');
+
+		await mediaStore.runAiSemanticSearch('beach');
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/ai/search?q=beach&limit=25');
+		expect(mediaStore.aiSearchHits.length).toBe(1);
+		expect(mediaStore.aiSearchHits[0].tags).toContain('beach');
+
+		await mediaApi.triggerAiIndex(false, true);
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/ai/index', { force: false, sync: true });
+
+		getSpy.mockRestore();
+		putSpy.mockRestore();
+		postSpy.mockRestore();
 	});
 });

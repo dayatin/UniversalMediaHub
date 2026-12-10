@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Button from '$lib/components/Button.svelte';
 	import Input from '$lib/components/Input.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import { files } from '$lib/stores/files.svelte';
 	import type { FileItemView } from '$lib/types/files';
 
@@ -53,6 +54,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Rename Item"
+		use:focusTrap={{ onClose }}
 	>
 		<div class="relative w-full max-w-md rounded-2xl border border-edge bg-surface shadow-2xl overflow-hidden flex flex-col">
 			<!-- Header -->

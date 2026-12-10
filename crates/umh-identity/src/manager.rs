@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    account::{Account, AccountRole, Profile},
+    account::{Account, AccountRole, AccountStatus, Profile},
     error::IdentityError,
     password::{validate_password_strength, verify_password, verify_pin, PasswordHasherConfig},
 };
@@ -246,6 +246,16 @@ impl AccountManager {
         Ok(profile)
     }
 
+    /// Inserts an already-constructed profile directly (e.g. during SQLite DB hydration).
+    pub fn insert_profile(&self, profile: Profile) -> Result<(), IdentityError> {
+        let mut profiles = self
+            .profiles
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+        profiles.insert(profile.id.clone(), profile);
+        Ok(())
+    }
+
     /// Verifies a profile's lock PIN.
     pub fn verify_profile_pin(&self, profile_id: &str, pin: &str) -> Result<bool, IdentityError> {
         let profiles = self
@@ -286,5 +296,135 @@ impl AccountManager {
     /// Returns the total count of registered accounts.
     pub fn account_count(&self) -> usize {
         self.accounts.read().map(|a| a.len()).unwrap_or_default()
+    }
+
+    /// Lists all registered accounts ordered by creation timestamp, then username.
+    pub fn list_accounts(&self) -> Vec<Account> {
+        let mut list: Vec<Account> = self
+            .accounts
+            .read()
+            .map(|a| a.values().cloned().collect())
+            .unwrap_or_default();
+        list.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.username.cmp(&b.username))
+        });
+        list
+    }
+
+    /// Counts active `SuperAdmin` accounts.
+    pub fn count_active_super_admins(&self) -> usize {
+        self.accounts
+            .read()
+            .map(|a| {
+                a.values()
+                    .filter(|acc| {
+                        acc.role == AccountRole::SuperAdmin && acc.status == AccountStatus::Active
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Updates an account's RBAC role and/or status while protecting the last active SuperAdmin.
+    pub fn update_account(
+        &self,
+        account_id: &str,
+        role: Option<AccountRole>,
+        status: Option<AccountStatus>,
+    ) -> Result<Account, IdentityError> {
+        let mut accounts = self
+            .accounts
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+
+        let active_super_admins = accounts
+            .values()
+            .filter(|a| a.role == AccountRole::SuperAdmin && a.status == AccountStatus::Active)
+            .count();
+
+        let account = accounts
+            .get_mut(account_id)
+            .ok_or_else(|| IdentityError::AccountNotFound(account_id.to_string()))?;
+
+        let was_active_super =
+            account.role == AccountRole::SuperAdmin && account.status == AccountStatus::Active;
+        let next_role = role.unwrap_or(account.role);
+        let next_status = status.unwrap_or(account.status);
+        let will_remain_active_super =
+            next_role == AccountRole::SuperAdmin && next_status == AccountStatus::Active;
+
+        if was_active_super && !will_remain_active_super && active_super_admins <= 1 {
+            return Err(IdentityError::CannotModifyLastSuperAdmin);
+        }
+
+        account.role = next_role;
+        account.status = next_status;
+        account.updated_at = Self::now_secs();
+        Ok(account.clone())
+    }
+
+    /// Administrative password reset executed by a SuperAdmin (bypasses current-password check).
+    pub fn admin_reset_password(
+        &self,
+        account_id: &str,
+        new_password: &str,
+    ) -> Result<Account, IdentityError> {
+        validate_password_strength(new_password)?;
+        let password_hash =
+            crate::password::hash_password_with_config(new_password, &self.hasher_config)?;
+
+        let mut accounts = self
+            .accounts
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+
+        let account = accounts
+            .get_mut(account_id)
+            .ok_or_else(|| IdentityError::AccountNotFound(account_id.to_string()))?;
+
+        account.password_hash = password_hash;
+        account.updated_at = Self::now_secs();
+        Ok(account.clone())
+    }
+
+    /// Deletes an account and its owned profiles while protecting the last active SuperAdmin.
+    pub fn delete_account(&self, account_id: &str) -> Result<Account, IdentityError> {
+        let mut username_idx = self
+            .username_index
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+        let mut accounts = self
+            .accounts
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+        let mut profiles = self
+            .profiles
+            .write()
+            .map_err(|e| IdentityError::CryptoError(e.to_string()))?;
+
+        let active_super_admins = accounts
+            .values()
+            .filter(|a| a.role == AccountRole::SuperAdmin && a.status == AccountStatus::Active)
+            .count();
+
+        let existing = accounts
+            .get(account_id)
+            .ok_or_else(|| IdentityError::AccountNotFound(account_id.to_string()))?;
+
+        if existing.role == AccountRole::SuperAdmin
+            && existing.status == AccountStatus::Active
+            && active_super_admins <= 1
+        {
+            return Err(IdentityError::CannotModifyLastSuperAdmin);
+        }
+
+        let removed = accounts
+            .remove(account_id)
+            .ok_or_else(|| IdentityError::AccountNotFound(account_id.to_string()))?;
+        username_idx.remove(&removed.username.trim().to_lowercase());
+        profiles.retain(|_, p| p.account_id != account_id);
+        Ok(removed)
     }
 }

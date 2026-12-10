@@ -2,23 +2,50 @@
 
 #![forbid(unsafe_code)]
 
-use crate::error::Result;
+use crate::error::{Result, SdkError};
 use crate::models::{
     AuthTokens, DirectoryListing, HealthStatus, LivenessStatus, PairingChallenge, PingResult,
     ReadinessStatus, StorageRoot, SystemInfo, UserAccount,
 };
-use crate::transport::{parse_url, send_http_request};
-use std::sync::RwLock;
+use crate::transport::{parse_url, send_http_over_stream, send_http_request, HttpResponse};
+use std::net::SocketAddr;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+use umh_core::sync::{
+    SyncDeltaPullResponse, SyncDeltaUploadRequest, SyncDeltaUploadResponse, SyncManifest,
+};
+use umh_crypto::identity::DeviceIdentityKeypair;
+use umh_crypto::tunnel::EncryptedTunnelStream;
+use umh_networking::relay::{dial_client_via_blind_relay, RelayAdmissionTicket};
+
+struct RelayTransportState {
+    relay_data_addr: SocketAddr,
+    ticket: RelayAdmissionTicket,
+    client_identity: Arc<DeviceIdentityKeypair>,
+    expected_host_pubkey: Option<[u8; 32]>,
+    tunnel: Mutex<Option<EncryptedTunnelStream>>,
+}
 
 /// Asynchronous client for interacting with Universal Media Hub API servers.
-#[derive(Debug)]
 pub struct UmhClient {
     host: String,
     port: u16,
     path_prefix: String,
     token: RwLock<Option<String>>,
     timeout: Duration,
+    relay: Option<RelayTransportState>,
+}
+
+impl std::fmt::Debug for UmhClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UmhClient")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("path_prefix", &self.path_prefix)
+            .field("relay_enabled", &self.relay.is_some())
+            .finish()
+    }
 }
 
 impl UmhClient {
@@ -34,7 +61,27 @@ impl UmhClient {
             path_prefix,
             token: RwLock::new(None),
             timeout: Duration::from_secs(30),
+            relay: None,
         })
+    }
+
+    /// Configures this client to route all HTTP/REST traffic E2E encrypted through a Blind Relay tunnel.
+    #[must_use]
+    pub fn with_blind_relay(
+        mut self,
+        relay_data_addr: SocketAddr,
+        ticket: RelayAdmissionTicket,
+        client_identity: Arc<DeviceIdentityKeypair>,
+        expected_host_pubkey: Option<[u8; 32]>,
+    ) -> Self {
+        self.relay = Some(RelayTransportState {
+            relay_data_addr,
+            ticket,
+            client_identity,
+            expected_host_pubkey,
+            tunnel: Mutex::new(None),
+        });
+        self
     }
 
     /// Sets or updates the bearer authentication token.
@@ -83,14 +130,50 @@ impl UmhClient {
         self.token.read().ok().and_then(|t| t.clone())
     }
 
-    async fn send(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&[u8]>,
-    ) -> Result<crate::transport::HttpResponse> {
+    async fn send(&self, method: &str, path: &str, body: Option<&[u8]>) -> Result<HttpResponse> {
         let full_path = format!("{}{path}", self.path_prefix);
         let token = self.current_token();
+
+        if let Some(ref relay_state) = self.relay {
+            let host_hdr = format!("{}:{}", self.host, self.port);
+            let fut = async {
+                let mut guard = relay_state.tunnel.lock().await;
+                if guard.is_none() {
+                    let stream = dial_client_via_blind_relay(
+                        relay_state.relay_data_addr,
+                        relay_state.ticket.clone(),
+                        &relay_state.client_identity,
+                        relay_state.expected_host_pubkey,
+                    )
+                    .await
+                    .map_err(|e| SdkError::Http {
+                        status: 502,
+                        message: format!("Blind relay dial error: {e}"),
+                    })?;
+                    *guard = Some(stream);
+                }
+
+                let stream = guard.as_mut().expect("tunnel initialized");
+                let res = send_http_over_stream(
+                    stream,
+                    &host_hdr,
+                    method,
+                    &full_path,
+                    body,
+                    token.as_deref(),
+                    true,
+                )
+                .await;
+                if res.is_err() {
+                    *guard = None;
+                }
+                res
+            };
+            return tokio::time::timeout(self.timeout, fut)
+                .await
+                .map_err(|_| SdkError::Timeout(self.timeout))?;
+        }
+
         send_http_request(
             &self.host,
             self.port,
@@ -211,6 +294,78 @@ impl UmhClient {
     /// Initiates a device pairing challenge returning QR payload and short code.
     pub async fn initiate_pairing(&self) -> Result<PairingChallenge> {
         let resp = self.send("POST", "/api/v1/pairing/initiate", None).await?;
+        resp.json()
+    }
+
+    // -------------------------------------------------------------------------
+    // Cross-Device BLAKE3 Delta Sync & Blind Relay Tickets (`Subphase 5.2.2`)
+    // -------------------------------------------------------------------------
+
+    /// Fetches the Hub BLAKE3 chunk manifest under `(root_id, prefix)`.
+    pub async fn get_sync_manifest(
+        &self,
+        root_id: &str,
+        prefix: Option<&str>,
+        chunk_size: Option<usize>,
+    ) -> Result<SyncManifest> {
+        let mut path = format!("/api/v1/sync/manifest?root_id={root_id}");
+        if let Some(p) = prefix {
+            path.push_str(&format!("&prefix={p}"));
+        }
+        if let Some(cs) = chunk_size {
+            path.push_str(&format!("&chunk_size={cs}"));
+        }
+        let resp = self.send("GET", &path, None).await?;
+        resp.json()
+    }
+
+    /// Pushes a chunk-delta update to the Hub (`POST /api/v1/sync/delta`).
+    pub async fn push_sync_delta(
+        &self,
+        req: &SyncDeltaUploadRequest,
+    ) -> Result<SyncDeltaUploadResponse> {
+        let body = serde_json::to_vec(req)?;
+        let resp = self.send("POST", "/api/v1/sync/delta", Some(&body)).await?;
+        resp.json()
+    }
+
+    /// Pulls selective changed chunks from the Hub (`GET /api/v1/sync/delta`).
+    pub async fn pull_sync_chunks(
+        &self,
+        root_id: &str,
+        rel_path: &str,
+        chunks: Option<&[u32]>,
+        chunk_size: Option<usize>,
+    ) -> Result<SyncDeltaPullResponse> {
+        let mut path = format!("/api/v1/sync/delta?root_id={root_id}&path={rel_path}");
+        if let Some(idxs) = chunks {
+            let joined: Vec<String> = idxs.iter().map(ToString::to_string).collect();
+            path.push_str(&format!("&chunks={}", joined.join(",")));
+        }
+        if let Some(cs) = chunk_size {
+            path.push_str(&format!("&chunk_size={cs}"));
+        }
+        let resp = self.send("GET", &path, None).await?;
+        resp.json()
+    }
+
+    /// Queries the Hub's Blind Relay tunnel telemetry (`GET /api/v1/relay/status`).
+    pub async fn relay_status(&self) -> Result<serde_json::Value> {
+        let resp = self.send("GET", "/api/v1/relay/status", None).await?;
+        resp.json()
+    }
+
+    /// Requests a single-use Hub-signed `RelayAdmissionTicket` (`POST /api/v1/relay/tickets`).
+    pub async fn mint_relay_ticket(
+        &self,
+        client_public_key_hex: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let body = serde_json::to_vec(&serde_json::json!({
+            "client_public_key_hex": client_public_key_hex,
+        }))?;
+        let resp = self
+            .send("POST", "/api/v1/relay/tickets", Some(&body))
+            .await?;
         resp.json()
     }
 }

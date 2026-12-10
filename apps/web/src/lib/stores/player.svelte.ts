@@ -7,6 +7,7 @@ import { mediaApi } from '../api/media';
 import { toast } from './toast.svelte';
 import type {
 	StreamingSession,
+	StreamingCapabilities,
 	ClientDeviceProfile,
 	QualityLevel,
 	TrackOption
@@ -14,6 +15,44 @@ import type {
 
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
 export type UpscaleMode = 'auto' | 'on' | 'off';
+export type PlayerSkin = 'cinema' | 'minimal' | 'theater';
+export type SubtitleFontSize = 'small' | 'medium' | 'large' | 'xlarge';
+export type SubtitleEdgeStyle = 'shadow' | 'outline' | 'none';
+
+export interface SubtitleStylePreferences {
+	fontSize: SubtitleFontSize;
+	textColor: string;
+	bgOpacity: number;
+	edgeStyle: SubtitleEdgeStyle;
+	offsetMs: number;
+}
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStylePreferences = {
+	fontSize: 'medium',
+	textColor: '#ffffff',
+	bgOpacity: 0.72,
+	edgeStyle: 'shadow',
+	offsetMs: 0
+};
+
+export interface PlayerSkinOption {
+	id: PlayerSkin;
+	label: string;
+	description: string;
+}
+
+export const PLAYER_SKIN_OPTIONS: PlayerSkinOption[] = [
+	{ id: 'cinema', label: 'Cinema', description: 'Widescreen dark vignette chrome with live stream telemetry' },
+	{ id: 'minimal', label: 'Minimal', description: 'Clean distraction-free overlay hiding technical badges' },
+	{ id: 'theater', label: 'Theater', description: 'Letterboxed ambient border with floating dock bar' }
+];
+
+const STORAGE_KEY_PLAYER_SKIN = 'umh_player_skin';
+const STORAGE_KEY_SUBTITLE_PREFS = 'umh_subtitle_prefs';
+const STORAGE_KEY_PLAYER_RATE = 'umh_player_rate';
+const STORAGE_KEY_PREF_AUDIO = 'umh_player_pref_audio';
+const STORAGE_KEY_PREF_SUB = 'umh_player_pref_sub';
+const STORAGE_KEY_SERVER_UPSCALE = 'umh_player_server_upscale';
 
 function isLowResQualityLabel(label: string): boolean {
 	return /(?:^|\s)(240p|360p|480p)(?:\s|$)/i.test(label);
@@ -45,7 +84,19 @@ export class PlayerStore {
 	bufferAheadSecs = $state<number>(0);
 	abrDowngradeCount = $state<number>(0);
 	upscaleMode = $state<UpscaleMode>('auto');
+	skin = $state<PlayerSkin>('cinema');
+	subtitleStyle = $state<SubtitleStylePreferences>({ ...DEFAULT_SUBTITLE_STYLE });
+	preferredAudioLanguage = $state<string | null>(null);
+	preferredSubtitleLanguage = $state<string | null>(null);
+	isPipActive = $state<boolean>(false);
 	streamOffsetSecs = $state<number>(0);
+	serverUpscale = $state<boolean>(false);
+	capabilities = $state<StreamingCapabilities | null>(null);
+	prefetchedSegments = $state<number>(0);
+	activeQueueId = $state<string | null>(null);
+	activeQueueName = $state<string>('');
+	activeQueueItems = $state<Array<{ mediaId: string; versionId?: string; title: string; subtitle: string; durationSecs: number }>>([]);
+	autoAdvanceQueue = $state<boolean>(true);
 
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private controlsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -81,6 +132,46 @@ export class PlayerStore {
 			return Math.max(350_000, Math.round(conn.downlink * 700_000));
 		}
 		return 2_500_000;
+	}
+
+	/**
+	 * Computes adaptive HLS lookahead & backbuffer lengths from network connection telemetry.
+	 */
+	getAdaptiveBufferConfig(): {
+		backBufferLength: number;
+		maxBufferLength: number;
+		maxMaxBufferLength: number;
+	} {
+		if (typeof navigator === 'undefined') {
+			return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+		}
+		const conn = (navigator as unknown as {
+			connection?: { downlink?: number; rtt?: number; effectiveType?: string; saveData?: boolean };
+		}).connection;
+		if (!conn) {
+			return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+		}
+		if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') {
+			return { backBufferLength: 20, maxBufferLength: 14, maxMaxBufferLength: 30 };
+		}
+		if (conn.effectiveType === '3g' || (conn.rtt && conn.rtt > 300)) {
+			return { backBufferLength: 45, maxBufferLength: 24, maxMaxBufferLength: 50 };
+		}
+		if ((conn.downlink && conn.downlink >= 8) || conn.effectiveType === '4g') {
+			return { backBufferLength: 90, maxBufferLength: 42, maxMaxBufferLength: 96 };
+		}
+		return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+	}
+
+	/**
+	 * Fetches host streaming, cache, and upscaling capabilities asynchronously.
+	 */
+	async loadCapabilities(): Promise<void> {
+		try {
+			this.capabilities = await streamingApi.getCapabilities();
+		} catch {
+			// Non-fatal; telemetry panel gracefully shows default capabilities
+		}
 	}
 
 	/**
@@ -173,17 +264,25 @@ export class PlayerStore {
 			}
 
 			const clientProfile = this.detectClientProfile();
+			const hasOptions =
+				savedAudioStream !== undefined ||
+				savedSubtitleStream !== undefined ||
+				this.preferredAudioLanguage !== null ||
+				this.preferredSubtitleLanguage !== null ||
+				this.serverUpscale;
 			const session = await streamingApi.startSession({
 				media_id: mediaId,
 				version_id: this.versionId,
 				client_profile: clientProfile,
-				options:
-					savedAudioStream !== undefined || savedSubtitleStream !== undefined
-						? {
-								selected_audio_index: savedAudioStream,
-								selected_subtitle_index: savedSubtitleStream
-							}
-						: undefined,
+				options: hasOptions
+					? {
+							selected_audio_index: savedAudioStream,
+							selected_subtitle_index: savedSubtitleStream,
+							preferred_audio_language: this.preferredAudioLanguage ?? undefined,
+							preferred_subtitle_language: this.preferredSubtitleLanguage ?? undefined,
+							server_upscale: this.serverUpscale || undefined
+						}
+					: undefined,
 				replace_session_id: previousSessionId,
 				start_secs: resumePosition >= 2 ? resumePosition : undefined
 			});
@@ -244,15 +343,28 @@ export class PlayerStore {
 			};
 		});
 
+		const prefAudioByLang = this.preferredAudioLanguage
+			? this.audioTracks.find(
+					(t) => t.language && t.language.toLowerCase() === this.preferredAudioLanguage?.toLowerCase()
+				)?.id
+			: undefined;
+
 		const preferredAudio =
 			session.selected_audio_index ??
 			savedAudioStream ??
+			prefAudioByLang ??
 			this.audioTracks.find((t) => t.isDefault)?.id ??
 			this.audioTracks[0]?.id ??
 			0;
 		this.selectedAudioTrackId = preferredAudio;
 
-		const preferredSub = session.selected_subtitle_index ?? savedSubtitleStream ?? -1;
+		const prefSubByLang = this.preferredSubtitleLanguage
+			? this.subtitleTracks.find(
+					(t) => t.language && t.language.toLowerCase() === this.preferredSubtitleLanguage?.toLowerCase()
+				)?.id
+			: undefined;
+
+		const preferredSub = session.selected_subtitle_index ?? savedSubtitleStream ?? prefSubByLang ?? -1;
 		this.selectedSubtitleTrackId = this.subtitleTracks.some((t) => t.id === preferredSub)
 			? preferredSub
 			: -1;
@@ -273,6 +385,11 @@ export class PlayerStore {
 		const currentSubId = this.selectedSubtitleTrackId;
 
 		this.selectedAudioTrackId = streamIndex;
+		const chosenAudio = this.audioTracks.find((t) => t.id === streamIndex);
+		if (chosenAudio?.language && typeof window !== 'undefined' && window.localStorage) {
+			this.preferredAudioLanguage = chosenAudio.language;
+			window.localStorage.setItem(STORAGE_KEY_PREF_AUDIO, chosenAudio.language);
+		}
 		this.status = 'loading';
 
 		try {
@@ -282,7 +399,8 @@ export class PlayerStore {
 				client_profile: this.detectClientProfile(),
 				options: {
 					selected_audio_index: streamIndex,
-					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined
+					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined,
+					server_upscale: this.serverUpscale || undefined
 				},
 				replace_session_id: previousSessionId,
 				start_secs: resumeAt >= 2 ? resumeAt : undefined
@@ -327,7 +445,8 @@ export class PlayerStore {
 				client_profile: this.detectClientProfile(),
 				options: {
 					selected_audio_index: currentAudioId,
-					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined
+					selected_subtitle_index: currentSubId >= 0 ? currentSubId : undefined,
+					server_upscale: this.serverUpscale || undefined
 				},
 				replace_session_id: previousSessionId,
 				start_secs: clamped >= 0.5 ? clamped : undefined
@@ -422,6 +541,9 @@ export class PlayerStore {
 		this.subtitleTracks = [];
 		this.selectedAudioTrackId = 0;
 		this.selectedSubtitleTrackId = -1;
+		this.activeQueueId = null;
+		this.activeQueueName = '';
+		this.activeQueueItems = [];
 
 		if (sessionId) {
 			try {
@@ -457,22 +579,154 @@ export class PlayerStore {
 		}
 	}
 
+	/**
+	 * Launches playback from an ordered custom playlist queue with auto-advance support (`Subphase 3.2.2`).
+	 */
+	async startPlaylistQueue(
+		playlistId: string,
+		playlistName: string,
+		items: Array<{ mediaId: string; versionId?: string; title: string; subtitle: string; durationSecs: number }>,
+		startIndex = 0
+	): Promise<void> {
+		if (!items || items.length === 0) return;
+		const safeIdx = Math.max(0, Math.min(startIndex, items.length - 1));
+		this.activeQueueId = playlistId;
+		this.activeQueueName = playlistName;
+		this.activeQueueItems = items;
+		const target = items[safeIdx];
+		await this.loadAndPlay(target.mediaId, target.versionId, target.title, target.subtitle);
+	}
+
+	clearPlaylistQueue(): void {
+		this.activeQueueId = null;
+		this.activeQueueName = '';
+		this.activeQueueItems = [];
+	}
+
 	setQuality(index: number): void {
 		this.selectedQualityIndex = index;
 	}
 
 	setAudioTrack(id: number): void {
 		this.selectedAudioTrackId = id;
+		const track = this.audioTracks.find((t) => t.id === id);
+		if (track?.language && typeof window !== 'undefined' && window.localStorage) {
+			this.preferredAudioLanguage = track.language;
+			window.localStorage.setItem(STORAGE_KEY_PREF_AUDIO, track.language);
+		}
 	}
 
 	setSubtitleTrack(id: number): void {
 		this.selectedSubtitleTrackId = id;
+		if (typeof window !== 'undefined' && window.localStorage) {
+			if (id < 0) {
+				this.preferredSubtitleLanguage = null;
+				window.localStorage.removeItem(STORAGE_KEY_PREF_SUB);
+			} else {
+				const track = this.subtitleTracks.find((t) => t.id === id);
+				if (track?.language) {
+					this.preferredSubtitleLanguage = track.language;
+					window.localStorage.setItem(STORAGE_KEY_PREF_SUB, track.language);
+				}
+			}
+		}
+	}
+
+	setPlaybackRate(rate: number): void {
+		const valid = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0].includes(rate) ? rate : 1.0;
+		this.playbackRate = valid;
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_PLAYER_RATE, String(valid));
+		}
+	}
+
+	updateSubtitleStyle(partial: Partial<SubtitleStylePreferences>): void {
+		this.subtitleStyle = { ...this.subtitleStyle, ...partial };
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_SUBTITLE_PREFS, JSON.stringify(this.subtitleStyle));
+		}
+	}
+
+	resetSubtitleStyle(): void {
+		this.subtitleStyle = { ...DEFAULT_SUBTITLE_STYLE };
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_SUBTITLE_PREFS, JSON.stringify(this.subtitleStyle));
+		}
 	}
 
 	cycleUpscaleMode(): void {
 		const order: UpscaleMode[] = ['auto', 'on', 'off'];
 		const next = order[(order.indexOf(this.upscaleMode) + 1) % order.length];
 		this.upscaleMode = next;
+	}
+
+	/**
+	 * Toggles opt-in server-side FFmpeg upscaling and seamlessly restarts active transcode if needed.
+	 */
+	async toggleServerUpscale(): Promise<void> {
+		this.serverUpscale = !this.serverUpscale;
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_SERVER_UPSCALE, this.serverUpscale ? '1' : '0');
+		}
+		if (this.activeSession && this.activeSession.category !== 'DirectPlay') {
+			await this.seekTranscodeTo(this.currentTime);
+		}
+	}
+
+	/**
+	 * Restores all persisted player preferences (skin, speed, track languages, subtitle styles).
+	 */
+	initPreferences(): void {
+		if (typeof window === 'undefined' || !window.localStorage) return;
+		this.serverUpscale = window.localStorage.getItem(STORAGE_KEY_SERVER_UPSCALE) === '1';
+		const savedSkin = window.localStorage.getItem(STORAGE_KEY_PLAYER_SKIN) as PlayerSkin | null;
+		if (savedSkin === 'cinema' || savedSkin === 'minimal' || savedSkin === 'theater') {
+			this.skin = savedSkin;
+		}
+		const savedRate = Number(window.localStorage.getItem(STORAGE_KEY_PLAYER_RATE));
+		if (Number.isFinite(savedRate) && savedRate >= 0.5 && savedRate <= 2.0) {
+			this.playbackRate = savedRate;
+		}
+		const savedAudioLang = window.localStorage.getItem(STORAGE_KEY_PREF_AUDIO);
+		if (savedAudioLang) this.preferredAudioLanguage = savedAudioLang;
+		const savedSubLang = window.localStorage.getItem(STORAGE_KEY_PREF_SUB);
+		if (savedSubLang) this.preferredSubtitleLanguage = savedSubLang;
+
+		const rawSubPrefs = window.localStorage.getItem(STORAGE_KEY_SUBTITLE_PREFS);
+		if (rawSubPrefs) {
+			try {
+				const parsed = JSON.parse(rawSubPrefs) as Partial<SubtitleStylePreferences>;
+				this.subtitleStyle = {
+					...DEFAULT_SUBTITLE_STYLE,
+					...parsed
+				};
+			} catch {
+				// Ignore malformed saved subtitle preferences
+			}
+		}
+	}
+
+	/**
+	 * Backwards-compatible alias for skin preference initialization.
+	 */
+	initSkinPreferences(): void {
+		this.initPreferences();
+	}
+
+	/**
+	 * Selects and persists player viewing skin (`Cinema`, `Minimal`, `Theater`).
+	 */
+	setSkin(skin: PlayerSkin): void {
+		this.skin = skin;
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_PLAYER_SKIN, skin);
+		}
+	}
+
+	cycleSkin(): void {
+		const order: PlayerSkin[] = ['cinema', 'minimal', 'theater'];
+		const next = order[(order.indexOf(this.skin) + 1) % order.length];
+		this.setSkin(next);
 	}
 }
 

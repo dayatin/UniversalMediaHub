@@ -2,10 +2,73 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:client_core/client_core.dart';
 import 'package:desktop/main.dart';
+import 'package:desktop/screens/desktop_player_screen.dart';
+import 'package:desktop/screens/desktop_settings_view.dart';
 import 'package:desktop/widgets/desktop_shell.dart';
 import 'package:desktop/widgets/custom_titlebar.dart';
 import 'package:desktop/widgets/desktop_sidebar.dart';
+
+class _FakeStreamingApiClient extends ApiClient {
+  _FakeStreamingApiClient() : super(baseUrl: 'http://127.0.0.1:8080', accessToken: 'tok');
+
+  @override
+  Future<PlaybackDecision> evaluatePlaybackDecision({
+    required String mediaId,
+    required int maxBitrateBps,
+    required String clientCodec,
+    String versionId = 'v1',
+    String clientPlatform = 'DesktopMpv',
+    Map<String, dynamic>? mediaVersion,
+  }) async {
+    return const PlaybackDecision(
+      strategy: PlaybackStrategy.directPlay,
+      directStreamUrl: '/api/v1/streaming/direct/m1/v1',
+      subtitles: [
+        SubtitleTrack(streamIndex: 2, language: 'eng', title: 'English'),
+      ],
+    );
+  }
+
+  @override
+  Future<StreamingSession> startStreamingSession({
+    required String mediaId,
+    required int startPositionSeconds,
+    String versionId = 'v1',
+    int? durationSeconds,
+    int? maxBitrateBps,
+    String clientPlatform = 'DesktopMpv',
+    String? replaceSessionId,
+    Map<String, dynamic>? fallbackVersion,
+  }) async {
+    return StreamingSession(
+      sessionId: 'sess-desktop-1',
+      mediaId: mediaId,
+      profileId: 'prof-1',
+      strategy: PlaybackStrategy.directPlay,
+      selectedTierIndex: 0,
+      startPositionSeconds: startPositionSeconds,
+      durationSeconds: durationSeconds ?? 1800,
+      directStreamUrl: '/api/v1/streaming/direct/$mediaId/$versionId',
+      audioStreams: const [
+        AudioStreamTrack(streamIndex: 1, codec: 'hevc_aac', channels: 2, language: 'eng', isDefault: true),
+      ],
+      startedAt: DateTime.now(),
+      lastHeartbeatAt: DateTime.now(),
+    );
+  }
+
+  @override
+  Future<void> reportWatchProgress({
+    required String mediaId,
+    required int positionSeconds,
+    required int durationSeconds,
+  }) async {}
+
+  @override
+  Future<void> terminateStreamingSession(String sessionId) async {}
+}
 
 void main() {
   testWidgets('UmhDesktopApp renders CustomTitlebar and DesktopSidebar', (tester) async {
@@ -103,5 +166,103 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Platform, Architecture & Quick Hub'), findsOneWidget);
+  });
+
+  testWidgets('DesktopPlayerScreen renders UmhVideoSurface, telemetry, and track pickers', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(_FakeStreamingApiClient()),
+          playbackBridgeFactoryProvider.overrideWithValue(() => SimulatedPlaybackBridge()),
+        ],
+        child: const MaterialApp(
+          home: DesktopPlayerScreen(
+            mediaId: 'med-mkv-4k',
+            title: 'Blade Runner 2049 (4K HEVC MKV)',
+            durationSeconds: 1800,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(UmhVideoSurface), findsOneWidget);
+    expect(find.text('Blade Runner 2049 (4K HEVC MKV)'), findsWidgets);
+    expect(find.byTooltip('Audio Tracks'), findsOneWidget);
+    expect(find.byTooltip('Subtitles'), findsOneWidget);
+    expect(find.byTooltip('Quality & Speed'), findsOneWidget);
+    expect(find.text('DirectPlay • SW'), findsWidgets);
+
+    await tester.tap(find.byTooltip('Audio Tracks'));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio Tracks'), findsOneWidget);
+  });
+
+  testWidgets('DesktopShell supports tray minimize/restore, maximize toggle, and Ctrl+B sidebar shortcut', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: UmhDesktopApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Maximize toggle changes tooltip from Maximize -> Restore
+    expect(find.byTooltip('Maximize'), findsOneWidget);
+    await tester.tap(find.byTooltip('Maximize'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Restore'), findsOneWidget);
+
+    // Close minimizes to System Tray when preference is enabled
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Restore Window'), findsOneWidget);
+
+    await tester.tap(find.text('Restore Window'));
+    await tester.pumpAndSettle();
+    expect(find.text('Restore Window'), findsNothing);
+
+    // Ctrl+B collapses DesktopSidebar
+    expect(find.byTooltip('Collapse Sidebar'), findsOneWidget);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Expand Sidebar'), findsOneWidget);
+  });
+
+  testWidgets('DesktopSettingsView toggles Offline / Airplane Mode and renders OfflineStatusBanner', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: UmhDesktopApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+
+    final listFinder = find.descendant(
+      of: find.byType(DesktopSettingsView),
+      matching: find.byType(Scrollable),
+    ).first;
+    final offlineSwitch = find.text('Offline / Airplane Mode');
+    await tester.scrollUntilVisible(offlineSwitch, 200, scrollable: listFinder);
+    expect(offlineSwitch, findsOneWidget);
+    await tester.tap(offlineSwitch);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Offline Mode'), findsOneWidget);
   });
 }

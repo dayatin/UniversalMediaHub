@@ -2,6 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import '../models/auth.dart';
 import '../models/media.dart';
+import '../sync/download_item.dart';
+
+class PendingWatchProgressEntry {
+  final String mediaId;
+  final int positionSeconds;
+  final int durationSeconds;
+  final int updatedAtMs;
+
+  const PendingWatchProgressEntry({
+    required this.mediaId,
+    required this.positionSeconds,
+    this.durationSeconds = 0,
+    required this.updatedAtMs,
+  });
+}
 
 abstract class OfflineCacheRepository {
   Future<void> init();
@@ -22,9 +37,19 @@ abstract class OfflineCacheRepository {
   Future<void> cacheSeries(List<Series> seriesList);
   Future<List<Series>> getCachedSeries();
 
-  Future<void> recordWatchProgress(String mediaId, int positionSeconds, int durationSeconds);
+  Future<void> recordWatchProgress(
+    String mediaId,
+    int positionSeconds,
+    int durationSeconds, {
+    int? updatedAtMs,
+  });
   Future<Map<String, int>> getPendingWatchProgress();
+  Future<List<PendingWatchProgressEntry>> getPendingWatchEntries();
   Future<void> clearPendingWatchProgress(String mediaId);
+
+  Future<void> saveDownloadItem(OfflineDownloadItem item);
+  Future<List<OfflineDownloadItem>> getAllDownloadItems();
+  Future<void> deleteDownloadItem(String mediaId);
 
   Future<void> setString(String key, String value);
   Future<String?> getString(String key);
@@ -34,7 +59,8 @@ abstract class OfflineCacheRepository {
 
 class InMemoryOfflineCacheRepository implements OfflineCacheRepository {
   final Map<String, dynamic> _store = {};
-  final Map<String, int> _pendingWatchProgress = {};
+  final Map<String, PendingWatchProgressEntry> _pendingWatchEntries = {};
+  final Map<String, OfflineDownloadItem> _downloads = {};
 
   @override
   Future<void> init() async {}
@@ -111,18 +137,52 @@ class InMemoryOfflineCacheRepository implements OfflineCacheRepository {
   }
 
   @override
-  Future<void> recordWatchProgress(String mediaId, int positionSeconds, int durationSeconds) async {
-    _pendingWatchProgress[mediaId] = positionSeconds;
+  Future<void> recordWatchProgress(
+    String mediaId,
+    int positionSeconds,
+    int durationSeconds, {
+    int? updatedAtMs,
+  }) async {
+    _pendingWatchEntries[mediaId] = PendingWatchProgressEntry(
+      mediaId: mediaId,
+      positionSeconds: positionSeconds,
+      durationSeconds: durationSeconds,
+      updatedAtMs: updatedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+    );
   }
 
   @override
   Future<Map<String, int>> getPendingWatchProgress() async {
-    return Map.unmodifiable(_pendingWatchProgress);
+    return Map.unmodifiable({
+      for (final e in _pendingWatchEntries.entries) e.key: e.value.positionSeconds,
+    });
+  }
+
+  @override
+  Future<List<PendingWatchProgressEntry>> getPendingWatchEntries() async {
+    return List.unmodifiable(_pendingWatchEntries.values);
   }
 
   @override
   Future<void> clearPendingWatchProgress(String mediaId) async {
-    _pendingWatchProgress.remove(mediaId);
+    _pendingWatchEntries.remove(mediaId);
+  }
+
+  @override
+  Future<void> saveDownloadItem(OfflineDownloadItem item) async {
+    _downloads[item.mediaId] = item;
+    _store['download_${item.mediaId}'] = jsonEncode(item.toJson());
+  }
+
+  @override
+  Future<List<OfflineDownloadItem>> getAllDownloadItems() async {
+    return List.unmodifiable(_downloads.values);
+  }
+
+  @override
+  Future<void> deleteDownloadItem(String mediaId) async {
+    _downloads.remove(mediaId);
+    _store.remove('download_$mediaId');
   }
 
   @override
@@ -143,6 +203,7 @@ class InMemoryOfflineCacheRepository implements OfflineCacheRepository {
   @override
   Future<void> clearAll() async {
     _store.clear();
-    _pendingWatchProgress.clear();
+    _pendingWatchEntries.clear();
+    _downloads.clear();
   }
 }

@@ -1,0 +1,62 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Cloudflare Tunnel & Caddy HTTPS Ingress Overlay
+#
+# Profiles:
+#   - `cloudflare`: Zero-open-port Argo Tunnel (`cloudflared`) to umh-host:8080
+#   - `caddy`:      Self-hosted automatic Let's Encrypt TLS + HTTP/3 proxy
+#
+# Usage:
+#   Cloudflare Tunnel:
+#     CLOUDFLARE_TUNNEL_TOKEN=<token> docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml --profile cloudflare up -d
+#
+#   Caddy Auto-HTTPS:
+#     UMH_DOMAIN=media.example.com docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml --profile caddy up -d
+# ==============================================================================
+
+services:
+  cloudflared:
+    container_name: umh-cloudflared
+    profiles: ["cloudflare"]
+    image: cloudflare/cloudflared:2025.4.0
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    depends_on:
+      umh-host:
+        condition: service_healthy
+    networks:
+      - umh-net
+
+  caddy:
+    container_name: umh-caddy
+    profiles: ["caddy"]
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - UMH_DOMAIN=${UMH_DOMAIN:-localhost}
+      - UMH_HOST_ADDR=umh-host:8080
+    volumes:
+      - ./packaging/reverse-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      umh-host:
+        condition: service_healthy
+    networks:
+      - umh-net
+
+volumes:
+  caddy_data:
+    name: umh_caddy_data
+  caddy_config:
+    name: umh_caddy_config

@@ -383,6 +383,17 @@ impl MediaCatalog {
         self.photos.insert(photo.id.clone(), photo);
     }
 
+    /// Retrieves a photograph by ID.
+    #[must_use]
+    pub fn get_photo(&self, photo_id: &str) -> Option<&Photo> {
+        self.photos.get(photo_id)
+    }
+
+    /// Removes and returns a photograph by ID.
+    pub fn remove_photo(&mut self, photo_id: &str) -> Option<Photo> {
+        self.photos.remove(photo_id)
+    }
+
     /// All photos sorted by date taken.
     pub fn all_photos(&self) -> Vec<&Photo> {
         let mut list: Vec<&Photo> = self.photos.values().collect();
@@ -397,11 +408,25 @@ impl MediaCatalog {
         self.videos.insert(video.id.clone(), video);
     }
 
+    /// All personal videos sorted by title.
+    pub fn all_personal_videos(&self) -> Vec<&PersonalVideo> {
+        let mut list: Vec<&PersonalVideo> = self.videos.values().collect();
+        list.sort_by(|a, b| a.title.cmp(&b.title));
+        list
+    }
+
     // --- Books ---
 
     /// Inserts a book publication.
     pub fn insert_book(&mut self, book: Book) {
         self.books.insert(book.id.clone(), book);
+    }
+
+    /// All indexed books sorted by title.
+    pub fn all_books(&self) -> Vec<&Book> {
+        let mut list: Vec<&Book> = self.books.values().collect();
+        list.sort_by(|a, b| a.title.cmp(&b.title));
+        list
     }
 
     // --- Metrics ---

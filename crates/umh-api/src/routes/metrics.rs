@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use crate::state::AppState;
+use crate::telemetry::read_process_resource_metrics;
 use axum::extract::State;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::StatusCode;
@@ -13,6 +14,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use std::fmt::Write;
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 use umh_core::diagnostics::cluster::NodeHealthState;
 use umh_core::diagnostics::system_diag::{DiagnosticsRawInputs, SystemHealthStatus};
@@ -121,14 +123,16 @@ pub fn generate_prometheus_metrics(state: &AppState) -> String {
     writeln!(out, "# TYPE umh_scratch_disk_quota_bytes gauge").ok();
     writeln!(out, "umh_scratch_disk_quota_bytes {scratch_disk_quota}").ok();
 
-    // 5. Diagnostics Engine Subsystem Evaluation
+    // 5. Diagnostics Engine Subsystem Evaluation (backed by safe OS resource telemetry)
+    let (cpu_total_pct, process_rss_bytes, active_threads_count, active_tokio_tasks) =
+        read_process_resource_metrics(active_streams_count);
     let inputs = DiagnosticsRawInputs {
-        cpu_total_pct: 5.0,
-        cpu_cores_pct: vec![5.0],
-        process_rss_bytes: 48 * 1024 * 1024,
-        process_virtual_bytes: 120 * 1024 * 1024,
-        active_tokio_tasks: 12,
-        active_threads_count: 4,
+        cpu_total_pct,
+        cpu_cores_pct: vec![cpu_total_pct],
+        process_rss_bytes,
+        process_virtual_bytes: process_rss_bytes.saturating_mul(2),
+        active_tokio_tasks,
+        active_threads_count,
         open_fds_count: 18,
         db_connections_active: if state.is_db_connected() { 1 } else { 0 },
         db_connections_idle: if state.is_db_connected() { 3 } else { 0 },
@@ -289,6 +293,287 @@ pub fn generate_prometheus_metrics(state: &AppState) -> String {
         out,
         "umh_storage_governance_corruptions_detected_total {}",
         storage_summary.scrub_progress.corrupted_files
+    )
+    .ok();
+
+    // 8. Transcode Segment Cache, GPU Failover & AI Governor
+    let seg_stats = state.segment_cache.stats();
+    writeln!(
+        out,
+        "# HELP umh_transcode_segment_cache_bytes Bytes currently stored in LRU transcode segment cache."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_transcode_segment_cache_bytes gauge").ok();
+    writeln!(
+        out,
+        "umh_transcode_segment_cache_bytes {}",
+        seg_stats.current_bytes
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_transcode_segment_cache_capacity_bytes Configured LRU transcode segment cache limit in bytes."
+    )
+    .ok();
+    writeln!(
+        out,
+        "# TYPE umh_transcode_segment_cache_capacity_bytes gauge"
+    )
+    .ok();
+    writeln!(
+        out,
+        "umh_transcode_segment_cache_capacity_bytes {}",
+        seg_stats.max_bytes
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_transcode_segment_cache_hits_total Total warm segment cache hits."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_transcode_segment_cache_hits_total counter").ok();
+    writeln!(
+        out,
+        "umh_transcode_segment_cache_hits_total {}",
+        seg_stats.hits
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_transcode_segment_cache_misses_total Total segment cache misses."
+    )
+    .ok();
+    writeln!(
+        out,
+        "# TYPE umh_transcode_segment_cache_misses_total counter"
+    )
+    .ok();
+    writeln!(
+        out,
+        "umh_transcode_segment_cache_misses_total {}",
+        seg_stats.misses
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_gpu_transcode_fallbacks_total Hardware GPU to CPU libx264 failovers triggered by watchdog."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_gpu_transcode_fallbacks_total counter").ok();
+    writeln!(
+        out,
+        "umh_gpu_transcode_fallbacks_total {}",
+        state.gpu_fallback_count.load(Ordering::Relaxed)
+    )
+    .ok();
+
+    let ai_metrics = state.ai_governor.metrics();
+    writeln!(
+        out,
+        "# HELP umh_ai_preemptions_total Background local AI tasks yielded to active video playback."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_ai_preemptions_total counter").ok();
+    writeln!(
+        out,
+        "umh_ai_preemptions_total {}",
+        ai_metrics.total_preemptions
+    )
+    .ok();
+
+    // 9. HTTP API, Security, Auth, Audit & Storage Roots
+    let http_2xx = state.telemetry.http_requests_2xx.load(Ordering::Relaxed);
+    let http_4xx = state.telemetry.http_requests_4xx.load(Ordering::Relaxed);
+    let http_5xx = state.telemetry.http_requests_5xx.load(Ordering::Relaxed);
+    writeln!(
+        out,
+        "# HELP umh_http_requests_total Total HTTP responses partitioned by status class."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_http_requests_total counter").ok();
+    writeln!(out, "umh_http_requests_total{{status=\"2xx\"}} {http_2xx}").ok();
+    writeln!(out, "umh_http_requests_total{{status=\"4xx\"}} {http_4xx}").ok();
+    writeln!(out, "umh_http_requests_total{{status=\"5xx\"}} {http_5xx}").ok();
+
+    writeln!(
+        out,
+        "# HELP umh_auth_failures_total Failed authentication attempts (401 Unauthorized)."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_auth_failures_total counter").ok();
+    writeln!(
+        out,
+        "umh_auth_failures_total {}",
+        state.telemetry.auth_failures_total.load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_rate_limit_rejections_total Requests throttled with HTTP 429."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_rate_limit_rejections_total counter").ok();
+    writeln!(
+        out,
+        "umh_rate_limit_rejections_total {}",
+        state
+            .telemetry
+            .rate_limit_rejections_total
+            .load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_acl_denials_total Requests rejected with HTTP 403 Forbidden by RBAC or Root ACL."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_acl_denials_total counter").ok();
+    writeln!(
+        out,
+        "umh_acl_denials_total {}",
+        state.telemetry.acl_denials_total.load(Ordering::Relaxed)
+    )
+    .ok();
+
+    let audit_len = state
+        .audit_chain
+        .read()
+        .map(|a| a.records().len())
+        .unwrap_or(0);
+    writeln!(
+        out,
+        "# HELP umh_audit_chain_events_total Tamper-evident BLAKE3 audit chain event count."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_audit_chain_events_total gauge").ok();
+    writeln!(out, "umh_audit_chain_events_total {audit_len}").ok();
+
+    let roots = state.storage_manager.list_roots();
+    let online_roots = roots
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.status,
+                umh_storage::StorageRootStatus::Active
+                    | umh_storage::StorageRootStatus::ReadOnlyLocked
+                    | umh_storage::StorageRootStatus::Syncing
+            )
+        })
+        .count();
+    writeln!(
+        out,
+        "# HELP umh_storage_roots_total Total enrolled local/mounted storage roots."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_storage_roots_total gauge").ok();
+    writeln!(out, "umh_storage_roots_total {}", roots.len()).ok();
+
+    writeln!(
+        out,
+        "# HELP umh_storage_roots_online Currently healthy and available storage roots."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_storage_roots_online gauge").ok();
+    writeln!(out, "umh_storage_roots_online {online_roots}").ok();
+
+    let catalog_items = state
+        .media_catalog
+        .read()
+        .map(|c| c.all_movies().len() + c.all_series().len() + c.all_photos().len())
+        .unwrap_or(0);
+    writeln!(
+        out,
+        "# HELP umh_media_catalog_items_total Indexed media catalog entries (movies, series, photos)."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_media_catalog_items_total gauge").ok();
+    writeln!(out, "umh_media_catalog_items_total {catalog_items}").ok();
+
+    // 10. Encrypted Backup RPO & Verification Telemetry + OTLP Export
+    writeln!(
+        out,
+        "# HELP umh_backup_runs_total Total encrypted backup snapshot runs executed."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_backup_runs_total counter").ok();
+    writeln!(
+        out,
+        "umh_backup_runs_total {}",
+        state.telemetry.backup_runs_total.load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_backup_failures_total Failed backup snapshot runs."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_backup_failures_total counter").ok();
+    writeln!(
+        out,
+        "umh_backup_failures_total {}",
+        state
+            .telemetry
+            .backup_failures_total
+            .load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_backup_last_success_timestamp_seconds Unix timestamp of last verified encrypted backup."
+    )
+    .ok();
+    writeln!(
+        out,
+        "# TYPE umh_backup_last_success_timestamp_seconds gauge"
+    )
+    .ok();
+    writeln!(
+        out,
+        "umh_backup_last_success_timestamp_seconds {}",
+        state
+            .telemetry
+            .backup_last_success_timestamp_secs
+            .load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_backup_last_size_bytes Size in bytes of most recent encrypted backup archive."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_backup_last_size_bytes gauge").ok();
+    writeln!(
+        out,
+        "umh_backup_last_size_bytes {}",
+        state
+            .telemetry
+            .backup_last_size_bytes
+            .load(Ordering::Relaxed)
+    )
+    .ok();
+
+    writeln!(
+        out,
+        "# HELP umh_otlp_batches_exported_total Total OTLP trace batches delivered to collector."
+    )
+    .ok();
+    writeln!(out, "# TYPE umh_otlp_batches_exported_total counter").ok();
+    writeln!(
+        out,
+        "umh_otlp_batches_exported_total {}",
+        state
+            .telemetry
+            .otlp_batches_exported_total
+            .load(Ordering::Relaxed)
     )
     .ok();
 

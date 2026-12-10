@@ -5,15 +5,25 @@
 
 import { api } from '$lib/api/client';
 import { storageApi } from '$lib/api/storage';
+import { federationApi } from '$lib/api/federation';
 import { wsClient } from '$lib/api/ws';
 import { toast } from '$lib/stores/toast.svelte';
 import type {
 	EnrollRootRequest,
+	StorageAnalyticsResponse,
 	StorageRootProbeResult,
 	StorageRootView,
 	StorageTelemetrySummary,
 	UpdateRootRequest
 } from '$lib/types/storage';
+import type {
+	EnrollFederatedNodeRequest,
+	FederatedNodeIdentity,
+	FederatedNodeView,
+	FederatedPairTokenResponse,
+	RelayTunnelStatusView,
+	TrustedHubRecord
+} from '$lib/types/federation';
 
 export function formatBytes(bytes: number, decimals = 1): string {
 	if (bytes === 0) return '0 B';
@@ -27,10 +37,18 @@ export function formatBytes(bytes: number, decimals = 1): string {
 class StorageStore {
 	roots = $state<StorageRootView[]>([]);
 	telemetry = $state<StorageTelemetrySummary | null>(null);
+	analytics = $state<StorageAnalyticsResponse | null>(null);
 	isLoading = $state<boolean>(false);
+	isAnalyticsLoading = $state<boolean>(false);
 	error = $state<string | null>(null);
 	probingRoots = $state<Record<string, boolean>>({});
 	probeResults = $state<Record<string, StorageRootProbeResult>>({});
+	federatedNodes = $state<FederatedNodeView[]>([]);
+	nodeIdentity = $state<FederatedNodeIdentity | null>(null);
+	pairTokenInfo = $state<FederatedPairTokenResponse | null>(null);
+	trustedHubs = $state<TrustedHubRecord[]>([]);
+	relayStatus = $state<RelayTunnelStatusView | null>(null);
+	isFederationLoading = $state<boolean>(false);
 
 	totalRoots = $derived<number>(this.roots.length);
 	activeRoots = $derived<StorageRootView[]>(this.roots.filter((r) => r.status === 'Active'));
@@ -56,6 +74,30 @@ class StorageStore {
 
 	usagePercentage = $derived<number>(
 		this.totalCapacityBytes > 0 ? (this.totalUsedBytes / this.totalCapacityBytes) * 100 : 0
+	);
+
+	physicalCapacityBytes = $derived<number>(
+		this.analytics?.summary.physical_total_bytes ??
+			this.telemetry?.physical_capacity_bytes ??
+			this.totalCapacityBytes
+	);
+
+	physicalUsedBytes = $derived<number>(
+		this.analytics?.summary.physical_used_bytes ??
+			this.telemetry?.physical_used_bytes ??
+			this.totalUsedBytes
+	);
+
+	physicalAvailableBytes = $derived<number>(
+		this.analytics?.summary.physical_available_bytes ??
+			this.telemetry?.physical_available_bytes ??
+			this.totalAvailableBytes
+	);
+
+	physicalUsagePercentage = $derived<number>(
+		this.physicalCapacityBytes > 0
+			? (this.physicalUsedBytes / this.physicalCapacityBytes) * 100
+			: 0
 	);
 
 	constructor() {
@@ -227,12 +269,115 @@ class StorageStore {
 		}
 	}
 
+	public async refreshAnalytics(forceRefresh = true): Promise<StorageAnalyticsResponse | null> {
+		if (!api.getAccessToken()) {
+			this.analytics = null;
+			return null;
+		}
+		this.isAnalyticsLoading = true;
+		try {
+			const res = await storageApi.getAnalytics(forceRefresh);
+			this.analytics = res;
+			return res;
+		} catch (err: any) {
+			if (err?.status === 401) {
+				this.analytics = null;
+				return null;
+			}
+			toast.danger('Analytics Error', err?.message || 'Failed to compute storage analytics');
+			throw err;
+		} finally {
+			this.isAnalyticsLoading = false;
+		}
+	}
+
 	private async refreshTelemetry() {
 		try {
 			this.telemetry = await storageApi.getTelemetry();
 		} catch {
 			// Telemetry calculation best-effort
 		}
+	}
+
+	public async refreshFederation(isAdmin = false): Promise<void> {
+		if (!api.getAccessToken()) {
+			this.federatedNodes = [];
+			return;
+		}
+		this.isFederationLoading = true;
+		try {
+			const [nodes, ident, relay] = await Promise.all([
+				federationApi.listNodes().catch(() => []),
+				federationApi.getIdentity().catch(() => null),
+				federationApi.getRelayStatus().catch(() => null)
+			]);
+			this.federatedNodes = nodes;
+			if (ident) this.nodeIdentity = ident;
+			if (relay) this.relayStatus = relay;
+			if (isAdmin) {
+				const [tok, hubs] = await Promise.all([
+					federationApi.getOrRotatePairToken(false).catch(() => null),
+					federationApi.listTrustedHubs().catch(() => [])
+				]);
+				if (tok) this.pairTokenInfo = tok;
+				this.trustedHubs = hubs;
+			}
+		} finally {
+			this.isFederationLoading = false;
+		}
+	}
+
+	public async rotatePairToken(): Promise<FederatedPairTokenResponse> {
+		const res = await federationApi.getOrRotatePairToken(true);
+		this.pairTokenInfo = res;
+		toast.info('Pair Token Rotated', 'Generated a fresh node pairing secret');
+		return res;
+	}
+
+	public async enrollFederatedNode(payload: EnrollFederatedNodeRequest): Promise<FederatedNodeView> {
+		this.isFederationLoading = true;
+		try {
+			const node = await federationApi.enrollNode(payload);
+			this.federatedNodes = [...this.federatedNodes.filter((n) => n.node_id !== node.node_id), node];
+			toast.success('Remote Node Connected', `Paired "${node.node_name}" (${node.shared_roots_count} root(s))`);
+			await this.refresh();
+			return node;
+		} catch (err: any) {
+			toast.danger('Federation Failed', err?.message || 'Unable to enroll remote node');
+			throw err;
+		} finally {
+			this.isFederationLoading = false;
+		}
+	}
+
+	public async syncFederatedNode(nodeId: string): Promise<FederatedNodeView> {
+		this.isFederationLoading = true;
+		try {
+			const node = await federationApi.syncNode(nodeId);
+			this.federatedNodes = this.federatedNodes.map((n) => (n.node_id === nodeId ? node : n));
+			if (node.is_online) {
+				toast.success('Node Synchronized', `"${node.node_name}" online (${node.media_items_count} media items)`);
+			} else {
+				toast.warning('Node Offline', `"${node.node_name}" is currently unreachable; cached catalog preserved`);
+			}
+			await this.refresh();
+			return node;
+		} finally {
+			this.isFederationLoading = false;
+		}
+	}
+
+	public async revokeFederatedNode(nodeId: string): Promise<void> {
+		await federationApi.revokeNode(nodeId);
+		this.federatedNodes = this.federatedNodes.filter((n) => n.node_id !== nodeId);
+		toast.info('Node Revoked', 'Unilaterally disconnected remote node and removed virtual roots');
+		await this.refresh();
+	}
+
+	public async revokeTrustedHub(hubId: string): Promise<void> {
+		await federationApi.revokeTrustedHub(hubId);
+		this.trustedHubs = this.trustedHubs.map((h) => (h.hub_id === hubId ? { ...h, status: 'revoked' } : h));
+		toast.info('Hub Revoked', 'Revoked outbound read access for Primary Hub');
 	}
 }
 

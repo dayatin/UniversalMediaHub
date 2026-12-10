@@ -149,6 +149,46 @@ export interface Photo {
 	exposure_time_sec?: number | null;
 	f_number?: number | null;
 	focal_length_mm?: number | null;
+	has_gps?: boolean;
+	gps_latitude?: number | null;
+	gps_longitude?: number | null;
+	gps_altitude_m?: number | null;
+}
+
+export interface PhotoTimelineBucket {
+	key: string;
+	year: number;
+	month: number;
+	day: number;
+	label: string;
+	month_key: string;
+	count: number;
+	start_index: number;
+}
+
+export interface PhotoTimelineResponse {
+	total: number;
+	gps_count: number;
+	buckets: PhotoTimelineBucket[];
+	photos: Photo[];
+}
+
+export interface PhotoMapPin {
+	id: string;
+	title: string;
+	date_taken?: string | null;
+	lat: number;
+	lon: number;
+	altitude_m?: number | null;
+	camera_make?: string | null;
+	camera_model?: string | null;
+	width: number;
+	height: number;
+}
+
+export interface PhotoMapResponse {
+	total_geotagged: number;
+	pins: PhotoMapPin[];
 }
 
 export type PlaybackState = 'Unplayed' | 'InProgress' | 'Completed';
@@ -186,12 +226,40 @@ export interface ScannerProgress {
 	quarantined: QuarantineEntry[];
 }
 
+export interface SearchFacetsSummary {
+	genres: string[];
+	years: number[];
+	resolutions: string[];
+	codecs: string[];
+	tags: string[];
+}
+
+export interface UnifiedSearchParams {
+	q?: string;
+	domain?: string;
+	genre?: string;
+	year?: number;
+	resolution?: string;
+	tag?: string;
+	codec?: string;
+	limit?: number;
+}
+
+export interface MediaTagSummary {
+	tag: string;
+	count: number;
+}
+
 export interface UnifiedSearchResponse {
 	movies: Movie[];
 	series: Series[];
 	tracks: Track[];
 	photos: Photo[];
 	books?: unknown[];
+	facets?: SearchFacetsSummary;
+	total?: number;
+	elapsed_ms?: number;
+	engine?: string;
 }
 
 export interface MovieQueryParams {
@@ -228,4 +296,183 @@ export interface UpdateProgressRequest {
 export interface MarkCompletedRequest {
 	media_id: string;
 	duration_secs: number;
+}
+
+export interface FavoriteEntry {
+	media_id: string;
+	added_at: string;
+}
+
+export interface FavoriteToggleResponse {
+	media_id: string;
+	is_favorite: boolean;
+	added_at?: string;
+	removed?: boolean;
+}
+
+export interface EnrichedListEntry {
+	item_id: string;
+	media_id: string;
+	kind: string;
+	title: string;
+	subtitle: string;
+	version_id?: string | null;
+	duration_secs: number;
+	position: number;
+	available: boolean;
+	added_at: string;
+}
+
+export interface MediaCollection {
+	id: string;
+	profile_id: string;
+	name: string;
+	description: string;
+	poster_media_id?: string | null;
+	is_shared: boolean;
+	created_at: string;
+	updated_at: string;
+	items: EnrichedListEntry[];
+	item_count: number;
+	stale_count: number;
+}
+
+export interface MediaPlaylist {
+	id: string;
+	profile_id: string;
+	name: string;
+	description: string;
+	media_domain: 'video' | 'music' | 'mixed' | string;
+	created_at: string;
+	updated_at: string;
+	items: EnrichedListEntry[];
+	item_count: number;
+	stale_count: number;
+}
+
+export interface RecommendationCard {
+	id: string;
+	kind: 'movie' | 'series' | string;
+	title: string;
+	subtitle: string;
+	genres: string[];
+	community_rating?: number | null;
+	poster_path?: string | null;
+	play_media_id: string;
+	play_version_id?: string | null;
+	duration_secs: number;
+	match_reason: string;
+}
+
+export interface RecommendationsResponse {
+	seed_title?: string | null;
+	top_genres: string[];
+	reason: string;
+	items: RecommendationCard[];
+}
+
+export interface PhotoAlbum {
+	id: string;
+	profile_id: string;
+	name: string;
+	description: string;
+	cover_photo_id?: string | null;
+	created_at: string;
+	updated_at: string;
+	photo_count: number;
+	photos: Photo[];
+}
+
+export interface PhotoVersionRecord {
+	file_path: string;
+	version_timestamp_ms: number;
+	size_bytes: number;
+}
+
+export interface PhotoVersionsResponse {
+	photo_id: string;
+	root_id: string;
+	is_readonly: boolean;
+	versioning_enabled: boolean;
+	versions: PhotoVersionRecord[];
+}
+
+export interface PhotoEditResponse {
+	saved_mode: 'copy' | 'version' | string;
+	photo: Photo;
+	versions: PhotoVersionRecord[];
+}
+
+export interface BatchDeletePhotosResponse {
+	deleted_count: number;
+	deleted_ids: string[];
+}
+
+export interface AiGovernorMetrics {
+	active_playback_sessions: number;
+	is_yielding_to_playback: boolean;
+	total_preemptions: number;
+	active_inference_tasks: number;
+	memory_cap_mb: number;
+	worker_threads_cap: number;
+}
+
+export interface AiIndexStats {
+	indexed_photos: number;
+	total_tags: number;
+	total_faces: number;
+	total_clusters: number;
+	estimated_ram_bytes: number;
+}
+
+export interface AiStatusResponse {
+	enabled: boolean;
+	provider: string;
+	model_directory?: string;
+	onnx_models_detected: string[];
+	zero_outbound_network: boolean;
+	estimated_ai_ram_mb: number;
+	governor: AiGovernorMetrics;
+	worker: {
+		is_indexing: boolean;
+		queue_depth: number;
+		processed_photos: number;
+		skipped_photos: number;
+		preempted_count: number;
+		last_engine_mode: string;
+		last_error?: string | null;
+	};
+	stats: AiIndexStats;
+}
+
+export interface AiSemanticHit {
+	photo: Photo;
+	score: number;
+	semantic_score: number;
+	tags: string[];
+	matched_people: string[];
+	engine_mode: string;
+}
+
+export interface AiSearchResponse {
+	query: string;
+	total: number;
+	hits: AiSemanticHit[];
+}
+
+export interface AiPersonCluster {
+	person_id: string;
+	name?: string | null;
+	representative_photo_id: string;
+	representative_bbox_json: string;
+	photo_count: number;
+	face_count: number;
+	photo_ids: string[];
+	updated_at: string;
+}
+
+export interface AiPeopleResponse {
+	enabled: boolean;
+	total_people?: number;
+	people: AiPersonCluster[];
 }

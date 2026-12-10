@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import headerRaw from '../src/lib/components/Header.svelte?raw';
+import sidebarRaw from '../src/lib/components/Sidebar.svelte?raw';
+import shellRaw from '../src/lib/components/Shell.svelte?raw';
+import pageRaw from '../src/routes/+page.svelte?raw';
+import platformHubRaw from '../src/lib/components/platform/PlatformHub.svelte?raw';
 import { toast } from '../src/lib/stores/toast.svelte';
 import { auth } from '../src/lib/stores/auth.svelte';
 import { themeStore, THEME_OPTIONS } from '../src/lib/stores/theme.svelte';
@@ -209,5 +214,112 @@ describe('ThemeStore (Semantic Design Tokens & Native Presets)', () => {
 
 		vi.stubGlobal('window', origWin);
 		vi.stubGlobal('document', origDoc);
+	});
+});
+
+describe('Subphase 2.1.1 Single-Source Navigation Shell & Sync Invariants', () => {
+	const allSvelteRaw = import.meta.glob('../src/**/*.svelte', {
+		query: '?raw',
+		import: 'default',
+		eager: true
+	}) as Record<string, string>;
+
+	it('keeps navigation in Sidebar only without duplicating <nav> in Header or Quick Jump banner in +page', () => {
+		expect(headerRaw).not.toMatch(/<nav[\s>]/);
+		expect(sidebarRaw).toMatch(/<nav[\s>]/);
+		expect(pageRaw).not.toContain('Quick Jump:');
+	});
+
+	it('reconciles WebSocket disconnected state with explicit Reconnect triggers instead of contradictory badges', () => {
+		expect(headerRaw).toContain('Sync Paused · Reconnect');
+		expect(headerRaw).toContain('wsClient.connect()');
+		expect(headerRaw).not.toMatch(/>\s*Offline\s*</);
+
+		expect(shellRaw).toContain('Reconnect Sync');
+		expect(shellRaw).toContain('Sync Paused · Reconnect');
+		expect(shellRaw).not.toMatch(/<Badge[^>]*>\s*Connected\s*<\/Badge>/);
+	});
+
+	it('moves developer CLI and crate architecture cards into a collapsed-by-default drawer on #platform', () => {
+		expect(platformHubRaw).toContain('let showDevTools = $state(false);');
+		expect(platformHubRaw).toContain('Developer &amp; API Tools');
+		expect(platformHubRaw).toContain('{#if showDevTools}');
+	});
+
+	it('prevents internal requirement IDs (FR-/NFR-/ADR-/AMB-) from leaking into visible Svelte markup', () => {
+		const specIdRegex = /\b(?:FR|NFR|ADR|AMB)-[A-Z0-9-]+\b/;
+		const entries = Object.entries(allSvelteRaw);
+		expect(entries.length).toBeGreaterThan(10);
+
+		for (const [file, raw] of entries) {
+			const withoutScripts = raw.replace(/<script[\s\S]*?<\/script>/g, '');
+			const visibleMarkup = withoutScripts.replace(/<!--[\s\S]*?-->/g, '');
+			expect(visibleMarkup, `Leaked spec ID found in ${file}`).not.toMatch(specIdRegex);
+		}
+	});
+});
+
+describe('Subphase 2.2.1 Design Tokens, Modal Focus Traps & WCAG 2.1 AA Contrast', () => {
+	function relativeLuminance([r, g, b]: [number, number, number]): number {
+		const [lr, lg, lb] = [r, g, b].map((c) => {
+			const s = c / 255;
+			return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+		});
+		return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+	}
+
+	function contrastRatio(c1: [number, number, number], c2: [number, number, number]): number {
+		const l1 = relativeLuminance(c1);
+		const l2 = relativeLuminance(c2);
+		return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+	}
+
+	async function readAppCss(): Promise<string> {
+		const fsMod = await import(/* @vite-ignore */ ['node', 'fs'].join(':'));
+		return fsMod.readFileSync(new URL('../src/app.css', import.meta.url), 'utf-8') as string;
+	}
+
+	it('meets WCAG 2.1 AA (>= 4.5:1) contrast across all 16 resolved theme stylesheets', async () => {
+		const appCssRaw = await readAppCss();
+		const blockRegex = /html\[data-resolved-theme='([^']+)'\]\s*\{([^}]+)\}/g;
+		const varRegex = /--umh-([a-z-]+):\s*(\d+\s+\d+\s+\d+)\s*;/g;
+
+		const blocks = Array.from(appCssRaw.matchAll(blockRegex));
+		expect(blocks.length).toBeGreaterThanOrEqual(16);
+
+		for (const [, themeName, body] of blocks) {
+			const tokens: Record<string, [number, number, number]> = {};
+			for (const [, key, rgb] of body.matchAll(varRegex)) {
+				const parts = rgb.trim().split(/\s+/).map(Number) as [number, number, number];
+				tokens[key] = parts;
+			}
+
+			expect(contrastRatio(tokens.ink, tokens.canvas), `${themeName} ink/canvas`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens.ink, tokens.surface), `${themeName} ink/surface`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens['ink-secondary'], tokens.surface), `${themeName} secondary/surface`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens['ink-muted'], tokens.surface), `${themeName} muted/surface`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens['ink-muted'], tokens.elevated), `${themeName} muted/elevated`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens['accent-ink'], tokens.accent), `${themeName} accent-ink/accent`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(tokens.accent, tokens.surface), `${themeName} accent/surface`).toBeGreaterThanOrEqual(4.5);
+		}
+	});
+
+	it('includes prefers-reduced-motion guards, focus-visible rings, skip link, and modal focusTrap wiring', async () => {
+		const appCssRaw = await readAppCss();
+		expect(appCssRaw).toContain('@media (prefers-reduced-motion: reduce)');
+		expect(appCssRaw).toContain(':focus-visible');
+		expect(shellRaw).toContain('Skip to main content');
+		expect(pageRaw).toContain('id="main-content"');
+
+		const allModals = import.meta.glob('../src/lib/components/**/*Modal*.svelte', {
+			query: '?raw',
+			import: 'default',
+			eager: true
+		}) as Record<string, string>;
+
+		for (const [file, content] of Object.entries(allModals)) {
+			expect(content, `${file} missing focusTrap`).toContain('use:focusTrap');
+			expect(content, `${file} missing aria-modal`).toContain('aria-modal="true"');
+		}
 	});
 });

@@ -2,7 +2,7 @@ import 'dart:async';
 import '../models/streaming.dart';
 import 'playback_engine.dart';
 
-class SimulatedPlaybackBridge implements NativePlaybackBridge {
+class SimulatedPlaybackBridge extends NativePlaybackBridge {
   @override
   final PlaybackEngineType engineType;
 

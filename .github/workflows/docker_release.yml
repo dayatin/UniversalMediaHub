@@ -1,0 +1,144 @@
+name: Docker Multi-Arch Release & Security Scan
+
+on:
+  push:
+    branches: [ "main", "release/**" ]
+    tags: [ "v*.*.*" ]
+    paths:
+      - 'docker/**'
+      - 'docker-compose*.yml'
+      - 'crates/**'
+      - 'services/**'
+      - 'apps/web/**'
+      - '.github/workflows/docker_release.yml'
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'docker/**'
+      - 'docker-compose*.yml'
+      - 'crates/**'
+      - 'services/**'
+      - 'apps/web/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+
+env:
+  REGISTRY: ghcr.io
+  HOST_IMAGE: ghcr.io/${{ github.repository_owner }}/umh-host
+  RELAY_IMAGE: ghcr.io/${{ github.repository_owner }}/umh-relay
+
+jobs:
+  container_build_and_scan:
+    name: Multi-Arch Build, Trivy CVE Scan & Readiness Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & Export Local Single-Arch Images for Scan + Smoke Test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.host
+          load: true
+          tags: ${{ env.HOST_IMAGE }}:ci-local
+          cache-from: type=gha,scope=umh-host
+          cache-to: type=gha,mode=max,scope=umh-host
+
+      - name: Build & Export Relay Image for Scan + Smoke Test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.relay
+          load: true
+          tags: ${{ env.RELAY_IMAGE }}:ci-local
+          cache-from: type=gha,scope=umh-relay
+          cache-to: type=gha,mode=max,scope=umh-relay
+
+      - name: Trivy Vulnerability Scan (umh-host — Fail on CRITICAL CVEs)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.HOST_IMAGE }}:ci-local
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Trivy Vulnerability Scan (umh-relay — Fail on CRITICAL CVEs)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.RELAY_IMAGE }}:ci-local
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      - name: Compose Non-Root & /health/readiness Smoke Test
+        run: |
+          mkdir -p /tmp/umh-smoke-data /tmp/umh-smoke-storage
+          chown -R 10001:10001 /tmp/umh-smoke-data /tmp/umh-smoke-storage
+          UMH_HOST_IMAGE="${{ env.HOST_IMAGE }}:ci-local" \
+          UMH_RELAY_IMAGE="${{ env.RELAY_IMAGE }}:ci-local" \
+          UMH_HOST_DATA_DIR=/tmp/umh-smoke-data \
+          UMH_HOST_STORAGE_DIR=/tmp/umh-smoke-storage \
+          docker compose -f docker-compose.yml up -d
+
+          # Verify non-root runtime UID & live readiness probe
+          HOST_UID="$(docker exec umh-host id -u)"
+          test "$HOST_UID" = "10001"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/health/readiness | grep -q '"ready":true'; then
+              echo "umh-host readiness verified cleanly."
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/health/readiness | grep -q '"ready":true'
+          docker exec umh-relay /usr/local/bin/umh-relay --healthcheck
+          docker compose -f docker-compose.yml down -v
+
+      - name: Publish Multi-Arch Images (amd64 + arm64) to GHCR
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.host
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.HOST_IMAGE }}:latest
+            ${{ env.HOST_IMAGE }}:${{ github.sha }}
+          cache-from: type=gha,scope=umh-host
+
+      - name: Publish Multi-Arch Relay Image (amd64 + arm64) to GHCR
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.relay
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.RELAY_IMAGE }}:latest
+            ${{ env.RELAY_IMAGE }}:${{ github.sha }}
+          cache-from: type=gha,scope=umh-relay

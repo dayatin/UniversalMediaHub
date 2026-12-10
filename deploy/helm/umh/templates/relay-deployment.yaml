@@ -1,0 +1,80 @@
+{{- if .Values.relay.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "umh.fullname" . }}-relay
+  labels:
+    {{- include "umh.relay.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.relay.autoscaling.enabled }}
+  replicas: {{ .Values.relay.replicas }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "umh.relay.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "umh.relay.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "umh.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.relay.podSecurityContext | nindent 8 }}
+      containers:
+        - name: umh-relay
+          image: {{ include "umh.relay.image" . }}
+          imagePullPolicy: {{ .Values.relay.image.pullPolicy }}
+          ports:
+            - name: control
+              containerPort: {{ .Values.relay.service.controlPort }}
+              protocol: TCP
+            - name: data
+              containerPort: {{ .Values.relay.service.dataPort }}
+              protocol: TCP
+          env:
+            - name: RELAY_BIND_ADDR
+              value: {{ .Values.relay.env.RELAY_BIND_ADDR | quote }}
+            - name: RELAY_CONTROL_PORT
+              value: {{ .Values.relay.env.RELAY_CONTROL_PORT | quote }}
+            - name: RELAY_DATA_PORT
+              value: {{ .Values.relay.env.RELAY_DATA_PORT | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.relay.env.RUST_LOG | quote }}
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/umh-relay", "--healthcheck"]
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/umh-relay", "--healthcheck"]
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.relay.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.relay.containerSecurityContext | nindent 12 }}
+      {{- with .Values.relay.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.relay.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.relay.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

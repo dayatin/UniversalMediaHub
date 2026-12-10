@@ -14,16 +14,18 @@
 		nodeRole?: string;
 		version?: string;
 		onOpenLogin?: () => void;
+		onOpenBootstrap?: () => void;
 		onSelectTab?: (tab: string) => void;
 		onOpenCommandPalette?: () => void;
 	}
 
 	let {
-		activeTab = 'media',
+		activeTab: _activeTab = 'media',
 		nodeRole = 'Primary Hub',
 		version = 'v0.1.0',
 		onOpenLogin,
-		onSelectTab,
+		onOpenBootstrap,
+		onSelectTab: _onSelectTab,
 		onOpenCommandPalette
 	}: Props = $props();
 
@@ -37,56 +39,51 @@
 		});
 		return unsub;
 	});
-
-	const navItems = [
-		{ id: 'media', label: 'Media Library', icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z' },
-		{ id: 'storage', label: 'Storage Studio', icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4' },
-		{ id: 'files', label: 'Remote Files', icon: 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z' },
-		{ id: 'platform', label: 'Apps & Hub', icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z' },
-		{ id: 'admin', label: 'Admin Console', icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z' }
-	];
 </script>
 
-<header class="sticky top-0 z-40 border-b border-edge bg-canvas/85 backdrop-blur-md">
-	<div class="max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
-		<!-- Brand Logo -->
-		<div class="flex items-center gap-2 sm:gap-3 min-w-0">
-			<a href="/" class="flex items-center gap-2 sm:gap-2.5 group min-w-0">
+<header class="sticky top-0 z-40 border-b border-edge bg-canvas/90 backdrop-blur-md">
+	<div class="max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-4">
+		<!-- Brand Logo (shrink-0 prevents "U" truncation at zoomed widths) -->
+		<div class="flex items-center gap-2 sm:gap-3 shrink-0">
+			<a href="/" class="flex items-center gap-2 sm:gap-2.5 group shrink-0">
 				<div class="w-9 h-9 shrink-0 rounded-lg bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform">
 					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
 					</svg>
 				</div>
-				<div class="flex flex-col min-w-0">
+				<div class="flex flex-col shrink-0">
 					<span class="text-sm font-bold tracking-tight text-ink flex items-center gap-1.5 whitespace-nowrap">
-						<span class="truncate">Universal Media Hub</span>
-						<span class="hidden sm:inline-block shrink-0 text-[10px] font-normal text-accent bg-accent/10 px-1.5 py-0.2 rounded border border-accent/25">
+						<span class="sm:hidden">UMH</span>
+						<span class="hidden sm:inline">Universal Media Hub</span>
+						<span class="hidden md:inline-block shrink-0 text-[10px] font-normal text-accent bg-accent/10 px-1.5 py-0.5 rounded border border-accent/25 leading-none">
 							{version}
 						</span>
 					</span>
-					<span class="hidden sm:block text-[11px] text-ink-muted font-medium truncate">{nodeRole}</span>
+					<span class="hidden lg:block text-[11px] text-ink-muted font-medium whitespace-nowrap">{nodeRole}</span>
 				</div>
 			</a>
 		</div>
 
-		<!-- Nav Items (XL+ mirrors sidebar shortcuts cleanly without crowding tablet/zoom widths) -->
-		<nav class="hidden xl:flex items-center gap-1 shrink-0">
-			{#each navItems as item}
-				<a
-					href="#{item.id}"
-					onclick={() => onSelectTab?.(item.id)}
-					class="px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors flex items-center gap-2 {activeTab === item.id
-						? 'bg-accent/15 text-accent border border-accent/35'
-						: 'text-ink-secondary hover:text-ink hover:bg-surface-elevated'}"
-				>
-					<svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={item.icon} />
+		<!-- Center Global Search Trigger (Desktop / Tablet) -->
+		{#if onOpenCommandPalette}
+			<button
+				type="button"
+				onclick={onOpenCommandPalette}
+				aria-label="Open global search and command palette"
+				class="hidden md:flex flex-1 max-w-md items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-surface-elevated/80 hover:bg-surface-elevated border border-edge hover:border-edge-strong text-xs text-ink-muted hover:text-ink transition-colors min-w-0"
+			>
+				<span class="flex items-center gap-2 min-w-0">
+					<svg class="w-4 h-4 shrink-0 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 					</svg>
-					{item.label}
-				</a>
-			{/each}
-		</nav>
+					<span class="truncate">Search media, files, or commands...</span>
+				</span>
+				<kbd class="shrink-0 px-1.5 py-0.5 rounded bg-surface border border-edge text-[10px] font-mono text-ink-secondary">
+					Ctrl+K
+				</kbd>
+			</button>
+		{/if}
 
 		<!-- Right Controls & User Profile -->
 		<div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -105,7 +102,7 @@
 			{/if}
 
 			<!-- Theme & Color Palette Selector -->
-			<div class="flex items-center gap-1.5 rounded-lg border border-edge bg-surface-elevated px-2 py-1 shrink-0" title="Switch UI Theme & Color Palette">
+			<div class="flex items-center gap-1.5 rounded-lg border border-edge bg-surface-elevated px-2 sm:px-2.5 py-1.5 shrink-0" title="Switch UI Theme & Color Palette">
 				<span
 					class="w-3 h-3 rounded-full border border-white/40 shadow-sm shrink-0"
 					style="background-color: {themeStore.activeOption.swatch}"
@@ -114,10 +111,10 @@
 					aria-label="UI Theme"
 					value={themeStore.current}
 					onchange={(e) => themeStore.setTheme((e.currentTarget.value as ThemeId))}
-					class="bg-transparent text-[11px] font-medium text-ink focus:outline-none cursor-pointer pr-0.5 max-w-[92px] sm:max-w-[125px]"
+					class="bg-transparent text-xs font-medium text-ink focus:outline-none cursor-pointer pr-1 max-w-[108px] sm:max-w-none"
 				>
 					{#each THEME_OPTIONS as opt}
-						<option value={opt.id}>{opt.shortLabel}</option>
+						<option class="bg-surface text-ink" value={opt.id}>{opt.shortLabel}</option>
 					{/each}
 				</select>
 			</div>
@@ -128,7 +125,7 @@
 				onclick={() => castStore.openPicker(true)}
 				title={castStore.selectedTarget ? `Cast Target: ${castStore.selectedTarget.name}` : 'Cast to TV / Receiver'}
 				aria-label="Open Cast Target Picker"
-				class="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors border {castStore.selectedTarget
+				class="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors border {castStore.selectedTarget
 					? 'bg-accent/15 text-accent border-accent/40 hover:bg-accent/20'
 					: 'text-ink-secondary hover:text-ink bg-surface-elevated hover:bg-surface-inset border-edge'}"
 			>
@@ -140,35 +137,47 @@
 				</span>
 			</button>
 
-			<!-- Quick Device Pairing Trigger -->
-			<button
-				type="button"
-				onclick={() => pairingStore.openModal('qr')}
-				title="Pair New Device (QR / Code)"
-				class="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 text-ink-secondary hover:text-ink bg-surface-elevated hover:bg-surface-inset border border-edge transition-colors"
-			>
-				<svg class="w-3.5 h-3.5 text-accent shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
-				</svg>
-				<span class="hidden lg:inline">Pair Device</span>
-			</button>
-
-			<!-- WebSocket Status Pill -->
+			<!-- Reconciled Live Sync Status Pill (clickable to reconnect when paused) -->
 			<div class="hidden sm:flex shrink-0 whitespace-nowrap">
-				{#if wsStatus.state === 'authenticated' || wsStatus.state === 'connected'}
+				{#if wsStatus.state === 'authenticated'}
 					<Badge variant="success">
 						<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-						{wsStatus.state === 'authenticated' ? 'Sync Active' : 'Connected'}
+						Sync Active
+					</Badge>
+				{:else if wsStatus.state === 'connected'}
+					<Badge variant="success">
+						<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+						Sync Ready
 					</Badge>
 				{:else if wsStatus.state === 'connecting'}
 					<Badge variant="warning">
 						<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
 						Connecting...
 					</Badge>
+				{:else if wsStatus.state === 'revoked'}
+					<button
+						type="button"
+						onclick={() => onOpenLogin?.()}
+						class="inline-flex items-center gap-1.5 font-medium rounded-full border px-2.5 py-0.5 text-xs bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/35 hover:bg-red-500/25 transition-colors"
+						title="Session expired — click to sign in again"
+					>
+						<span class="w-1.5 h-1.5 rounded-full bg-red-400"></span>
+						Session Expired
+					</button>
+				{:else if auth.isAuthenticated}
+					<button
+						type="button"
+						onclick={() => wsClient.connect()}
+						class="inline-flex items-center gap-1.5 font-medium rounded-full border px-2.5 py-0.5 text-xs bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/25 transition-colors"
+						title="Signed in via HTTP — click to reconnect real-time WebSocket sync"
+					>
+						<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+						Sync Paused · Reconnect
+					</button>
 				{:else}
 					<Badge variant="neutral">
 						<span class="w-1.5 h-1.5 rounded-full bg-ink-muted"></span>
-						Offline
+						Guest Mode
 					</Badge>
 				{/if}
 			</div>
@@ -178,6 +187,7 @@
 				<button
 					type="button"
 					onclick={() => (isProfileSwitcherOpen = true)}
+					title={`Profile: ${auth.activeProfile.name} (${auth.account?.role ?? 'member'}) — click to switch or sign out`}
 					class="flex items-center gap-1.5 sm:gap-2 p-1 sm:pl-2 sm:pr-2.5 rounded-full bg-surface-elevated hover:bg-surface-inset border border-edge transition-colors group shrink-0"
 				>
 					<div class="w-7 h-7 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-xs font-bold text-white shadow-sm shrink-0">
@@ -191,9 +201,16 @@
 					</svg>
 				</button>
 			{:else}
-				<Button variant="primary" size="sm" onclick={onOpenLogin}>
-					Sign In
-				</Button>
+				<div class="flex items-center gap-1.5 shrink-0">
+					{#if auth.bootstrapPending && onOpenBootstrap}
+						<Button variant="outline" size="sm" onclick={onOpenBootstrap}>
+							Setup Hub
+						</Button>
+					{/if}
+					<Button variant="primary" size="sm" onclick={onOpenLogin}>
+						Sign In
+					</Button>
+				</div>
 			{/if}
 		</div>
 	</div>

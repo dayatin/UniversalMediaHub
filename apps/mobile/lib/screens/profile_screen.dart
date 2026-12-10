@@ -9,6 +9,8 @@ class ProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authNotifierProvider);
+    final backupState = ref.watch(photoBackupProvider);
+    final offlineState = ref.watch(offlineModeProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -172,6 +174,157 @@ class ProfileScreen extends ConsumerWidget {
                   title: Text('Remote Access Modes', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
                   subtitle: Text('LAN (0.0.0.0:8080) • Tailscale VPN • Reverse Proxy • Relay', style: TextStyle(fontSize: 12, color: AppTheme.textMuted)),
                 ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Background Photo Auto-Backup
+          const Text(
+            'Camera Roll Auto-Backup',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.photo_library_outlined, color: AppTheme.accent),
+                  title: const Text('Background Photo Auto-Backup'),
+                  subtitle: Text(
+                    '${backupState.statusMessage} • Uploaded: ${backupState.uploadedCount} • Queued: ${backupState.queuedCount}',
+                    style: const TextStyle(color: AppTheme.textMuted, fontSize: 12),
+                  ),
+                  value: backupState.enabled,
+                  activeThumbColor: AppTheme.accent,
+                  onChanged: (val) => ref.read(photoBackupProvider.notifier).setEnabled(val),
+                ),
+                const Divider(height: 1, color: AppTheme.surfaceLight),
+                SwitchListTile(
+                  secondary: const Icon(Icons.wifi, color: AppTheme.accentPurple),
+                  title: const Text('Upload on Wi-Fi Only'),
+                  value: backupState.wifiOnly,
+                  activeThumbColor: AppTheme.accent,
+                  onChanged: backupState.enabled
+                      ? (val) => ref.read(photoBackupProvider.notifier).setWifiOnly(val)
+                      : null,
+                ),
+                if (backupState.enabled) ...[
+                  const Divider(height: 1, color: AppTheme.surfaceLight),
+                  ListTile(
+                    leading: const Icon(Icons.cloud_upload_outlined, color: AppTheme.accent),
+                    title: const Text('Back Up Camera Roll Now'),
+                    trailing: backupState.isSyncing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.chevron_right),
+                    onTap: backupState.isSyncing
+                        ? null
+                        : () => ref.read(photoBackupProvider.notifier).runBackupNow(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 24),
+
+          // Offline Mode & Encrypted Downloads Manager
+          const Text(
+            'Offline Cache & Downloads',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.airplanemode_active, color: AppTheme.accent),
+                  title: const Text('Offline Mode'),
+                  subtitle: Text(
+                    '${offlineState.completedDownloadsCount} downloaded • '
+                    '${offlineState.pendingWatchCount} bookmark(s) queued',
+                    style: const TextStyle(color: AppTheme.textMuted, fontSize: 12),
+                  ),
+                  value: offlineState.isOffline,
+                  activeThumbColor: AppTheme.accent,
+                  onChanged: (val) =>
+                      ref.read(offlineModeProvider.notifier).setOfflineMode(val),
+                ),
+                const Divider(height: 1, color: AppTheme.surfaceLight),
+                ListTile(
+                  leading: const Icon(Icons.sd_storage_outlined, color: AppTheme.accentPurple),
+                  title: const Text('Offline Storage Cap'),
+                  subtitle: Text(
+                    'Cap: ${(offlineState.storageCapBytes / (1024 * 1024 * 1024)).toStringAsFixed(0)} GB',
+                    style: const TextStyle(color: AppTheme.textMuted, fontSize: 12),
+                  ),
+                  trailing: PopupMenuButton<int>(
+                    color: AppTheme.surface,
+                    onSelected: (gb) => ref
+                        .read(offlineModeProvider.notifier)
+                        .setStorageCapBytes(gb * 1024 * 1024 * 1024),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 1, child: Text('1 GB')),
+                      PopupMenuItem(value: 4, child: Text('4 GB')),
+                      PopupMenuItem(value: 16, child: Text('16 GB')),
+                    ],
+                    child: Chip(
+                      backgroundColor: AppTheme.surfaceLight,
+                      label: Text(
+                        '${(offlineState.storageCapBytes / (1024 * 1024 * 1024)).toStringAsFixed(0)} GB',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ),
+                ),
+                ...offlineState.downloads.map((dl) {
+                  return ListTile(
+                    title: Text(dl.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                      '${dl.status.name} • ${(dl.progressRatio * 100).round()}% • ChaCha20-Poly1305',
+                      style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (dl.status == DownloadStatus.downloading)
+                          IconButton(
+                            tooltip: 'Pause Download',
+                            icon: const Icon(Icons.pause, size: 18),
+                            onPressed: () =>
+                                ref.read(offlineModeProvider.notifier).pauseDownload(dl.mediaId),
+                          )
+                        else if (dl.status == DownloadStatus.paused ||
+                            dl.status == DownloadStatus.failed)
+                          IconButton(
+                            tooltip: 'Resume Download',
+                            icon: const Icon(Icons.play_arrow, size: 18),
+                            onPressed: () =>
+                                ref.read(offlineModeProvider.notifier).resumeDownload(dl.mediaId),
+                          ),
+                        IconButton(
+                          tooltip: 'Delete Offline File',
+                          icon: const Icon(Icons.delete_outline, size: 18, color: AppTheme.danger),
+                          onPressed: () =>
+                              ref.read(offlineModeProvider.notifier).deleteDownload(dl.mediaId),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
               ],
             ),
           ),

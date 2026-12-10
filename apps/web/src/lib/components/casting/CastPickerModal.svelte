@@ -10,6 +10,7 @@
 	} from '../../types/casting';
 	import Badge from '../Badge.svelte';
 	import Button from '../Button.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 
 	let showManualForm = $state(false);
 	let manualName = $state('');
@@ -92,6 +93,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="cast-picker-title"
+		use:focusTrap={{ onClose: () => castStore.openPicker(false) }}
 	>
 		<div
 			class="relative w-full max-w-xl bg-surface border border-edge rounded-2xl shadow-2xl p-4 sm:p-6 overflow-hidden flex flex-col max-h-[90dvh]"

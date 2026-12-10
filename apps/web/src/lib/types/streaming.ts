@@ -25,6 +25,34 @@ export interface PlaybackRequestOptions {
 	selected_subtitle_index?: number;
 	force_transcode?: boolean;
 	direct_play_only?: boolean;
+	server_upscale?: boolean;
+}
+
+export interface SegmentCacheTelemetry {
+	max_bytes: number;
+	current_bytes: number;
+	entry_count: number;
+	hits: number;
+	misses: number;
+	evictions: number;
+}
+
+export interface StreamingCapabilities {
+	preferred_engine: string;
+	h264_encoder: string;
+	hevc_encoder: string;
+	has_gpu_acceleration: boolean;
+	available_engines: string[];
+	max_concurrent_transcodes: number;
+	active_transcodes: number;
+	prefer_cpu_override: boolean;
+	upscaling: {
+		client_shader_supported: boolean;
+		server_ai_upscaling: string;
+		recommended_mode: string;
+	};
+	segment_cache: SegmentCacheTelemetry;
+	gpu_fallback_count: number;
 }
 
 export type StreamingCategory =

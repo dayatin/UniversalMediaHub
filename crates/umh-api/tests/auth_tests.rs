@@ -558,3 +558,433 @@ async fn test_change_password_endpoint() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(new_login["account_id"], login["account_id"]);
 }
+
+#[tokio::test]
+async fn test_identity_sessions_and_devices_persist_across_restarts() {
+    use umh_api::config::ApiServerConfig;
+    use umh_crypto::identity::DeviceIdentityKeypair;
+    use umh_storage::db::SqliteDb;
+
+    let temp_dir = std::env::temp_dir().join("umh_subphase_1_1_1_persistence_test");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let db_path = temp_dir.join("umh.db");
+
+    let signing_key = [0x42u8; 32];
+    let host_seed = [0x24u8; 32];
+
+    let (session_id, refresh_token, device_id, revoked_access, enrolled_device_id);
+
+    // Boot #1: Empty SQLite DB -> bootstrap -> login -> enroll device -> logout second session
+    {
+        let db = SqliteDb::open_and_migrate(&db_path).await.unwrap();
+        let state = AppState::new(
+            ApiServerConfig::test_config(),
+            DeviceIdentityKeypair::from_seed(&host_seed),
+            Some(db),
+        )
+        .with_session_signing_key(signing_key);
+        let hydrated_count = state.hydrate_identity_from_db().await.unwrap();
+        assert_eq!(hydrated_count, 0);
+        let app = build_router(state.clone());
+
+        let (_, boot_status) =
+            send_request(&app, "GET", "/api/v1/auth/bootstrap/status", None, None).await;
+        assert_eq!(boot_status["bootstrap_pending"], true);
+
+        let token = state.bootstrap_manager.get_token().unwrap();
+        let (status, boot_res) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/bootstrap",
+            Some(serde_json::json!({
+                "token": token,
+                "username": "persist_admin",
+                "password": "PersistPassword123!",
+                "profile_name": "PrimaryOwner"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(boot_res["account"]["username"], "persist_admin");
+
+        // Primary session (kept active)
+        let (status, login1) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            Some(serde_json::json!({
+                "username": "persist_admin",
+                "password": "PersistPassword123!",
+                "device_id": "dev-laptop-1"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let access1 = login1["access_token"].as_str().unwrap().to_string();
+        session_id = login1["session_id"].as_str().unwrap().to_string();
+        refresh_token = login1["refresh_token"].as_str().unwrap().to_string();
+        device_id = login1["device_id"].as_str().unwrap().to_string();
+
+        // Secondary session (logged out & revoked before restart)
+        let (status, login2) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            Some(serde_json::json!({
+                "username": "persist_admin",
+                "password": "PersistPassword123!"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        revoked_access = login2["access_token"].as_str().unwrap().to_string();
+        let (status, _) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/logout",
+            None,
+            Some(&revoked_access),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Initiate and approve device pairing
+        let dev_kp = DeviceIdentityKeypair::generate();
+        let (status, chal) = send_request(
+            &app,
+            "POST",
+            "/api/v1/pairing/challenges",
+            Some(serde_json::json!({
+                "device_signing_public": hex::encode(dev_kp.signing_public()),
+                "device_agreement_public": hex::encode(dev_kp.agreement_public()),
+                "device_name": "Living Room TV",
+                "requested_role": "Client"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let cid = chal["challenge_id"].as_str().unwrap();
+
+        let (status, ticket) = send_request(
+            &app,
+            "POST",
+            &format!("/api/v1/pairing/challenges/{cid}/approve"),
+            Some(serde_json::json!({
+                "assigned_role": "Client",
+                "granted_root_ids": ["root-alpha"]
+            })),
+            Some(&access1),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        enrolled_device_id = ticket["device_id"].as_str().unwrap().to_string();
+    }
+
+    // Boot #2: Fresh AppState on same SQLite DB -> verify accounts, profiles, sessions, devices & revocations survive
+    let refreshed_access;
+    {
+        let db = SqliteDb::open_and_migrate(&db_path).await.unwrap();
+        let state = AppState::new(
+            ApiServerConfig::test_config(),
+            DeviceIdentityKeypair::from_seed(&host_seed),
+            Some(db),
+        )
+        .with_session_signing_key(signing_key);
+        let hydrated_count = state.hydrate_identity_from_db().await.unwrap();
+        assert_eq!(hydrated_count, 1);
+        assert!(!state.bootstrap_manager.is_pending());
+        let app = build_router(state);
+
+        let (_, boot_status) =
+            send_request(&app, "GET", "/api/v1/auth/bootstrap/status", None, None).await;
+        assert_eq!(boot_status["bootstrap_pending"], false);
+
+        // Existing credentials work immediately
+        let (status, re_login) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            Some(serde_json::json!({
+                "username": "persist_admin",
+                "password": "PersistPassword123!"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let re_access = re_login["access_token"].as_str().unwrap().to_string();
+
+        // Profile hydrated under account
+        let (status, me_res) =
+            send_request(&app, "GET", "/api/v1/auth/me", None, Some(&re_access)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(me_res["profiles"][0]["name"], "PrimaryOwner");
+
+        // Pre-reboot refresh token rotates cleanly
+        let (status, ref_res) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/refresh",
+            Some(serde_json::json!({
+                "session_id": session_id,
+                "refresh_token": refresh_token,
+                "device_id": device_id
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        refreshed_access = ref_res["access_token"].as_str().unwrap().to_string();
+
+        // Pre-reboot logged-out session stays revoked across restart
+        let (status, _) =
+            send_request(&app, "GET", "/api/v1/auth/me", None, Some(&revoked_access)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Enrolled device survived restart -> revoke it now
+        let (status, devs) = send_request(
+            &app,
+            "GET",
+            "/api/v1/devices",
+            None,
+            Some(&refreshed_access),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(devs["total_count"], 1);
+        assert_eq!(devs["devices"][0]["device_id"], enrolled_device_id);
+        assert_eq!(devs["devices"][0]["granted_root_ids"][0], "root-alpha");
+
+        let (status, _) = send_request(
+            &app,
+            "DELETE",
+            &format!("/api/v1/devices/{enrolled_device_id}"),
+            None,
+            Some(&refreshed_access),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Change password and verify persistence on Boot #3
+        let (status, _) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/change-password",
+            Some(serde_json::json!({
+                "current_password": "PersistPassword123!",
+                "new_password": "PersistPassword456!"
+            })),
+            Some(&refreshed_access),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // Boot #3: Confirm password change and device revocation both persisted
+    {
+        let db = SqliteDb::open_and_migrate(&db_path).await.unwrap();
+        let state = AppState::new(
+            ApiServerConfig::test_config(),
+            DeviceIdentityKeypair::from_seed(&host_seed),
+            Some(db),
+        )
+        .with_session_signing_key(signing_key);
+        let _ = state.hydrate_identity_from_db().await.unwrap();
+        let app = build_router(state);
+
+        let (status, _) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            Some(serde_json::json!({
+                "username": "persist_admin",
+                "password": "PersistPassword123!"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, new_login) = send_request(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            Some(serde_json::json!({
+                "username": "persist_admin",
+                "password": "PersistPassword456!"
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let access = new_login["access_token"].as_str().unwrap();
+
+        let (status, devs) = send_request(&app, "GET", "/api/v1/devices", None, Some(access)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(devs["devices"][0]["is_revoked"], true);
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_rate_limiting_login_bootstrap_and_pairing_with_retry_after() {
+    let state = AppState::test_state();
+    let _ = state
+        .account_manager
+        .create_account("alice", "AliceValidPass123!", AccountRole::StandardUser)
+        .unwrap();
+    let app = build_router(state.clone());
+
+    // 1. Send 10 failed login attempts from IP 198.51.100.10 against "alice" -> all 401
+    for i in 0..10 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "198.51.100.10")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "username": "alice",
+                    "password": format!("WrongPass{i}!")
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // 2. 11th attempt must return 429 Too Many Requests with Retry-After header
+    let req_11 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "198.51.100.10")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "username": "alice",
+                "password": "AliceValidPass123!"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let res_11 = app.clone().oneshot(req_11).await.unwrap();
+    assert_eq!(res_11.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after = res_11
+        .headers()
+        .get(header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .expect("Retry-After header required on 429 response");
+    assert!(retry_after >= 1);
+    let body_bytes = res_11.into_body().collect().await.unwrap().to_bytes();
+    let body_json: Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(body_json["error"]["code"], "RATE_LIMITED");
+
+    // Account bucket also protects "alice" even if client rotates IP
+    let req_rotated = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "198.51.100.99")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "username": "alice",
+                "password": "AliceValidPass123!"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let res_rotated = app.clone().oneshot(req_rotated).await.unwrap();
+    assert_eq!(res_rotated.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(res_rotated.headers().contains_key(header::RETRY_AFTER));
+
+    // 3. Bootstrap rate limit (>10 attempts/min on same IP triggers 429 + Retry-After)
+    for _ in 0..10 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/bootstrap")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "203.0.113.5")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "token": "bad_token",
+                    "username": "admin",
+                    "password": "ValidPassword123!"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    }
+    let req_boot_11 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/bootstrap")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.5")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "token": "bad_token",
+                "username": "admin",
+                "password": "ValidPassword123!"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let res_boot_11 = app.clone().oneshot(req_boot_11).await.unwrap();
+    assert_eq!(res_boot_11.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(res_boot_11.headers().contains_key(header::RETRY_AFTER));
+
+    // 4. Pairing challenge rate limit (>20 attempts/min on same IP triggers 429 + Retry-After)
+    for _ in 0..20 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/pairing/challenges")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "203.0.113.77")
+            .body(Body::from(
+                serde_json::to_vec(&serde_json::json!({
+                    "device_signing_public": "00",
+                    "device_agreement_public": "00",
+                    "device_name": "FloodClient",
+                    "requested_role": "Client"
+                }))
+                .unwrap(),
+            ))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+    let req_pair_21 = Request::builder()
+        .method("POST")
+        .uri("/api/v1/pairing/challenges")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.77")
+        .body(Body::from(
+            serde_json::to_vec(&serde_json::json!({
+                "device_signing_public": "00",
+                "device_agreement_public": "00",
+                "device_name": "FloodClient",
+                "requested_role": "Client"
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let res_pair_21 = app.clone().oneshot(req_pair_21).await.unwrap();
+    assert_eq!(res_pair_21.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(res_pair_21.headers().contains_key(header::RETRY_AFTER));
+
+    // Confirm BLAKE3 audit chain captured AuthRateLimited events
+    let lock = state.audit_chain.read().unwrap();
+    assert!(lock
+        .records()
+        .iter()
+        .any(|r| format!("{:?}", r.event_type) == "AuthRateLimited"));
+}

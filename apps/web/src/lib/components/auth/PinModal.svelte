@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Button from '$lib/components/Button.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 
 	interface Props {
 		isOpen: boolean;
@@ -57,7 +58,13 @@
 <svelte:window onkeydown={handleKeydown} />
 
 {#if isOpen}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+	<div
+		class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Enter Profile PIN"
+		use:focusTrap={{ onClose: onCancel }}
+	>
 		<div class="w-full max-w-sm rounded-2xl border border-edge bg-surface p-6 shadow-2xl flex flex-col items-center gap-5">
 			<!-- Header -->
 			<div class="flex flex-col items-center gap-1.5 text-center">

@@ -6,9 +6,12 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import StorageStatusBadge from './StorageStatusBadge.svelte';
 	import StorageTelemetryGauges from './StorageTelemetryGauges.svelte';
+	import StorageAnalyticsPanel from './StorageAnalyticsPanel.svelte';
+	import FederationPanel from './FederationPanel.svelte';
 	import StorageOnboardingGuide from './StorageOnboardingGuide.svelte';
 	import EnrollRootModal from './EnrollRootModal.svelte';
 	import EditRootModal from './EditRootModal.svelte';
+	import RootAclModal from './RootAclModal.svelte';
 	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
 
 	interface Props {
@@ -22,13 +25,17 @@
 	let statusFilter = $state<string>('ALL');
 	let isEnrollModalOpen = $state(false);
 	let isEditModalOpen = $state(false);
+	let isAclModalOpen = $state(false);
 	let showGuide = $state(false);
 	let selectedRootForEdit = $state<StorageRootView | null>(null);
+	let selectedRootForAcl = $state<StorageRootView | null>(null);
 	let unmountingRootId = $state<string | null>(null);
 
-	// On mount initial load
+	// Refresh enrolled storage roots on mount and immediately after login
 	$effect(() => {
-		storage.refresh().catch(() => {});
+		if (auth.isAuthenticated) {
+			storage.refresh().catch(() => {});
+		}
 	});
 
 	let filteredRoots = $derived(
@@ -49,6 +56,11 @@
 	function openEditModal(root: StorageRootView) {
 		selectedRootForEdit = root;
 		isEditModalOpen = true;
+	}
+
+	function openAclModal(root: StorageRootView) {
+		selectedRootForAcl = root;
+		isAclModalOpen = true;
 	}
 
 	async function handleUnmount(rootId: string) {
@@ -79,7 +91,7 @@
 						<Badge variant="success">VFS Engine</Badge>
 					</h2>
 					<p class="text-xs text-ink-muted">
-						Directory containment sandboxing, 7-state lifecycle tracking, and telemetry gauges (FR-STR-001..007)
+						Directory containment sandboxing, 7-state lifecycle tracking, and capacity telemetry
 					</p>
 				</div>
 			</div>
@@ -127,6 +139,16 @@
 
 	<!-- Storage Telemetry Overview Gauges -->
 	<StorageTelemetryGauges />
+
+	<!-- Real OS Drive Capacity & File-Type Analytics Dashboard -->
+	{#if storage.roots.length > 0}
+		<StorageAnalyticsPanel />
+	{/if}
+
+	<!-- Multi-Node Storage Federation Panel -->
+	{#if auth.isAuthenticated}
+		<FederationPanel />
+	{/if}
 
 	<!-- Filter & Search Bar -->
 	<Card class="flex flex-col sm:flex-row items-center justify-between gap-4 p-3 bg-surface/80">
@@ -242,6 +264,11 @@
 
 						<!-- Tags Row -->
 						<div class="flex flex-wrap items-center gap-2">
+							{#if root.is_remote}
+								<Badge variant={root.status === 'Offline' ? 'danger' : 'info'} size="sm">
+									Remote Node: {root.node_name || 'Peer'}
+								</Badge>
+							{/if}
 							<Badge variant="neutral" size="sm">
 								Tier: {root.storage_class}
 							</Badge>
@@ -320,21 +347,32 @@
 
 						{#if auth.isAdmin}
 							<div class="flex items-center gap-2">
-								<Button
-									variant="outline"
-									size="sm"
-									onclick={() => openEditModal(root)}
-								>
-									Edit
-								</Button>
-								<Button
-									variant="danger"
-									size="sm"
-									onclick={() => handleUnmount(root.root_id)}
-									loading={unmountingRootId === root.root_id}
-								>
-									Unmount
-								</Button>
+								{#if auth.isSuperAdmin}
+									<Button
+										variant="secondary"
+										size="sm"
+										onclick={() => openAclModal(root)}
+									>
+										ACL
+									</Button>
+								{/if}
+								{#if !root.is_remote}
+									<Button
+										variant="outline"
+										size="sm"
+										onclick={() => openEditModal(root)}
+									>
+										Edit
+									</Button>
+									<Button
+										variant="danger"
+										size="sm"
+										onclick={() => handleUnmount(root.root_id)}
+										loading={unmountingRootId === root.root_id}
+									>
+										Unmount
+									</Button>
+								{/if}
 							</div>
 						{/if}
 					</div>
@@ -360,4 +398,13 @@
 		selectedRootForEdit = null;
 	}}
 	onSuccess={() => storage.refresh()}
+/>
+
+<RootAclModal
+	root={selectedRootForAcl}
+	isOpen={isAclModalOpen}
+	onClose={() => {
+		isAclModalOpen = false;
+		selectedRootForAcl = null;
+	}}
 />

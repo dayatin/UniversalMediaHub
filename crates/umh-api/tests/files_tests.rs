@@ -930,8 +930,287 @@ async fn test_cross_root_file_search() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(res["total_matches"], 1);
+    assert_eq!(res["total_matches"], 1);
     assert_eq!(res["matches"][0]["name"], "Interstellar.2014.mp4");
 
     let _ = fs::remove_dir_all(&temp_a);
     let _ = fs::remove_dir_all(&temp_b);
+}
+
+#[tokio::test]
+async fn test_subphase_5_1_1_cross_root_transfer_containment_readonly_and_acl() {
+    let state = AppState::test_state();
+    let admin_token = create_auth_token(&state, "transfer_admin", AccountRole::SuperAdmin);
+    let guest_token = create_auth_token(&state, "transfer_guest", AccountRole::GuestUser);
+    let alice_acc = state
+        .account_manager
+        .create_account(
+            "alice_acl",
+            "SuperSecurePass123!",
+            AccountRole::StandardUser,
+        )
+        .unwrap();
+    let alice_token = state
+        .session_token_manager
+        .create_session(&alice_acc.id, None, "dev_alice", AccountRole::StandardUser)
+        .unwrap()
+        .access_token;
+
+    let app = build_router(state.clone());
+
+    let root_a_dir = unique_temp_dir();
+    let root_b_dir = unique_temp_dir();
+    let root_ro_dir = unique_temp_dir();
+    fs::create_dir_all(root_a_dir.join("docs")).unwrap();
+    fs::write(
+        root_a_dir.join("docs").join("plan.md"),
+        b"# Roadmap\n- Step 1",
+    )
+    .unwrap();
+    fs::write(
+        root_a_dir.join("notes.txt"),
+        b"Cross root copy/move payload",
+    )
+    .unwrap();
+    fs::write(root_ro_dir.join("locked.pdf"), b"%PDF-1.4\n1 0 obj").unwrap();
+
+    let root_a = state
+        .storage_manager
+        .enroll_root(
+            EnrollRootRequest {
+                name: "Source RW".into(),
+                path: root_a_dir.to_string_lossy().to_string(),
+                storage_class: Some(StorageClass::FastNvme),
+                access_mode: Some(StorageAccessMode::ReadWrite),
+                quota_bytes: None,
+                versioning_enabled: Some(false),
+            },
+            "host_local",
+        )
+        .await
+        .unwrap();
+
+    let root_b = state
+        .storage_manager
+        .enroll_root(
+            EnrollRootRequest {
+                name: "Dest RW".into(),
+                path: root_b_dir.to_string_lossy().to_string(),
+                storage_class: Some(StorageClass::LocalDisk),
+                access_mode: Some(StorageAccessMode::ReadWrite),
+                quota_bytes: None,
+                versioning_enabled: Some(false),
+            },
+            "host_local",
+        )
+        .await
+        .unwrap();
+
+    let root_ro = state
+        .storage_manager
+        .enroll_root(
+            EnrollRootRequest {
+                name: "Vault RO".into(),
+                path: root_ro_dir.to_string_lossy().to_string(),
+                storage_class: Some(StorageClass::LocalDisk),
+                access_mode: Some(StorageAccessMode::ReadOnly),
+                quota_bytes: None,
+                versioning_enabled: Some(false),
+            },
+            "host_local",
+        )
+        .await
+        .unwrap();
+
+    // 1. Cross-root COPY of a directory tree (root_a:/docs -> root_b:/copied_docs)
+    let (status, copy_res) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_a.root_id,
+            "source_path": "/docs",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/copied_docs",
+            "mode": "copy"
+        })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(copy_res["status"], "copied");
+    assert_eq!(copy_res["files_transferred"], 1);
+    assert!(root_a_dir.join("docs").join("plan.md").exists());
+    assert_eq!(
+        fs::read(root_b_dir.join("copied_docs").join("plan.md")).unwrap(),
+        b"# Roadmap\n- Step 1"
+    );
+
+    // 2. Inline download supports `?inline=true` without attachment header
+    let (dl_status, dl_headers, dl_body) = send_raw_request(
+        &app,
+        "GET",
+        &format!(
+            "/api/v1/files/download?root_id={}&path=/copied_docs/plan.md&inline=true",
+            root_b.root_id
+        ),
+        Vec::new(),
+        None,
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(dl_status, StatusCode::OK);
+    assert!(dl_headers
+        .get(header::CONTENT_DISPOSITION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("inline;"));
+    assert_eq!(dl_body.as_ref(), b"# Roadmap\n- Step 1");
+
+    // 3. Cross-root MOVE removes source file after verified destination write
+    let (status, move_res) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_a.root_id,
+            "source_path": "/notes.txt",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/moved_notes.txt",
+            "mode": "move"
+        })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(move_res["status"], "moved");
+    assert!(!root_a_dir.join("notes.txt").exists());
+    assert_eq!(
+        fs::read(root_b_dir.join("moved_notes.txt")).unwrap(),
+        b"Cross root copy/move payload"
+    );
+
+    // 4. Sandbox traversal protection: neither source nor dest can escape via `..`
+    for bad_req in [
+        json!({
+            "source_root_id": root_a.root_id,
+            "source_path": "/../secret.txt",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/safe.txt",
+            "mode": "copy"
+        }),
+        json!({
+            "source_root_id": root_b.root_id,
+            "source_path": "/moved_notes.txt",
+            "dest_root_id": root_a.root_id,
+            "dest_path": "/sub/../../escaped.txt",
+            "mode": "copy"
+        }),
+    ] {
+        let (st, _) = send_request(
+            &app,
+            "POST",
+            "/api/v1/files/transfer",
+            Some(bad_req),
+            Some(&admin_token),
+        )
+        .await;
+        assert_ne!(st, StatusCode::OK, "Traversal path must be rejected");
+    }
+
+    // 5. ReadOnly violations: cannot move out of ReadOnly root or copy into ReadOnly root
+    let (st_into_ro, err_ro) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_b.root_id,
+            "source_path": "/moved_notes.txt",
+            "dest_root_id": root_ro.root_id,
+            "dest_path": "/blocked.txt",
+            "mode": "copy"
+        })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(st_into_ro, StatusCode::FORBIDDEN);
+    assert_eq!(err_ro["error"]["code"], "READ_ONLY_VIOLATION");
+
+    let (st_move_from_ro, err_move_ro) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_ro.root_id,
+            "source_path": "/locked.pdf",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/locked.pdf",
+            "mode": "move"
+        })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(st_move_from_ro, StatusCode::FORBIDDEN);
+    assert_eq!(err_move_ro["error"]["code"], "READ_ONLY_VIOLATION");
+
+    // Copying FROM ReadOnly root TO ReadWrite root succeeds
+    let (st_copy_from_ro, _) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_ro.root_id,
+            "source_path": "/locked.pdf",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/locked_copy.pdf",
+            "mode": "copy"
+        })),
+        Some(&admin_token),
+    )
+    .await;
+    assert_eq!(st_copy_from_ro, StatusCode::OK);
+
+    // 6. Guest Forbidden + ACL ReadOnly enforcement on destination root
+    let (st_guest, _) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_ro.root_id,
+            "source_path": "/locked.pdf",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/guest.pdf",
+            "mode": "copy"
+        })),
+        Some(&guest_token),
+    )
+    .await;
+    assert_eq!(st_guest, StatusCode::FORBIDDEN);
+
+    state.root_acls.upsert_grant(
+        &root_b.root_id,
+        umh_api::middleware::acl::AclPrincipalType::Account,
+        &alice_acc.id,
+        umh_api::middleware::acl::AclPermission::ReadOnly,
+    );
+    let (st_alice, _) = send_request(
+        &app,
+        "POST",
+        "/api/v1/files/transfer",
+        Some(json!({
+            "source_root_id": root_ro.root_id,
+            "source_path": "/locked.pdf",
+            "dest_root_id": root_b.root_id,
+            "dest_path": "/alice_blocked.pdf",
+            "mode": "copy"
+        })),
+        Some(&alice_token),
+    )
+    .await;
+    assert_eq!(st_alice, StatusCode::FORBIDDEN);
+
+    let _ = fs::remove_dir_all(&root_a_dir);
+    let _ = fs::remove_dir_all(&root_b_dir);
+    let _ = fs::remove_dir_all(&root_ro_dir);
 }

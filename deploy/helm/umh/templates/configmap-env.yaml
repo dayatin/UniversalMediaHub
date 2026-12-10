@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "umh.fullname" . }}-config
+  labels:
+    {{- include "umh.labels" . | nindent 4 }}
+data:
+  UMH_DATABASE_MODE: {{ .Values.database.mode | quote }}
+  UMH_ROLE: {{ .Values.host.env.UMH_ROLE | quote }}
+  UMH_BIND_ADDR: {{ .Values.host.env.UMH_BIND_ADDR | quote }}
+  UMH_DATA_DIR: {{ .Values.host.env.UMH_DATA_DIR | quote }}
+  UMH_STORAGE_DIR: {{ .Values.host.env.UMH_STORAGE_DIR | quote }}
+  UMH_CACHE_DIR: {{ .Values.host.env.UMH_CACHE_DIR | quote }}
+  RUST_LOG: {{ .Values.host.env.RUST_LOG | quote }}
+{{- if eq .Values.database.mode "litestream" }}
+  litestream.yml: |
+    dbs:
+      - path: {{ .Values.host.env.UMH_DATA_DIR }}/umh.db
+        replicas:
+          - url: {{ .Values.database.litestream.replicaUrl }}
+            retention: {{ .Values.database.litestream.retention }}
+            snapshot-interval: {{ .Values.database.litestream.snapshotInterval }}
+            sync-interval: {{ .Values.database.litestream.syncInterval }}
+            {{- if .Values.database.litestream.endpoint }}
+            endpoint: {{ .Values.database.litestream.endpoint }}
+            {{- end }}
+            {{- if .Values.database.litestream.region }}
+            region: {{ .Values.database.litestream.region }}
+            {{- end }}
+{{- end }}

@@ -33,7 +33,14 @@ use umh_crypto::{
 use umh_identity::{AccountRole, EnrolledDevice, TokenPair};
 
 use crate::{
-    middleware::{auth::AuthenticatedSession, error::ApiErrorResponse},
+    middleware::{
+        auth::AuthenticatedSession,
+        error::ApiErrorResponse,
+        rate_limit::{
+            enforce_sliding_rate_limit, ClientIp, PAIRING_READ_MAX_PER_MIN,
+            PAIRING_WRITE_MAX_PER_MIN,
+        },
+    },
     state::AppState,
 };
 
@@ -114,8 +121,19 @@ pub struct PairingChallengeResponse {
 /// Initiates a zero-trust pairing challenge for an unpaired client or host node (`FR-IAM-005`).
 pub async fn initiate_pairing_challenge(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Json(req): Json<InitiatePairingRequest>,
 ) -> Result<(StatusCode, Json<PairingChallengeResponse>), ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:pairing:challenges",
+        "Too many pairing challenge requests; please retry later",
+    )
+    .await?;
+
     let name_trimmed = req.device_name.trim();
     if name_trimmed.is_empty() {
         return Err(ApiErrorResponse::bad_request("Device name cannot be empty"));
@@ -216,8 +234,19 @@ pub struct ChallengeStatusResponse {
 /// Polled by an unpaired device to check whether the administrator has approved its pairing request (`FR-IAM-005`).
 pub async fn poll_challenge_status(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Path(challenge_id): Path<String>,
 ) -> Result<Json<ChallengeStatusResponse>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:read:{client_ip}"),
+        PAIRING_READ_MAX_PER_MIN,
+        &client_ip,
+        &format!("urn:umh:pairing:challenge:{challenge_id}:status"),
+        "Too many pairing status requests; please slow polling interval",
+    )
+    .await?;
+
     let now = now_epoch_secs();
     let status = state
         .pairing_manager
@@ -245,9 +274,20 @@ pub async fn poll_challenge_status(
 /// Inspects challenge metadata (used after QR scan or code lookup).
 pub async fn get_challenge_details(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     _session: AuthenticatedSession,
     Path(challenge_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:read:{client_ip}"),
+        PAIRING_READ_MAX_PER_MIN,
+        &client_ip,
+        &format!("urn:umh:pairing:challenge:{challenge_id}"),
+        "Too many pairing inspection requests; please retry later",
+    )
+    .await?;
+
     let now = now_epoch_secs();
     let status = state
         .pairing_manager
@@ -264,8 +304,19 @@ pub async fn get_challenge_details(
 /// Returns QR code URI payload and visual fingerprints for UI rendering.
 pub async fn get_challenge_qr(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Path(challenge_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:read:{client_ip}"),
+        PAIRING_READ_MAX_PER_MIN,
+        &client_ip,
+        &format!("urn:umh:pairing:challenge:{challenge_id}:qr"),
+        "Too many pairing QR requests; please retry later",
+    )
+    .await?;
+
     let hub_fingerprint = compute_visual_fingerprint(&state.device_keypair.signing_public());
     let qr_payload = format!("umh://pair?hub={}&id={}", hub_fingerprint, challenge_id);
 
@@ -290,9 +341,20 @@ pub struct VerifyShortCodeRequest {
 /// Implements constant-time verification and 3-attempt lockout defense.
 pub async fn verify_short_code(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     _session: AuthenticatedSession,
     Json(req): Json<VerifyShortCodeRequest>,
 ) -> Result<Json<PairingChallengeInfo>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:pairing:verify-code",
+        "Too many short-code verification attempts; please retry later",
+    )
+    .await?;
+
     let now = now_epoch_secs();
     let info = if let Some(ref cid) = req.challenge_id {
         state
@@ -334,10 +396,21 @@ pub struct ApprovePairingRequest {
 /// Approves an active pairing challenge, issuing a Hub-signed Ed25519 enrollment ticket (`FR-IAM-005`, `FR-IAM-006`).
 pub async fn approve_pairing_challenge(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     session: AuthenticatedSession,
     Path(challenge_id): Path<String>,
     Json(req): Json<ApprovePairingRequest>,
 ) -> Result<Json<EnrollmentTicket>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        &format!("urn:umh:pairing:challenge:{challenge_id}:approve"),
+        "Too many pairing approval requests; please retry later",
+    )
+    .await?;
+
     // Guest accounts cannot approve device pairing
     if session.claims.role == AccountRole::GuestUser {
         return Err(ApiErrorResponse::forbidden(
@@ -402,7 +475,11 @@ pub async fn approve_pairing_challenge(
         is_revoked: false,
     };
 
-    state.device_manager.enroll_device(enrolled_dev).await;
+    state
+        .device_manager
+        .enroll_device(enrolled_dev.clone())
+        .await;
+    state.persist_device(&enrolled_dev).await;
 
     info!(
         challenge_id = %challenge_id,
@@ -417,9 +494,20 @@ pub async fn approve_pairing_challenge(
 /// Rejects an active pairing challenge.
 pub async fn reject_pairing_challenge(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     session: AuthenticatedSession,
     Path(challenge_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        &format!("urn:umh:pairing:challenge:{challenge_id}:reject"),
+        "Too many pairing rejection requests; please retry later",
+    )
+    .await?;
+
     if session.claims.role == AccountRole::GuestUser {
         return Err(ApiErrorResponse::forbidden(
             "GUEST_PAIRING_PROHIBITED",
@@ -466,8 +554,19 @@ pub struct RedeemTicketResponse {
 /// Exchanges a valid Hub-signed enrollment ticket and device proof-of-possession for authenticated tokens (`FR-IAM-006`).
 pub async fn redeem_enrollment_ticket(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     Json(req): Json<RedeemTicketRequest>,
 ) -> Result<Json<RedeemTicketResponse>, ApiErrorResponse> {
+    enforce_sliding_rate_limit(
+        &state,
+        &format!("pairing:write:{client_ip}"),
+        PAIRING_WRITE_MAX_PER_MIN,
+        &client_ip,
+        "urn:umh:pairing:redeem",
+        "Too many enrollment ticket redemption requests; please retry later",
+    )
+    .await?;
+
     let now = now_epoch_secs();
 
     // 1. Verify Hub's digital signature on ticket
@@ -531,10 +630,15 @@ pub async fn redeem_enrollment_ticket(
         .create_session(&account.id, None, &req.ticket.device_id, account.role)
         .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
 
+    state.persist_session(&token_pair.session_id).await;
+
     // Update last seen
     state
         .device_manager
         .update_last_seen(&req.ticket.device_id, now)
+        .await;
+    state
+        .persist_device_last_seen(&req.ticket.device_id, now)
         .await;
 
     info!(
@@ -647,6 +751,8 @@ pub async fn revoke_enrolled_device(
         .session_token_manager
         .revoke_device(&device_id)
         .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+
+    state.persist_device_revocation(&device_id).await;
 
     info!(
         device_id = %device_id,

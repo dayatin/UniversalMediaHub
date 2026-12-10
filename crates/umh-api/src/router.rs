@@ -4,7 +4,8 @@
 
 use crate::middleware::error::ApiErrorResponse;
 use crate::routes::{
-    admin, auth, casting, docs, files, health, media, metrics, pairing, storage, streaming, system,
+    admin, ai, auth, casting, collections, docs, federation, files, health, media, metrics,
+    pairing, photos_ops, relay, shares, storage, streaming, sync, system,
 };
 use crate::state::AppState;
 use axum::http::{header, Method};
@@ -53,7 +54,7 @@ async fn security_headers_middleware(
     headers.insert(
         header::HeaderName::from_static("content-security-policy"),
         header::HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss: http: https:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; object-src 'self' blob:; connect-src 'self' ws: wss: http: https:; font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'",
         ),
     );
 
@@ -114,6 +115,12 @@ pub fn build_router(state: AppState) -> Router {
         .merge(auth::router())
         .merge(storage::router())
         .merge(media::router())
+        .merge(collections::router())
+        .merge(photos_ops::standard_router())
+        .merge(shares::standard_router())
+        .merge(federation::standard_router())
+        .merge(relay::router())
+        .merge(ai::router())
         .merge(pairing::router())
         .merge(casting::router())
         .merge(metrics::router())
@@ -124,6 +131,10 @@ pub fn build_router(state: AppState) -> Router {
         .merge(standard_api)
         .merge(streaming::router())
         .merge(files::router())
+        .merge(sync::router())
+        .merge(photos_ops::streaming_router())
+        .merge(shares::streaming_router())
+        .merge(federation::streaming_router())
         .merge(crate::ws::router())
         .fallback(not_found_handler);
 
@@ -134,10 +145,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health/liveness", get(health::liveness_handler))
         .route("/health/readiness", get(health::readiness_handler))
         .route("/metrics", get(metrics::metrics_handler))
+        .route("/s/{token}/download", get(shares::download_public_share))
         .merge(docs::router())
         .nest("/api/v1", api_v1)
         .fallback(crate::assets::static_asset_handler)
         // Middlewares applied from outside in
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::telemetry::http_telemetry_middleware,
+        ))
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .layer(cors)

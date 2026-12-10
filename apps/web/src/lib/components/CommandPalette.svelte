@@ -5,6 +5,7 @@
 	import { pairingStore } from '$lib/stores/pairing.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
 	import Badge from '$lib/components/Badge.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 
 	interface CommandAction {
 		id: string;
@@ -229,6 +230,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-label="Command Palette"
+		use:focusTrap={{ onClose, initialFocusSelector: 'input' }}
 	>
 		<div class="w-full max-w-xl rounded-2xl border border-edge bg-surface/95 shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
 			<!-- Search Bar -->

@@ -61,6 +61,8 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authNotifierProvider);
+    final windowState = ref.watch(desktopWindowTrayProvider);
+    final offlineState = ref.watch(offlineModeProvider);
 
     return Scaffold(
       backgroundColor: DesktopTheme.background,
@@ -192,6 +194,39 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
           ),
           const SizedBox(height: 20),
 
+          // Desktop Window & System Tray Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Desktop Window & System Tray',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Minimize to System Tray on Close'),
+                    subtitle: const Text('Keep background library sync and media transport active'),
+                    value: windowState.minimizeToTrayOnClose,
+                    activeThumbColor: DesktopTheme.accent,
+                    onChanged: (val) => ref
+                        .read(desktopWindowTrayProvider.notifier)
+                        .setMinimizeToTrayOnClose(val),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        ref.read(desktopWindowTrayProvider.notifier).minimizeToTray(),
+                    icon: const Icon(Icons.vertical_align_bottom, size: 16),
+                    label: const Text('Minimize to System Tray'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
           // Keyboard Shortcuts Reference
           Card(
             child: Padding(
@@ -202,12 +237,68 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
                   const Text('Desktop Keyboard Shortcuts',
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 12),
+                  const _ShortcutRow(keyLabel: 'Ctrl + 1..5', description: 'Switch between Media, Files, Storage, Hub & Settings'),
+                  const _ShortcutRow(keyLabel: 'Ctrl + B', description: 'Toggle navigation sidebar'),
+                  const _ShortcutRow(keyLabel: 'Ctrl + M', description: 'Minimize window to system tray'),
+                  const _ShortcutRow(keyLabel: 'Ctrl + R', description: 'Refresh library & storage roots'),
                   const _ShortcutRow(keyLabel: 'Space', description: 'Play / Pause video playback'),
                   const _ShortcutRow(keyLabel: 'Left / Right', description: 'Seek backward / forward 10s'),
                   const _ShortcutRow(keyLabel: 'Up / Down', description: 'Adjust volume +/- 5%'),
                   const _ShortcutRow(keyLabel: 'F11', description: 'Toggle fullscreen window mode'),
                   const _ShortcutRow(keyLabel: 'Ctrl + F', description: 'Focus media search bar'),
                   const _ShortcutRow(keyLabel: 'Esc', description: 'Close modal or exit fullscreen'),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Offline Cache & Encrypted Downloads Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Offline Cache & Encrypted Downloads',
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Offline / Airplane Mode'),
+                    subtitle: Text(
+                      'Play downloaded ChaCha20-Poly1305 containers offline • '
+                      '${offlineState.pendingWatchCount} watch bookmark(s) queued',
+                      style: const TextStyle(color: DesktopTheme.textMuted, fontSize: 12),
+                    ),
+                    value: offlineState.isOffline,
+                    activeThumbColor: DesktopTheme.accent,
+                    onChanged: (val) =>
+                        ref.read(offlineModeProvider.notifier).setOfflineMode(val),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const Text('Offline Cap:', style: TextStyle(fontSize: 12)),
+                      for (final gb in [1, 4, 16])
+                        ChoiceChip(
+                          label: Text('$gb GB'),
+                          selected: offlineState.storageCapBytes == gb * 1024 * 1024 * 1024,
+                          onSelected: (_) => ref
+                              .read(offlineModeProvider.notifier)
+                              .setStorageCapBytes(gb * 1024 * 1024 * 1024),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: offlineState.isSyncing
+                            ? null
+                            : () => ref.read(offlineModeProvider.notifier).reconnectAndSync(),
+                        icon: const Icon(Icons.sync, size: 16),
+                        label: const Text('Sync Watch History'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

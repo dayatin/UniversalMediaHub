@@ -1,0 +1,44 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "umh.fullname" . }}-alerts
+  {{- if .Values.monitoring.serviceMonitor.namespace }}
+  namespace: {{ .Values.monitoring.serviceMonitor.namespace }}
+  {{- end }}
+  labels:
+    {{- include "umh.host.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: umh.host_and_backups
+      rules:
+        - alert: UmhDatabaseDisconnected
+          expr: umh_database_connected == 0
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "UMH SQLite persistence layer disconnected"
+        - alert: UmhBackupOverdueRpo
+          expr: umh_backup_last_success_timestamp_seconds > 0 and (time() - umh_backup_last_success_timestamp_seconds) > 93600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Encrypted backup RPO threshold (>26h) exceeded"
+        - alert: UmhBackupFailing
+          expr: increase(umh_backup_failures_total[1h]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "Encrypted disaster recovery backup failed"
+        - alert: UmhStorageBitRotDetected
+          expr: increase(umh_storage_governance_corruptions_detected_total[1h]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "Bit-rot corruption detected by UMH storage scrubber"
+{{- end }}

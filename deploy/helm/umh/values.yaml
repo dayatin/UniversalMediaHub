@@ -1,0 +1,283 @@
+# Universal Media Hub (UMH) Helm Chart Values
+# Strict HA guardrails are enforced via values.schema.json:
+# - database.mode: "sqlite" | "litestream" locks host.replicas=1 and host.autoscaling.enabled=false
+# - database.mode: "postgres" unlocks horizontal host scaling (replicas >= 1 and HPA)
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+database:
+  # Supported modes:
+  # - "sqlite": Single-writer StatefulSet backed by ReadWriteOnce PVC (replicas MUST be 1).
+  # - "litestream": Single-writer StatefulSet with continuous S3/R2/MinIO WAL replication & restore initContainer (replicas MUST be 1).
+  # - "postgres": Stateless Deployment using external PostgreSQL DSN (supports host.replicas > 1 & HPA).
+  mode: sqlite
+
+  litestream:
+    image:
+      repository: litestream/litestream
+      tag: "0.3.13"
+      pullPolicy: IfNotPresent
+    # Example: s3://umh-backups/prod/umh.db or https://account.r2.cloudflarestorage.com/umh/umh.db
+    replicaUrl: ""
+    retention: "72h"
+    snapshotInterval: "6h"
+    syncInterval: "5s"
+    existingSecret: ""
+    accessKeyId: ""
+    secretAccessKey: ""
+    region: "auto"
+    endpoint: ""
+    resources:
+      requests:
+        cpu: 25m
+        memory: 64Mi
+      limits:
+        cpu: 250m
+        memory: 256Mi
+
+  postgres:
+    # Existing secret must contain key `UMH_DATABASE_URL` (postgresql://user:pass@host:5432/umh)
+    existingSecret: ""
+    existingSecretKey: "UMH_DATABASE_URL"
+    # Inline DSN used when existingSecret is empty (for dev/staging; prefer existingSecret in production)
+    url: ""
+    maxConnections: 32
+
+host:
+  # Enforced to 1 when database.mode is "sqlite" or "litestream".
+  replicas: 1
+  image:
+    repository: ghcr.io/universalmediahub/umh-host
+    tag: "" # Defaults to .Chart.AppVersion
+    pullPolicy: IfNotPresent
+
+  service:
+    type: ClusterIP
+    httpPort: 8080
+    httpsPort: 8443
+    annotations: {}
+
+  env:
+    UMH_ROLE: PrimaryHub
+    UMH_BIND_ADDR: "0.0.0.0:8080"
+    UMH_DATA_DIR: "/data"
+    UMH_STORAGE_DIR: "/storage"
+    UMH_CACHE_DIR: "/cache"
+    RUST_LOG: "info,umh_host=info,umh_streaming=info"
+
+  # Set to existing secret name containing bootstrap JWT/master keys if managed externally
+  existingSecret: ""
+
+  livenessProbe:
+    httpGet:
+      path: /health/liveness
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  readinessProbe:
+    httpGet:
+      path: /health/readiness
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  startupProbe:
+    httpGet:
+      path: /health/liveness
+      port: http
+    failureThreshold: 24
+    periodSeconds: 5
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  autoscaling:
+    # Enforced to false when database.mode is "sqlite" or "litestream".
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 75
+    targetMemoryUtilizationPercentage: 80
+
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+
+  gpu:
+    # Enable DRI/VAAPI hardware transcoding passthrough (Intel/AMD iGPU nodes)
+    enabled: false
+    devicePath: /dev/dri
+    supplementalGroups: [44, 107]
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 10001
+    capabilities:
+      drop: ["ALL"]
+
+storage:
+  data:
+    enabled: true
+    existingClaim: ""
+    storageClassName: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    annotations: {}
+  media:
+    enabled: true
+    existingClaim: ""
+    storageClassName: ""
+    # Use ReadWriteMany (e.g., NFS, CephFS, Longhorn RWX) when database.mode=postgres & host.replicas > 1
+    accessModes:
+      - ReadWriteOnce
+    size: 100Gi
+    annotations: {}
+  cache:
+    # Ephemeral scratch/HLS segment cache backed by emptyDir (tmpfs/node disk)
+    medium: ""
+    sizeLimit: 10Gi
+
+preUpgradeHook:
+  # Runs `/usr/local/bin/umh-host --migrate-check` as a Helm pre-upgrade Hook Job before rolling Pods.
+  enabled: true
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 600
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+relay:
+  enabled: true
+  replicas: 2
+  image:
+    repository: ghcr.io/universalmediahub/umh-relay
+    tag: "" # Defaults to .Chart.AppVersion
+    pullPolicy: IfNotPresent
+
+  service:
+    type: LoadBalancer
+    controlPort: 9090
+    dataPort: 9091
+    annotations: {}
+
+  env:
+    RELAY_BIND_ADDR: "0.0.0.0"
+    RELAY_CONTROL_PORT: "9090"
+    RELAY_DATA_PORT: "9091"
+    RUST_LOG: "info,umh_relay=info"
+
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 5
+    targetCPUUtilizationPercentage: 75
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65532
+    capabilities:
+      drop: ["ALL"]
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+ingress:
+  enabled: false
+  className: nginx
+  annotations:
+    # Optimized for HTTP/HTTPS range requests, HLS streaming, and zero-buffering WebSockets
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  hosts:
+    - host: umh.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: umh-tls-cert
+  #    hosts:
+  #      - umh.example.com
+
+networkPolicy:
+  enabled: true
+  ingressNamespaceSelector: {}
+  # Allow host to reach external S3/metadata/federation endpoints over HTTPS (443) and DNS (53)
+  allowExternalEgress443: true
+
+monitoring:
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 15s
+    scrapeTimeout: 10s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}

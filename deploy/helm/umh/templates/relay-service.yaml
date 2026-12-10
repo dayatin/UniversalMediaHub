@@ -1,0 +1,25 @@
+{{- if .Values.relay.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "umh.fullname" . }}-relay
+  labels:
+    {{- include "umh.relay.labels" . | nindent 4 }}
+  {{- with .Values.relay.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.relay.service.type }}
+  ports:
+    - port: {{ .Values.relay.service.controlPort }}
+      targetPort: control
+      protocol: TCP
+      name: control
+    - port: {{ .Values.relay.service.dataPort }}
+      targetPort: data
+      protocol: TCP
+      name: data
+  selector:
+    {{- include "umh.relay.selectorLabels" . | nindent 4 }}
+{{- end }}

@@ -15,6 +15,9 @@ use umh_streaming::StreamingError;
 pub struct ApiErrorResponse {
     /// Error body containing code, message, and status.
     pub error: ApiErrorDetail,
+    /// Optional `Retry-After` seconds header for `429 Too Many Requests`.
+    #[serde(skip)]
+    pub retry_after_secs: Option<u64>,
 }
 
 /// Detailed error payload.
@@ -37,6 +40,19 @@ impl ApiErrorResponse {
                 message: message.into(),
                 status: status.as_u16(),
             },
+            retry_after_secs: None,
+        }
+    }
+
+    /// Creates a 429 Too Many Requests response with `Retry-After` header.
+    pub fn too_many_requests(retry_after_secs: u64, message: impl Into<String>) -> Self {
+        Self {
+            error: ApiErrorDetail {
+                code: "RATE_LIMITED".to_string(),
+                message: message.into(),
+                status: StatusCode::TOO_MANY_REQUESTS.as_u16(),
+            },
+            retry_after_secs: Some(retry_after_secs.max(1)),
         }
     }
 
@@ -75,7 +91,16 @@ impl IntoResponse for ApiErrorResponse {
     fn into_response(self) -> Response {
         let status =
             StatusCode::from_u16(self.error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        (status, Json(self)).into_response()
+        if let Some(secs) = self.retry_after_secs {
+            (
+                status,
+                [(axum::http::header::RETRY_AFTER, secs.max(1).to_string())],
+                Json(self),
+            )
+                .into_response()
+        } else {
+            (status, Json(self)).into_response()
+        }
     }
 }
 
@@ -106,6 +131,7 @@ impl From<UMHError> for ApiErrorResponse {
                 message: err.sanitized_message(),
                 status: status_code,
             },
+            retry_after_secs: None,
         }
     }
 }
@@ -129,6 +155,7 @@ impl IntoResponse for ApiError {
                 message: self.0.sanitized_message(),
                 status: status_code,
             },
+            retry_after_secs: None,
         };
 
         (status, Json(response)).into_response()
@@ -230,6 +257,11 @@ impl From<IdentityError> for ApiErrorResponse {
                 StatusCode::FORBIDDEN,
                 "FORBIDDEN",
                 "Insufficient permissions",
+            ),
+            IdentityError::CannotModifyLastSuperAdmin => Self::new(
+                StatusCode::CONFLICT,
+                "CANNOT_MODIFY_LAST_SUPER_ADMIN",
+                "Cannot suspend, demote, or delete the last active SuperAdmin account",
             ),
         }
     }

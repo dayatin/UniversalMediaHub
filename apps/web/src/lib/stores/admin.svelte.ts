@@ -3,6 +3,7 @@
  */
 
 import { adminApi } from '../api/admin';
+import { auth } from './auth.svelte';
 import { toast } from './toast.svelte';
 import type {
 	AdminDashboardResponse,
@@ -10,7 +11,10 @@ import type {
 	TranscodeLimitsView,
 	AuditRecord,
 	AuditChainVerificationResult,
-	SystemMetricsSnapshot
+	SystemMetricsSnapshot,
+	AdminUserView,
+	CreateAdminUserRequest,
+	UpdateAdminUserRequest
 } from '../types/admin';
 
 export class AdminStore {
@@ -25,6 +29,9 @@ export class AdminStore {
 	isVerifyingAudit = $state<boolean>(false);
 	isClearingCaches = $state<boolean>(false);
 	isRestarting = $state<boolean>(false);
+	users = $state<AdminUserView[]>([]);
+	isLoadingUsers = $state<boolean>(false);
+	isMutatingUser = $state<string | null>(null);
 	concurrencySliderValue = $state<number>(2);
 	auditSearchQuery = $state<string>('');
 
@@ -52,11 +59,12 @@ export class AdminStore {
 	async loadAll(): Promise<void> {
 		this.isLoading = true;
 		try {
-			const [dash, jobs, limits, logs] = await Promise.all([
+			const [dash, jobs, limits, logs, usersList] = await Promise.all([
 				adminApi.getDashboard().catch(() => null),
 				adminApi.listTranscodeJobs().catch(() => []),
 				adminApi.getTranscodeLimits().catch(() => null),
-				adminApi.getAuditLogs(0, 50).catch(() => [])
+				adminApi.getAuditLogs(0, 50).catch(() => []),
+				auth.isSuperAdmin ? adminApi.listUsers().catch(() => []) : Promise.resolve([])
 			]);
 
 			this.dashboard = dash;
@@ -66,6 +74,7 @@ export class AdminStore {
 				this.concurrencySliderValue = limits.max_concurrent_transcodes;
 			}
 			this.auditLogs = logs;
+			this.users = usersList;
 		} catch (err: unknown) {
 			const msg = err instanceof Error ? err.message : String(err);
 			toast.error('Admin Load Error: ' + msg);
@@ -199,6 +208,96 @@ export class AdminStore {
 			toast.error('Restart failed: ' + msg);
 		} finally {
 			this.isRestarting = false;
+		}
+	}
+
+	async loadUsers(): Promise<void> {
+		if (!auth.isSuperAdmin) {
+			this.users = [];
+			return;
+		}
+		this.isLoadingUsers = true;
+		try {
+			this.users = await adminApi.listUsers();
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to load users: ' + msg);
+		} finally {
+			this.isLoadingUsers = false;
+		}
+	}
+
+	async createUser(payload: CreateAdminUserRequest): Promise<boolean> {
+		this.isMutatingUser = '__create__';
+		try {
+			const created = await adminApi.createUser(payload);
+			this.users = [...this.users, created];
+			toast.success('Account Created', `Created ${created.username} (${created.role})`);
+			await this.loadAuditLogs();
+			if (this.dashboard) {
+				this.dashboard = await adminApi.getDashboard().catch(() => this.dashboard);
+			}
+			return true;
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to create account: ' + msg);
+			return false;
+		} finally {
+			this.isMutatingUser = null;
+		}
+	}
+
+	async updateUser(accountId: string, payload: UpdateAdminUserRequest): Promise<boolean> {
+		this.isMutatingUser = accountId;
+		try {
+			const updated = await adminApi.updateUser(accountId, payload);
+			this.users = this.users.map((u) => (u.id === accountId ? updated : u));
+			toast.success('Account Updated', `${updated.username}: ${updated.role} (${updated.status})`);
+			await this.loadAuditLogs();
+			return true;
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to update account: ' + msg);
+			return false;
+		} finally {
+			this.isMutatingUser = null;
+		}
+	}
+
+	async resetUserPassword(accountId: string, newPassword: string): Promise<boolean> {
+		this.isMutatingUser = accountId;
+		try {
+			const updated = await adminApi.resetUserPassword(accountId, newPassword);
+			this.users = this.users.map((u) => (u.id === accountId ? updated : u));
+			toast.success('Password Reset', `Password updated for ${updated.username} and existing sessions revoked`);
+			await this.loadAuditLogs();
+			return true;
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to reset password: ' + msg);
+			return false;
+		} finally {
+			this.isMutatingUser = null;
+		}
+	}
+
+	async deleteUser(accountId: string): Promise<boolean> {
+		this.isMutatingUser = accountId;
+		try {
+			await adminApi.deleteUser(accountId);
+			this.users = this.users.filter((u) => u.id !== accountId);
+			toast.success('Account Deleted', 'Account removed and active sessions terminated');
+			await this.loadAuditLogs();
+			if (this.dashboard) {
+				this.dashboard = await adminApi.getDashboard().catch(() => this.dashboard);
+			}
+			return true;
+		} catch (err: unknown) {
+			const msg = err instanceof Error ? err.message : String(err);
+			toast.error('Failed to delete account: ' + msg);
+			return false;
+		} finally {
+			this.isMutatingUser = null;
 		}
 	}
 }

@@ -1,0 +1,23 @@
+# Build & VCS artifacts excluded from Docker build context
+.git
+.github
+target
+**/target
+node_modules
+**/node_modules
+apps/web/.svelte-kit
+apps/web/build
+apps/desktop
+apps/mobile
+apps/tv
+packages/client_core
+.dart_tool
+data
+storage
+screenshots
+logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+verify_*.py

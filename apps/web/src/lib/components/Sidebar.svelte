@@ -39,8 +39,8 @@
 		},
 		{
 			id: 'platform',
-			label: 'Apps & Architecture',
-			badge: 'ALL',
+			label: 'Apps & Hub',
+			badge: 'Hub',
 			icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z'
 		},
 		{
@@ -53,9 +53,9 @@
 
 <!-- Desktop / Tablet Sidebar (Hidden on small mobile) -->
 <aside
-	class="hidden md:flex flex-col border-r border-edge bg-canvas transition-all duration-200 z-30 select-none {isCollapsed
+	class="hidden md:flex flex-col border-r border-edge bg-canvas transition-all duration-200 z-30 select-none shrink-0 {isCollapsed
 		? 'w-16'
-		: 'w-64'}"
+		: 'w-60'}"
 >
 	<!-- Search / Command Palette Trigger Button -->
 	<div class="p-3 border-b border-edge">
@@ -109,7 +109,7 @@
 			</button>
 		{/each}
 
-		<!-- Quick Ecosystem Actions -->
+		<!-- Quick Access Actions -->
 		<div class="mt-3 pt-3 border-t border-edge flex flex-col gap-1">
 			{#if !isCollapsed}
 				<span class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">Quick Access</span>
@@ -128,22 +128,6 @@
 					<Badge variant="neutral" size="sm">QR</Badge>
 				{/if}
 			</button>
-
-			<a
-				href="/docs"
-				target="_blank"
-				rel="noreferrer"
-				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-ink-muted hover:text-ink hover:bg-surface-elevated transition-all"
-				title={isCollapsed ? 'OpenAPI Docs (/docs)' : undefined}
-			>
-				<svg class="w-5 h-5 flex-shrink-0 text-status-success" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
-				</svg>
-				{#if !isCollapsed}
-					<span class="flex-1 text-left truncate">API Docs</span>
-					<Badge variant="neutral" size="sm">/docs</Badge>
-				{/if}
-			</a>
 		</div>
 	</nav>
 

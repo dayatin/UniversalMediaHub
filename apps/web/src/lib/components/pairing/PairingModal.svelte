@@ -2,6 +2,7 @@
 	import { pairingStore } from '../../stores/pairing.svelte';
 	import Button from '../Button.svelte';
 	import Badge from '../Badge.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { DeviceRole } from '../../types/pairing';
 
 	let shortCodeValue = $state<string>('');
@@ -36,6 +37,7 @@
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="pairing-modal-title"
+		use:focusTrap={{ onClose: () => pairingStore.closeModal() }}
 	>
 		<div
 			class="relative w-full max-w-xl bg-surface border border-edge rounded-2xl shadow-2xl p-4 sm:p-6 overflow-hidden flex flex-col max-h-[90dvh]"
@@ -53,7 +55,7 @@
 							Zero-Trust Device Pairing
 						</h2>
 						<p class="text-xs text-ink-muted">
-							Cryptographic ECDH pairing, QR protocol & enrolled devices (FR-IAM-005, ADR-011)
+							Cryptographic ECDH pairing, QR code onboarding &amp; enrolled devices
 						</p>
 					</div>
 				</div>

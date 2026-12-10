@@ -332,3 +332,205 @@ async fn test_relay_server_listener_lifecycle_and_shutdown() {
     let run_res = server_task.await.unwrap();
     assert!(run_res.is_ok());
 }
+
+#[tokio::test]
+async fn test_live_host_relay_dialer_e2e_encrypted_with_zero_plaintext_at_relay() {
+    use std::sync::Arc;
+    use umh_networking::relay::{
+        dial_client_via_blind_relay, resolve_relay_addrs, run_host_relay_dialer,
+        HostRelayTunnelTelemetry,
+    };
+
+    let c_bind = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_port = c_bind.local_addr().unwrap().port();
+    drop(c_bind);
+    let d_bind = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let data_port = d_bind.local_addr().unwrap().port();
+    drop(d_bind);
+
+    let config = RelayConfig {
+        bind_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        control_port,
+        data_port,
+        max_streams: 16,
+        buffer_size_kb: 256,
+    };
+    let server = RelayServer::new(config);
+    let (relay_sd_tx, relay_sd_rx) = oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        server
+            .run_with_signal(async move {
+                relay_sd_rx.await.ok();
+            })
+            .await
+    });
+
+    // Spin up a local echo backend simulating uMH Host HTTP service on 127.0.0.1
+    let app_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_app_addr = app_listener.local_addr().unwrap();
+    let app_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = app_listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req_text = String::from_utf8_lossy(&buf[..n]);
+            assert!(req_text.contains("TOP_SECRET_BEARER_TOKEN_987654"));
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 21\r\n\r\nTOP_SECRET_SYNC_REPLY")
+                .await
+                .unwrap();
+        }
+    });
+
+    let host_kp = Arc::new(DeviceIdentityKeypair::generate());
+    let client_kp = DeviceIdentityKeypair::generate();
+    let telemetry = HostRelayTunnelTelemetry::new();
+    let relay_url = format!("umh-relay://127.0.0.1:{control_port}?data_port={data_port}");
+    let (ctrl_addr, real_data_addr) = resolve_relay_addrs(&relay_url, None).await.unwrap();
+
+    let (dial_sd_tx, dial_sd_rx) = oneshot::channel();
+    let dial_tel = Arc::clone(&telemetry);
+    let dial_kp = Arc::clone(&host_kp);
+    let dialer_task = tokio::spawn(async move {
+        run_host_relay_dialer(
+            ctrl_addr,
+            real_data_addr,
+            local_app_addr,
+            dial_kp,
+            dial_tel,
+            async move {
+                dial_sd_rx.await.ok();
+            },
+        )
+        .await;
+    });
+
+    // Wait for host outbound registration
+    for _ in 0..40 {
+        if telemetry
+            .connected
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        telemetry
+            .connected
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "Host failed to register outbound on relay"
+    );
+
+    // Put a raw TCP wire-capture proxy in front of relay data_port to prove relay/wire sees zero plaintext
+    let spy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let spy_addr = spy_listener.local_addr().unwrap();
+    let captured_wire = Arc::new(tokio::sync::Mutex::new(Vec::<u8>::new()));
+    let cap_clone = Arc::clone(&captured_wire);
+    let spy_task = tokio::spawn(async move {
+        let (mut inbound, _) = spy_listener.accept().await.unwrap();
+        let mut outbound = tokio::net::TcpStream::connect(real_data_addr)
+            .await
+            .unwrap();
+        let (mut ir, mut iw) = inbound.split();
+        let (mut or, mut ow) = outbound.split();
+        let cap_up = Arc::clone(&cap_clone);
+        let cap_dn = Arc::clone(&cap_clone);
+        let up = async {
+            let mut b = [0u8; 4096];
+            loop {
+                let n = ir.read(&mut b).await.unwrap();
+                if n == 0 {
+                    let _ = ow.shutdown().await;
+                    break;
+                }
+                cap_up.lock().await.extend_from_slice(&b[..n]);
+                ow.write_all(&b[..n]).await.unwrap();
+            }
+        };
+        let dn = async {
+            let mut b = [0u8; 4096];
+            loop {
+                let n = or.read(&mut b).await.unwrap();
+                if n == 0 {
+                    let _ = iw.shutdown().await;
+                    break;
+                }
+                cap_dn.lock().await.extend_from_slice(&b[..n]);
+                iw.write_all(&b[..n]).await.unwrap();
+            }
+        };
+        tokio::join!(up, dn);
+    });
+
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut ticket = RelayAdmissionTicket {
+        ticket_id: [0x55; 16],
+        hub_id: host_kp.signing_public(),
+        client_fingerprint: client_kp.signing_public(),
+        target_node_id: host_kp.signing_public(),
+        max_bandwidth_kbps: 25_000,
+        max_duration_sec: 3600,
+        expires_at: now_epoch + 300,
+        signature: [0u8; 64],
+    };
+    ticket.sign_with_hub_key(&host_kp);
+
+    let mut tunnel = dial_client_via_blind_relay(
+        spy_addr,
+        ticket.clone(),
+        &client_kp,
+        Some(host_kp.signing_public()),
+    )
+    .await
+    .expect("Client should connect E2E encrypted through blind relay");
+
+    let secret_req = b"GET /api/v1/sync/manifest HTTP/1.1\r\nAuthorization: Bearer TOP_SECRET_BEARER_TOKEN_987654\r\n\r\n";
+    tunnel.write_all(secret_req).await.unwrap();
+    tunnel.flush().await.unwrap();
+
+    let mut resp_buf = [0u8; 64];
+    let n = tunnel.read(&mut resp_buf).await.unwrap();
+    let resp_str = String::from_utf8_lossy(&resp_buf[..n]);
+    assert!(
+        resp_str.contains("TOP_SECRET_SYNC_REPLY"),
+        "got: {resp_str}"
+    );
+    drop(tunnel);
+
+    app_task.await.unwrap();
+    let _ = spy_task.await;
+
+    // Verify wire/relay saw zero plaintext secrets
+    let wire_bytes = captured_wire.lock().await;
+    assert!(!wire_bytes.is_empty());
+    let wire_str = String::from_utf8_lossy(&wire_bytes);
+    assert!(
+        !wire_str.contains("TOP_SECRET_BEARER_TOKEN_987654"),
+        "Relay/wire leaked bearer token in plaintext!"
+    );
+    assert!(
+        !wire_str.contains("TOP_SECRET_SYNC_REPLY"),
+        "Relay/wire leaked response body in plaintext!"
+    );
+    assert!(
+        !wire_str.contains("/api/v1/sync/manifest"),
+        "Relay/wire leaked HTTP path in plaintext!"
+    );
+
+    // Replay of same ticket must be rejected by relay nonce cache
+    let replay_res = dial_client_via_blind_relay(
+        real_data_addr,
+        ticket,
+        &client_kp,
+        Some(host_kp.signing_public()),
+    )
+    .await;
+    assert!(replay_res.is_err(), "Replayed relay ticket must fail");
+
+    let _ = dial_sd_tx.send(());
+    let _ = relay_sd_tx.send(());
+    let _ = dialer_task.await;
+    let _ = server_task.await;
+}

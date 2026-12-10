@@ -1,0 +1,64 @@
+{
+  "title": "UMH — Streaming, ABR & GPU Transcoding",
+  "uid": "umh-streaming-gpu",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "tags": ["umh", "streaming", "gpu"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Active Streaming Sessions",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_active_streaming_sessions", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Active Transcodes",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_active_transcode_sessions", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "GPU-to-CPU Fallbacks",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "umh_gpu_transcode_fallbacks_total", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Segment Cache Hit Ratio",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{
+        "expr": "umh_transcode_segment_cache_hits_total / clamp_min(umh_transcode_segment_cache_hits_total + umh_transcode_segment_cache_misses_total, 1)",
+        "refId": "A"
+      }],
+      "fieldConfig": { "defaults": { "unit": "percentunit" } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Transcode Scratch Disk Used vs Quota",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_scratch_disk_used_bytes", "legendFormat": "Used Bytes", "refId": "A" },
+        { "expr": "umh_scratch_disk_quota_bytes", "legendFormat": "Quota Bytes", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "LRU Segment Cache Bytes & AI Preemptions",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "umh_transcode_segment_cache_bytes", "legendFormat": "Cache Used", "refId": "A" },
+        { "expr": "umh_transcode_segment_cache_capacity_bytes", "legendFormat": "Cache Cap", "refId": "B" },
+        { "expr": "umh_ai_preemptions_total", "legendFormat": "AI Preemptions", "refId": "C" }
+      ]
+    }
+  ]
+}

@@ -87,6 +87,27 @@ export interface CopyFileRequest {
 	to_path: string;
 }
 
+export type TransferMode = 'copy' | 'move';
+
+export interface TransferFileRequest {
+	source_root_id: string;
+	source_path: string;
+	dest_root_id: string;
+	dest_path: string;
+	mode: TransferMode;
+}
+
+export interface TransferFileResponse {
+	status: 'copied' | 'moved';
+	mode: TransferMode;
+	source_root_id: string;
+	from: string;
+	dest_root_id: string;
+	to: string;
+	files_transferred: number;
+	bytes_transferred: number;
+}
+
 export interface FileVersionRecord {
 	target_vfs_path: string;
 	version_timestamp_ms: number;
