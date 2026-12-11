@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { auth } from '$lib/stores/auth.svelte';
+	import { api } from '$lib/api/client';
+	import { authApi } from '$lib/api/auth';
 	import Card from '$lib/components/Card.svelte';
 	import Input from '$lib/components/Input.svelte';
 	import Button from '$lib/components/Button.svelte';
@@ -14,6 +16,29 @@
 	let username = $state('');
 	let password = $state('');
 	let errorMessage = $state<string | null>(null);
+	let showServerConfig = $state(false);
+	let serverUrlInput = $state(api.getBaseUrl());
+	let serverStatusNote = $state<string | null>(null);
+
+	$effect(() => {
+		if (!showServerConfig) {
+			serverUrlInput = api.getBaseUrl();
+		}
+	});
+
+	async function handleSaveServerEndpoint() {
+		serverStatusNote = null;
+		errorMessage = null;
+		api.setBaseUrl(serverUrlInput, true);
+		serverUrlInput = api.getBaseUrl();
+		try {
+			const status = await authApi.getBootstrapStatus();
+			auth.bootstrapPending = Boolean(status.bootstrap_pending);
+			serverStatusNote = `Connected to ${api.getBaseUrl() || 'current origin'}`;
+		} catch (err: any) {
+			serverStatusNote = err?.message || 'Hub endpoint saved, but probe failed (check Hub URL or CORS)';
+		}
+	}
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
@@ -44,7 +69,46 @@
 		</div>
 		<h2 class="text-2xl font-bold tracking-tight text-ink">Sign In to UMH</h2>
 		<p class="text-xs text-ink-muted">Enter your credentials to access your personal media and files</p>
+		<div class="flex items-center gap-2 text-[11px] text-ink-muted bg-surface-inset px-2.5 py-1 rounded-lg border border-edge">
+			<span>Hub: <strong class="font-mono text-ink">{api.getBaseUrl() || 'Current Host'}</strong></span>
+			<button
+				type="button"
+				onclick={() => (showServerConfig = !showServerConfig)}
+				class="text-accent hover:text-accent-hover font-semibold underline"
+			>
+				{showServerConfig ? 'Hide' : 'Change'}
+			</button>
+		</div>
 	</div>
+
+	{#if showServerConfig}
+		<div class="rounded-xl bg-surface-inset border border-edge p-3 flex flex-col gap-2">
+			<Input
+				label="Hub Backend Domain Override (Cloudflare Tunnel / Tailscale / LAN)"
+				placeholder="https://api.yourdomain.com or http://127.0.0.1:8080"
+				bind:value={serverUrlInput}
+			/>
+			<div class="flex items-center justify-between gap-2">
+				<button
+					type="button"
+					class="text-[11px] text-ink-muted hover:text-ink underline"
+					onclick={async () => {
+						await api.resetToDefaultOrigin();
+						serverUrlInput = api.getBaseUrl();
+						serverStatusNote = `Reset to default (${serverUrlInput || 'current origin'})`;
+					}}
+				>
+					Reset to Default
+				</button>
+				<Button type="button" variant="secondary" size="sm" onclick={handleSaveServerEndpoint}>
+					Save &amp; Connect Hub
+				</Button>
+			</div>
+			{#if serverStatusNote}
+				<p class="text-[11px] text-accent">{serverStatusNote}</p>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- Error Alert -->
 	{#if errorMessage}

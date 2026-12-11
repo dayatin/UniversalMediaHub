@@ -12,7 +12,7 @@
 
 	let { onOpenEnroll, onOpenBootstrap, onOpenLogin }: Props = $props();
 
-	let activePlatform = $state<'windows' | 'linux' | 'docker' | 'nas'>('windows');
+	let activePlatform = $state<'windows' | 'linux' | 'docker' | 'nas' | 'cloud' | 'federation'>('windows');
 	let isCollapsed = $state(false);
 </script>
 
@@ -118,6 +118,32 @@
 					</svg>
 					NAS / Network SMB & NFS
 				</button>
+
+				<button
+					type="button"
+					onclick={() => (activePlatform = 'cloud')}
+					class="px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-2 {activePlatform === 'cloud'
+						? 'bg-accent text-accent-ink shadow-sm'
+						: 'bg-surface-elevated text-ink-muted hover:text-ink hover:bg-surface-inset'}"
+				>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
+					</svg>
+					Cloud Storage (R2 / S3 / Drive)
+				</button>
+
+				<button
+					type="button"
+					onclick={() => (activePlatform = 'federation')}
+					class="px-3.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-2 {activePlatform === 'federation'
+						? 'bg-accent text-accent-ink shadow-sm'
+						: 'bg-surface-elevated text-ink-muted hover:text-ink hover:bg-surface-inset'}"
+				>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+					</svg>
+					Remote Laptops &amp; Mobile
+				</button>
 			</div>
 
 			<!-- Tab Content -->
@@ -187,6 +213,31 @@ podman run -d -p 8080:8080 -v "/mnt/media:/storage:ro" universalmediahub/host:la
 							<li><strong class="text-ink">Windows Mapped Drive:</strong> In Windows Explorer, map your SMB share (e.g. <code class="text-accent bg-surface-elevated px-1.5 py-0.5 rounded font-mono">\\192.168.1.100\Media</code>) to drive letter <code class="text-accent bg-surface-elevated px-1.5 py-0.5 rounded font-mono">Z:\</code>. Enroll <code class="text-accent bg-surface-elevated px-1.5 py-0.5 rounded font-mono">Z:\</code> as Storage Class <em>NetworkShare</em>.</li>
 							<li><strong class="text-ink">Linux NFS / CIFS Mount:</strong> Mount your NAS share into <code class="text-accent bg-surface-elevated px-1.5 py-0.5 rounded font-mono">/mnt/nas</code> via <code class="text-status-warning bg-surface-elevated px-1.5 py-0.5 rounded font-mono">mount -t cifs //nas/share /mnt/nas -o username=...</code>.</li>
 							<li><strong class="text-ink">Bandwidth & Streaming:</strong> UMH automatically accounts for network latency and throttles intensive scrubbing when playback streams are active.</li>
+						</ol>
+					</div>
+
+				{:else if activePlatform === 'cloud'}
+					<div class="flex flex-col gap-3">
+						<h4 class="font-semibold text-ink flex items-center gap-2 text-sm">
+							<span class="w-2 h-2 rounded-full bg-accent"></span>
+							Cloud Storage (Cloudflare R2 Free 10GB, S3, Backblaze B2, Google Drive, WebDAV)
+						</h4>
+						<ol class="list-decimal list-inside space-y-1.5 text-ink-secondary ml-1">
+							<li><strong class="text-ink">Cloudflare R2 (Free Tier 10 GB / Zero Egress):</strong> Configure an <code class="text-accent bg-surface-elevated px-1.5 py-0.5 rounded font-mono">rclone</code> remote targeting your Cloudflare R2 S3 endpoint (or AWS S3 / Backblaze B2 / Google Drive / OneDrive).</li>
+							<li><strong class="text-ink">Mount Into Host VFS:</strong> Run <code class="text-status-warning bg-surface-elevated px-1.5 py-0.5 rounded font-mono">rclone mount r2:my-media Z:\CloudMedia --vfs-cache-mode full</code> (Windows) or <code class="text-status-warning bg-surface-elevated px-1.5 py-0.5 rounded font-mono">/mnt/cloud</code> (Linux). WebDAV servers can also be mapped directly as a Windows/Linux drive.</li>
+							<li><strong class="text-ink">Click "Enroll Device Now → Browse Folders":</strong> Pick the mounted cloud directory and choose Storage Class <em>NetworkShare</em>. Every app streams, searches, and syncs it transparently.</li>
+						</ol>
+					</div>
+
+				{:else if activePlatform === 'federation'}
+					<div class="flex flex-col gap-3">
+						<h4 class="font-semibold text-ink flex items-center gap-2 text-sm">
+							<span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+							Remote PCs, Laptops, Servers &amp; Mobile Devices
+						</h4>
+						<ol class="list-decimal list-inside space-y-1.5 text-ink-secondary ml-1">
+							<li><strong class="text-ink">Remote Laptop / Desktop / VPS Storage:</strong> Run <code class="text-status-warning bg-surface-elevated px-1.5 py-0.5 rounded font-mono">umh-host --role StorageNode --bind 0.0.0.0:8080 --pair-token &lt;SECRET&gt;</code> on that machine, then click <strong>Pair Remote Node</strong> in the Federation section below (works over LAN, Tailscale, or <code class="font-mono">umh-relay</code>).</li>
+							<li><strong class="text-ink">Phones &amp; Tablets:</strong> Install the UMH Mobile app, sign in to your Hub domain once, and turn on <strong>Background Photo Auto-Backup</strong> inside <strong>Profile</strong> or upload files in <strong>Files</strong> so mobile photos &amp; videos sync directly into an enrolled root.</li>
 						</ol>
 					</div>
 				{/if}

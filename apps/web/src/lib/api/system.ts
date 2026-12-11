@@ -44,10 +44,15 @@ export const systemApi = {
 	/**
 	 * Saves the canonical Hub domain URL used across QR pairing links and federation (SuperAdmin).
 	 */
-	updateRemoteAccess(publicUrl: string, preferredMode?: string): Promise<RemoteAccessStatus> {
+	updateRemoteAccess(
+		publicUrl: string,
+		preferredMode?: string,
+		allowedWebOrigins?: string[]
+	): Promise<RemoteAccessStatus> {
 		return api.put<RemoteAccessStatus>('/api/v1/admin/remote-access', {
 			public_url: publicUrl,
-			preferred_mode: preferredMode
+			preferred_mode: preferredMode,
+			allowed_web_origins: allowedWebOrigins
 		});
 	},
 

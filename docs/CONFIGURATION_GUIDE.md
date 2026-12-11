@@ -121,10 +121,21 @@ This resolved canonical URL is embedded automatically inside generated Quick-Con
 ### C. Native Flutter App Configuration (`apps/mobile`, `apps/tv`, `apps/desktop`)
 - **Runtime Persistence (`packages/client_core`):** Entering a domain in **Hub Domain & Sign In** (or Desktop **Settings**) normalizes bare hostnames (`media.yourdomain.com` → `https://media.yourdomain.com`; LAN/localhost/CGNAT IPs → `http://...`), persists the URL in local SQLite (`umh_server_url`), updates `ApiClient` live without clearing active tokens, and restores it before auth/media initialization on every launch.
 - **Quick-Connect Deep-Link URI:** Clients accept `umh://connect?url=<ENCODED_HUB_URL>&code=<XXXX-XXXX>` directly inside the **Hub Domain & Sign In** dialog to configure both domain and authentication in one step.
-- **Compile-Time Default Override:** Pass `--dart-define=UMH_DEFAULT_SERVER_URL=<URL>` when building custom APKs/desktop binaries:
+- **Compile-Time Default Override:** Pass `--dart-define=UMH_DEFAULT_SERVER_URL=<URL>` and optional Cloudflare manifest URL `--dart-define=UMH_DISCOVERY_CONFIG_URL=https://<project>.pages.dev/umh-config.json` when building custom APKs/desktop binaries (also injected automatically by `.github/workflows/build_all.yml` from repository variables `UMH_DEFAULT_SERVER_URL` and `UMH_DISCOVERY_CONFIG_URL`):
   ```bash
-  flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com
+  flutter build apk --release \
+    --dart-define=UMH_DEFAULT_SERVER_URL=https://api.yourdomain.com \
+    --dart-define=UMH_DISCOVERY_CONFIG_URL=https://universal-media-hub.pages.dev/umh-config.json
   ```
+
+### E. GitHub Actions → Cloudflare Free-Tier Deployment (`.github/workflows/deploy_cloudflare.yml`)
+Deploy the UMH Web SPA automatically from GitHub to **Cloudflare Pages Free Tier** (`unlimited bandwidth` / free SSL) paired with a free **Cloudflare Argo Tunnel** for your home PC/NAS backend (plus optional **Cloudflare R2 Free 10 GB** cloud storage):
+1. Add GitHub Repository Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+2. Add optional GitHub Repository Variables:
+   - `CLOUDFLARE_PAGES_PROJECT` (default: `universal-media-hub`)
+   - `UMH_DEFAULT_SERVER_URL` (e.g., `https://api.yourdomain.com` pointing at your `cloudflared` tunnel)
+   - `UMH_DISCOVERY_CONFIG_URL` (e.g., `https://universal-media-hub.pages.dev/umh-config.json`)
+3. Push to `master`/`main` — `.github/workflows/deploy_cloudflare.yml` builds `apps/web/build`, writes `/umh-config.json`, and publishes to Cloudflare Pages automatically. On your home Hub backend, `https://*.pages.dev` CORS + HTTP `206` Range streaming are enabled by default (disable via `UMH_ALLOW_CLOUDFLARE_PAGES=0` or customize `allowed_web_origins` in **Apps & Hub → Remote Access & Single-Domain Setup**).
 
 ### D. Windows & Tailscale Host Checklist
 - Run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) in an **Administrator PowerShell** to:

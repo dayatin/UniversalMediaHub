@@ -30,6 +30,9 @@ pub struct RemoteAccessSettings {
     pub public_url: Option<String>,
     /// Preferred mode label (`tailscale`, `cloudflare`, `proxy`, `lan`).
     pub preferred_mode: Option<String>,
+    /// Additional allowed Web UI origins (e.g. Cloudflare Pages `https://universalmediahub.pages.dev`).
+    #[serde(default)]
+    pub allowed_web_origins: Vec<String>,
     /// Epoch seconds when settings were last updated.
     pub updated_at_epoch_secs: u64,
 }
@@ -82,6 +85,8 @@ pub struct RemoteAccessStatus {
     pub relay_url: Option<String>,
     /// Best ready-to-use client domain/URL across devices.
     pub recommended_client_url: String,
+    /// Additional allowed browser web origins permitted via CORS (e.g., Cloudflare Pages domains).
+    pub allowed_web_origins: Vec<String>,
     /// Actionable guided setup hints tailored to the current host state.
     pub setup_steps: Vec<String>,
 }
@@ -93,6 +98,8 @@ pub struct UpdateRemoteAccessRequest {
     pub public_url: String,
     /// Optional preferred access mode (`tailscale`, `cloudflare`, `proxy`, `lan`).
     pub preferred_mode: Option<String>,
+    /// Optional list of additional browser origins (e.g., Cloudflare Pages `https://*.pages.dev` or custom domain).
+    pub allowed_web_origins: Option<Vec<String>>,
 }
 
 /// Response returned by `POST /api/v1/admin/remote-access/apply-tailscale`.
@@ -192,7 +199,7 @@ pub fn save_settings(
     Ok(())
 }
 
-/// Applies persisted canonical Hub URL into `AppState` when booting.
+/// Applies persisted canonical Hub URL and web CORS origins into `AppState` when booting.
 pub fn apply_saved_settings_to_state(state: &AppState) {
     let env_public = std::env::var("UMH_PUBLIC_URL")
         .ok()
@@ -205,7 +212,56 @@ pub fn apply_saved_settings_to_state(state: &AppState) {
                 }
             }
         }
+        if !settings.allowed_web_origins.is_empty() {
+            if let Ok(mut guard) = state.allowed_web_origins.write() {
+                for origin in settings.allowed_web_origins {
+                    if !guard.iter().any(|o| o.eq_ignore_ascii_case(&origin)) {
+                        guard.push(origin);
+                    }
+                }
+            }
+        }
     }
+}
+
+/// Checks if an HTTP `Origin` header matches configured CORS patterns or Cloudflare Pages (`https://*.pages.dev`).
+pub fn is_web_origin_permitted(origin: &str, allowed_patterns: &[String]) -> bool {
+    let clean = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
+
+    for pattern in allowed_patterns {
+        let p = pattern.trim().trim_end_matches('/').to_ascii_lowercase();
+        if p == "*" || p == clean {
+            return true;
+        }
+        if let Some(rest) = p.strip_prefix("https://*.") {
+            if let Some(host) = clean.strip_prefix("https://") {
+                if !host.contains('/') && (host == rest || host.ends_with(&format!(".{rest}"))) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    let allow_cf_pages = std::env::var("UMH_ALLOW_CLOUDFLARE_PAGES")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true);
+    if allow_cf_pages {
+        if let Some(host) = clean.strip_prefix("https://") {
+            let host_only = host.split(':').next().unwrap_or(host);
+            if !host_only.contains('/')
+                && !host_only.contains('@')
+                && host_only.ends_with(".pages.dev")
+                && host_only.len() > ".pages.dev".len()
+            {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 fn parse_port(bind_addr: &str) -> u16 {
@@ -402,6 +458,12 @@ pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatu
         );
     }
 
+    let allowed_web_origins = state
+        .allowed_web_origins
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
     RemoteAccessStatus {
         canonical_url,
         preferred_mode,
@@ -413,6 +475,7 @@ pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatu
         relay_enabled: relay_cfg.0,
         relay_url: relay_cfg.1,
         recommended_client_url,
+        allowed_web_origins,
         setup_steps,
     }
 }
@@ -433,14 +496,33 @@ pub async fn update_remote_access(
 ) -> Result<Json<RemoteAccessStatus>, ApiErrorResponse> {
     let normalized = normalize_hub_url(&req.public_url)?;
     let now = now_epoch_secs();
-    let settings = RemoteAccessSettings {
-        public_url: Some(normalized.clone()),
-        preferred_mode: req.preferred_mode.clone(),
-        updated_at_epoch_secs: now,
+    let mut existing = load_settings(&state.data_dir).unwrap_or_default();
+    let updated_origins = if let Some(origins) = req.allowed_web_origins {
+        origins
+            .into_iter()
+            .map(|o| o.trim().trim_end_matches('/').to_string())
+            .filter(|o| !o.is_empty())
+            .collect::<Vec<_>>()
+    } else {
+        existing.allowed_web_origins
     };
-    save_settings(&state.data_dir, &settings)?;
+    existing.public_url = Some(normalized.clone());
+    existing.preferred_mode = req.preferred_mode.clone().or(existing.preferred_mode);
+    existing.allowed_web_origins = updated_origins.clone();
+    existing.updated_at_epoch_secs = now;
+
+    save_settings(&state.data_dir, &existing)?;
     if let Ok(mut guard) = state.federation_advertise_url.write() {
         *guard = normalized.clone();
+    }
+    if !updated_origins.is_empty() {
+        if let Ok(mut guard) = state.allowed_web_origins.write() {
+            for o in updated_origins {
+                if !guard.iter().any(|cur| cur.eq_ignore_ascii_case(&o)) {
+                    guard.push(o);
+                }
+            }
+        }
     }
 
     record_admin_audit_persisted(
@@ -476,14 +558,11 @@ pub async fn apply_tailscale_serve(
             if let Some(dns) = tail.dns_name.clone() {
                 if tail.https_certs_enabled {
                     let https_url = format!("https://{dns}");
-                    let _ = save_settings(
-                        &state.data_dir,
-                        &RemoteAccessSettings {
-                            public_url: Some(https_url.clone()),
-                            preferred_mode: Some("tailscale".to_string()),
-                            updated_at_epoch_secs: now_epoch_secs(),
-                        },
-                    );
+                    let mut existing = load_settings(&state.data_dir).unwrap_or_default();
+                    existing.public_url = Some(https_url.clone());
+                    existing.preferred_mode = Some("tailscale".to_string());
+                    existing.updated_at_epoch_secs = now_epoch_secs();
+                    let _ = save_settings(&state.data_dir, &existing);
                     if let Ok(mut guard) = state.federation_advertise_url.write() {
                         *guard = https_url;
                     }

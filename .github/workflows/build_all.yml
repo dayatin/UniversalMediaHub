@@ -168,11 +168,25 @@ jobs:
 
       - name: Build Android Mobile APK
         working-directory: apps/mobile
-        run: flutter build apk --release
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+        run: |
+          DEFINES=""
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          flutter build apk --release $DEFINES
 
       - name: Build Android TV APK
         working-directory: apps/tv
-        run: flutter build apk --release
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+        run: |
+          DEFINES=""
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          flutter build apk --release $DEFINES
 
       - name: Stage Android Packages
         run: |
@@ -212,7 +226,15 @@ jobs:
 
       - name: Build Windows Desktop
         working-directory: apps/desktop
-        run: flutter build windows --release
+        shell: bash
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+        run: |
+          DEFINES=""
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          flutter build windows --release $DEFINES
 
       - name: Package Windows Desktop Bundle
         shell: bash
@@ -268,7 +290,14 @@ jobs:
 
       - name: Build Linux Desktop
         working-directory: apps/desktop
-        run: flutter build linux --release
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+        run: |
+          DEFINES=""
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          flutter build linux --release $DEFINES
 
       - name: Package Linux Desktop Bundle
         run: |

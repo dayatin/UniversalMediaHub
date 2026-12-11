@@ -47,6 +47,37 @@ class WebSocketClient {
 		}
 	}
 
+	/**
+	 * Re-targets WebSocket connections when the Web UI connects from Cloudflare Pages
+	 * (or another static host) to a remote UMH Hub API base URL.
+	 */
+	public setApiBaseUrl(apiBaseUrl: string) {
+		const trimmed = apiBaseUrl.trim().replace(/\/+$/, '');
+		let nextWsUrl: string;
+		if (!trimmed) {
+			if (typeof window !== 'undefined') {
+				const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+				nextWsUrl = `${protocol}//${window.location.host}/api/v1/ws`;
+			} else {
+				nextWsUrl = 'ws://127.0.0.1:8080/api/v1/ws';
+			}
+		} else if (trimmed.startsWith('https://')) {
+			nextWsUrl = `wss://${trimmed.slice('https://'.length)}/api/v1/ws`;
+		} else if (trimmed.startsWith('http://')) {
+			nextWsUrl = `ws://${trimmed.slice('http://'.length)}/api/v1/ws`;
+		} else {
+			nextWsUrl = `wss://${trimmed}/api/v1/ws`;
+		}
+
+		if (this.url !== nextWsUrl) {
+			this.url = nextWsUrl;
+			if (this.ws) {
+				this.disconnect(false);
+				this.connect();
+			}
+		}
+	}
+
 	public getStatus(): WsConnectionStatus {
 		return { ...this.status };
 	}

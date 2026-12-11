@@ -147,5 +147,38 @@ void main() {
       expect(invalid.url, isNull);
       expect(invalid.code, isNull);
     });
+
+    test('auto-discovers default Cloudflare Hub when no override exists and resets cleanly', () async {
+      final cache = InMemoryOfflineCacheRepository();
+      final container = ProviderContainer(
+        overrides: [
+          cacheRepositoryProvider.overrideWithValue(cache),
+          cloudflareDiscoveryFnProvider.overrideWithValue(
+            () async => 'https://cf-hub.yourdomain.com',
+          ),
+          serverProbeFnProvider.overrideWithValue(
+            (_) async => const ServerProbeResult(isReachable: true, latencyMs: 11),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1. Fresh boot without saved override discovers Cloudflare default
+      final initialUrl = await container.read(serverConnectionProvider.notifier).initialize();
+      expect(initialUrl, 'https://cf-hub.yourdomain.com');
+      expect(container.read(serverConnectionProvider).isUsingOverride, isFalse);
+
+      // 2. Explicit user override persists and wins over discovery
+      await container
+          .read(serverConnectionProvider.notifier)
+          .saveServerUrl('192.168.0.111:8080');
+      expect(container.read(serverConnectionProvider).serverUrl, 'http://192.168.0.111:8080');
+      expect(container.read(serverConnectionProvider).isUsingOverride, isTrue);
+
+      // 3. Reset clears override and restores discovered default Cloudflare Hub
+      await container.read(serverConnectionProvider.notifier).resetToDefault();
+      expect(container.read(serverConnectionProvider).serverUrl, 'https://cf-hub.yourdomain.com');
+      expect(container.read(serverConnectionProvider).isUsingOverride, isFalse);
+    });
   });
 }

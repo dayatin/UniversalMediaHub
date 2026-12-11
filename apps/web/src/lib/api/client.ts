@@ -4,6 +4,25 @@
  */
 
 import type { ApiErrorResponse, TokenPair } from '$lib/types/auth';
+import { wsClient } from './ws';
+
+const HUB_URL_STORAGE_KEY = 'umh_hub_api_url';
+
+export function normalizeHubApiUrl(raw: string): string {
+	const trimmed = raw.trim().replace(/\/+$/, '');
+	if (!trimmed) return '';
+	if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+		return trimmed;
+	}
+	const hostOnly = trimmed.split('/')[0].split(':')[0].toLowerCase();
+	const isLocal =
+		hostOnly === 'localhost' ||
+		hostOnly.startsWith('127.') ||
+		hostOnly.startsWith('192.168.') ||
+		hostOnly.startsWith('10.') ||
+		hostOnly.endsWith('.local');
+	return `${isLocal ? 'http' : 'https'}://${trimmed}`;
+}
 
 export class ApiClientError extends Error {
 	code: string;
@@ -28,9 +47,104 @@ class ApiClient {
 	private isRefreshing = false;
 	private refreshQueue: Array<(token: string | null) => void> = [];
 	private tokenListeners: TokenRefreshListener[] = [];
+	private discoveryPromise: Promise<string> | null = null;
 
 	constructor(baseUrl = '') {
 		this.baseUrl = baseUrl.replace(/\/$/, '');
+	}
+
+	/**
+	 * Sets the target Hub API base URL at runtime (e.g. from Cloudflare Pages UI to a remote/Tailscale Hub)
+	 * and updates WebSocket transport simultaneously.
+	 */
+	public setBaseUrl(rawUrl: string, persist = true) {
+		const normalized = normalizeHubApiUrl(rawUrl);
+		this.baseUrl = normalized;
+		if (persist && typeof window !== 'undefined') {
+			if (normalized) {
+				window.localStorage.setItem(HUB_URL_STORAGE_KEY, normalized);
+			} else {
+				window.localStorage.removeItem(HUB_URL_STORAGE_KEY);
+			}
+		}
+		wsClient.setApiBaseUrl(normalized);
+	}
+
+	/**
+	 * Clears any local override and re-runs discovery from `/umh-config.json` / same-origin.
+	 */
+	public async resetToDefaultOrigin(): Promise<string> {
+		if (typeof window !== 'undefined') {
+			window.localStorage.removeItem(HUB_URL_STORAGE_KEY);
+		}
+		this.baseUrl = '';
+		this.discoveryPromise = null;
+		wsClient.setApiBaseUrl('');
+		return this.initializeHubConnection();
+	}
+
+	/**
+	 * Auto-discovers the active Hub API endpoint when loaded from a static host (Cloudflare Pages)
+	 * vs directly from `umh-host`, honoring `?hub=...` query overrides and saved `localStorage`.
+	 */
+	public async initializeHubConnection(): Promise<string> {
+		if (typeof window === 'undefined') return this.baseUrl;
+		if (this.discoveryPromise) return this.discoveryPromise;
+
+		this.discoveryPromise = (async () => {
+			// 1. Explicit URL query override (?hub=https://...)
+			try {
+				const params = new URLSearchParams(window.location.search);
+				const queryHub = params.get('hub');
+				if (queryHub && queryHub.trim()) {
+					this.setBaseUrl(queryHub, true);
+					return this.baseUrl;
+				}
+			} catch {
+				// Ignore malformed URL query
+			}
+
+			// 2. Saved browser override in localStorage
+			const saved = window.localStorage.getItem(HUB_URL_STORAGE_KEY);
+			if (saved && saved.trim()) {
+				this.setBaseUrl(saved, false);
+				return this.baseUrl;
+			}
+
+			// 3. Check if current origin serves UMH API directly (same-origin umh-host mode)
+			try {
+				const res = await fetch('/api/v1/system/ping', {
+					headers: { Accept: 'application/json' }
+				});
+				const ct = res.headers.get('content-type') || '';
+				if (res.ok && ct.includes('application/json')) {
+					this.setBaseUrl('', false);
+					return '';
+				}
+			} catch {
+				// Same-origin API unreachable; check static Cloudflare discovery manifest
+			}
+
+			// 4. Static Cloudflare Pages discovery manifest (`/umh-config.json`)
+			try {
+				const cfgRes = await fetch('/umh-config.json', {
+					headers: { Accept: 'application/json' }
+				});
+				if (cfgRes.ok) {
+					const cfg = (await cfgRes.json()) as { default_api_url?: string };
+					if (cfg.default_api_url && cfg.default_api_url.trim()) {
+						this.setBaseUrl(cfg.default_api_url, false);
+						return this.baseUrl;
+					}
+				}
+			} catch {
+				// Fallback to relative origin
+			}
+
+			return this.baseUrl;
+		})();
+
+		return this.discoveryPromise;
 	}
 
 	public setTokens(tokens: { accessToken: string | null; refreshToken: string | null }) {

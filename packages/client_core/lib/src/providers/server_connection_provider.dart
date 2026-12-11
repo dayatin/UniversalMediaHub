@@ -1,17 +1,55 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'providers.dart';
 
-/// Compile-time override for pre-configured domain builds:
-/// `flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://media.yourdomain.com`
+/// Compile-time override for pre-configured default Cloudflare / Hub domain builds:
+/// `flutter build apk --release --dart-define=UMH_DEFAULT_SERVER_URL=https://api.yourdomain.com`
 const String kCompiledDefaultServerUrl = String.fromEnvironment(
   'UMH_DEFAULT_SERVER_URL',
   defaultValue: 'http://127.0.0.1:8080',
 );
 
-/// Offline SQLite / KV key storing the user's configured Hub URL across restarts.
+/// Optional Cloudflare Pages `/umh-config.json` discovery endpoint baked into builds:
+/// `--dart-define=UMH_DISCOVERY_CONFIG_URL=https://universal-media-hub.pages.dev/umh-config.json`
+const String kCompiledCloudflareDiscoveryUrl = String.fromEnvironment(
+  'UMH_DISCOVERY_CONFIG_URL',
+  defaultValue: '',
+);
+
+/// Offline SQLite / KV key storing the user's configured Hub URL override across restarts.
 const String kServerUrlCacheKey = 'umh_server_url';
+
+/// Signature for discovering a default Hub backend URL from Cloudflare `/umh-config.json`.
+typedef CloudflareDiscoveryFn = Future<String?> Function();
+
+Future<String?> defaultCloudflareDiscovery() async {
+  if (kCompiledCloudflareDiscoveryUrl.trim().isEmpty) return null;
+  final client = http.Client();
+  try {
+    final uri = Uri.tryParse(kCompiledCloudflareDiscoveryUrl.trim());
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) return null;
+    final res = await client.get(uri).timeout(const Duration(seconds: 3));
+    if (res.statusCode < 200 || res.statusCode >= 300) return null;
+    final decoded = jsonDecode(res.body);
+    if (decoded is Map<String, dynamic>) {
+      final rawApi = decoded['default_api_url'] as String?;
+      if (rawApi != null && rawApi.trim().isNotEmpty) {
+        return normalizeServerUrl(rawApi);
+      }
+    }
+    return null;
+  } catch (_) {
+    return null;
+  } finally {
+    client.close();
+  }
+}
+
+/// Overridable provider for Cloudflare Pages `/umh-config.json` auto-discovery.
+final cloudflareDiscoveryFnProvider =
+    Provider<CloudflareDiscoveryFn>((ref) => defaultCloudflareDiscovery);
 
 /// Signature for probing whether a UMH Hub base URI is reachable.
 typedef ServerProbeFn = Future<ServerProbeResult> Function(Uri baseUri);
@@ -159,6 +197,7 @@ class ServerConnectionState {
   final String serverUrl;
   final bool isInitialized;
   final bool isTesting;
+  final bool isUsingOverride;
   final bool? isReachable;
   final int? latencyMs;
   final String? statusMessage;
@@ -168,6 +207,7 @@ class ServerConnectionState {
     required this.serverUrl,
     this.isInitialized = false,
     this.isTesting = false,
+    this.isUsingOverride = false,
     this.isReachable,
     this.latencyMs,
     this.statusMessage,
@@ -185,6 +225,7 @@ class ServerConnectionState {
     String? serverUrl,
     bool? isInitialized,
     bool? isTesting,
+    bool? isUsingOverride,
     bool? isReachable,
     bool clearReachable = false,
     int? latencyMs,
@@ -198,6 +239,7 @@ class ServerConnectionState {
       serverUrl: serverUrl ?? this.serverUrl,
       isInitialized: isInitialized ?? this.isInitialized,
       isTesting: isTesting ?? this.isTesting,
+      isUsingOverride: isUsingOverride ?? this.isUsingOverride,
       isReachable: clearReachable ? null : (isReachable ?? this.isReachable),
       latencyMs: clearLatency ? null : (latencyMs ?? this.latencyMs),
       statusMessage: clearStatus ? null : (statusMessage ?? this.statusMessage),
@@ -206,7 +248,8 @@ class ServerConnectionState {
   }
 }
 
-/// Manages the persistent UMH Hub domain URL across restarts for Mobile, TV, and Desktop.
+/// Manages persistent UMH Hub domain configuration, Cloudflare auto-discovery,
+/// and user overrides across restarts for Mobile, TV, and Desktop.
 class ServerConnectionNotifier extends Notifier<ServerConnectionState> {
   @override
   ServerConnectionState build() {
@@ -215,7 +258,8 @@ class ServerConnectionNotifier extends Notifier<ServerConnectionState> {
     );
   }
 
-  /// Loads any saved Hub domain from offline storage and applies it to `ApiClient`.
+  /// Loads any saved user override first; otherwise auto-discovers the default
+  /// Cloudflare domain (via `UMH_DISCOVERY_CONFIG_URL` -> `UMH_DEFAULT_SERVER_URL`).
   Future<String> initialize() async {
     try {
       final cache = ref.read(cacheRepositoryProvider);
@@ -227,22 +271,44 @@ class ServerConnectionNotifier extends Notifier<ServerConnectionState> {
         state = state.copyWith(
           serverUrl: normalized,
           isInitialized: true,
-          statusMessage: 'Saved domain loaded',
+          isUsingOverride: true,
+          statusMessage: 'Saved override loaded',
           clearError: true,
         );
         return normalized;
       }
     } catch (_) {
-      // Fall back to default compiled URL if cache lookup fails.
+      // Fall through to Cloudflare auto-discovery / compiled default.
     }
 
-    final fallback = state.serverUrl;
-    ref.read(apiClientProvider).updateBaseUrl(fallback);
-    state = state.copyWith(isInitialized: true);
-    return fallback;
+    final discovered = await _discoverDefaultUrl();
+    ref.read(apiClientProvider).updateBaseUrl(discovered.url);
+    state = state.copyWith(
+      serverUrl: discovered.url,
+      isInitialized: true,
+      isUsingOverride: false,
+      statusMessage: discovered.fromManifest
+          ? 'Discovered default Cloudflare hub'
+          : 'Using default hub (${discovered.url})',
+      clearError: true,
+    );
+    return discovered.url;
   }
 
-  /// Normalizes, persists, updates `ApiClient`, and optionally tests reachability of `rawUrl`.
+  Future<({String url, bool fromManifest})> _discoverDefaultUrl() async {
+    try {
+      final discoveryFn = ref.read(cloudflareDiscoveryFnProvider);
+      final discovered = await discoveryFn();
+      if (discovered != null && discovered.trim().isNotEmpty) {
+        return (url: normalizeServerUrl(discovered), fromManifest: true);
+      }
+    } catch (_) {
+      // Fall back safely to compiled default URL.
+    }
+    return (url: normalizeServerUrl(kCompiledDefaultServerUrl), fromManifest: false);
+  }
+
+  /// Normalizes, persists an explicit override, updates `ApiClient`, and tests reachability.
   Future<bool> saveServerUrl(String rawUrl, {bool testReachability = true}) async {
     late final String normalized;
     try {
@@ -258,6 +324,7 @@ class ServerConnectionNotifier extends Notifier<ServerConnectionState> {
     state = state.copyWith(
       serverUrl: normalized,
       isTesting: testReachability,
+      isUsingOverride: true,
       clearError: true,
       statusMessage: 'Saving domain $normalized...',
     );
@@ -291,17 +358,20 @@ class ServerConnectionNotifier extends Notifier<ServerConnectionState> {
     return result.isReachable;
   }
 
-  /// Clears any saved domain override and reverts to `kCompiledDefaultServerUrl`.
+  /// Clears any saved override and re-discovers the default Cloudflare/compiled Hub URL.
   Future<void> resetToDefault() async {
     final cache = ref.read(cacheRepositoryProvider);
     await cache.init();
     await cache.remove(kServerUrlCacheKey);
-    final defaultUrl = normalizeServerUrl(kCompiledDefaultServerUrl);
-    ref.read(apiClientProvider).updateBaseUrl(defaultUrl);
+    final discovered = await _discoverDefaultUrl();
+    ref.read(apiClientProvider).updateBaseUrl(discovered.url);
     state = ServerConnectionState(
-      serverUrl: defaultUrl,
+      serverUrl: discovered.url,
       isInitialized: true,
-      statusMessage: 'Reset to default ($defaultUrl)',
+      isUsingOverride: false,
+      statusMessage: discovered.fromManifest
+          ? 'Reset to discovered default (${discovered.url})'
+          : 'Reset to default (${discovered.url})',
     );
   }
 }

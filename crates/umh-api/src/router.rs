@@ -63,13 +63,15 @@ async fn security_headers_middleware(
 
 /// Builds and configures the master Axum application router with all routes and middlewares.
 pub fn build_router(state: AppState) -> Router {
-    // 1. Configure CORS
-    let cors = if state
+    // 1. Configure CORS (supports runtime Cloudflare Pages & custom web origins + Range media playback)
+    let dynamic_origins = state.allowed_web_origins.clone();
+    let wildcard_star = state
         .config
         .cors_allowed_origins
         .iter()
-        .any(|origin| origin == "*")
-    {
+        .any(|origin| origin == "*");
+
+    let cors = if wildcard_star {
         CorsLayer::new()
             .allow_origin(Any)
             .allow_methods([
@@ -79,17 +81,30 @@ pub fn build_router(state: AppState) -> Router {
                 Method::DELETE,
                 Method::OPTIONS,
             ])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                header::RANGE,
+            ])
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+                header::CONTENT_LENGTH,
+            ])
     } else {
-        let origins: Vec<axum::http::HeaderValue> = state
-            .config
-            .cors_allowed_origins
-            .iter()
-            .filter_map(|o| o.parse().ok())
-            .collect();
-
         CorsLayer::new()
-            .allow_origin(origins)
+            .allow_origin(tower_http::cors::AllowOrigin::predicate(
+                move |origin, _parts| {
+                    let Ok(origin_str) = origin.to_str() else {
+                        return false;
+                    };
+                    let guard = dynamic_origins
+                        .read()
+                        .unwrap_or_else(|p| p.into_inner());
+                    remote_access::is_web_origin_permitted(origin_str, &guard)
+                },
+            ))
             .allow_methods([
                 Method::GET,
                 Method::POST,
@@ -97,7 +112,17 @@ pub fn build_router(state: AppState) -> Router {
                 Method::DELETE,
                 Method::OPTIONS,
             ])
-            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                header::RANGE,
+            ])
+            .expose_headers([
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+                header::CONTENT_LENGTH,
+            ])
             .allow_credentials(true)
     };
 

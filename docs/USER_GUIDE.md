@@ -78,6 +78,7 @@ Clients (**Phone, Tablet, TV, Browser, Desktop**) always connect only to your **
    Then open **Storage Studio → Federation → Pair Remote Node** on your Primary Hub and paste the endpoint + pair token (mutual Ed25519 verification). Your Primary Hub automatically proxies byte-range (`HTTP 206`) media streams and remote files from that laptop under your **same Primary Hub domain**—no reverse proxy is needed on the storage laptop.
 4. **Remote Nodes Behind CGNAT / Firewalls:** Deploy `umh-relay` on a public server and launch `umh-host --relay umh-relay://<VPS-IP>:9090` to open an automatic `X25519 + ChaCha20-Poly1305` outbound tunnel.
 5. **Phones & Tablets Contributing Photos:** Mobile devices do not run background server daemons; enable **Background Photo Auto-Backup** in the Mobile App (**Profile**) or upload files via **Files** so they sync securely into your Hub storage.
+6. **Cloud Storage (Cloudflare R2 Free 10 GB / S3 / Google Drive / OneDrive / WebDAV):** Mount cloud buckets via `rclone mount` or WebDAV onto the Hub host (`Z:\Cloud` on Windows or `/mnt/cloud` on Linux), then click **Browse Folders** in **Storage Studio → + Enroll Storage Root** and pick `NetworkShare`. See **Cloud Storage (R2 / S3 / Drive)** inside the Storage Onboarding Guide.
 
 ---
 

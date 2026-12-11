@@ -58,6 +58,7 @@ export interface RemoteAccessStatus {
 	relay_enabled: boolean;
 	relay_url?: string | null;
 	recommended_client_url: string;
+	allowed_web_origins?: string[];
 	setup_steps: string[];
 }
 

@@ -1,0 +1,5 @@
+{
+  "default_api_url": "",
+  "cloudflare_web_url": "",
+  "notes": "Set default_api_url via UMH_DEFAULT_API_URL during Cloudflare Pages build so browsers & native apps discover your default Hub backend automatically."
+}

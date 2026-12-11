@@ -162,6 +162,8 @@ pub struct AppState {
     /// Short-lived 5-minute single-use Quick-Connect codes for zero-password TV/mobile pairing.
     pub quick_connect_codes:
         Arc<RwLock<HashMap<String, crate::routes::pairing::QuickConnectCodeRecord>>>,
+    /// Dynamic CORS origins (initialized from config + persisted `remote_access.json` Cloudflare/Web origins).
+    pub allowed_web_origins: Arc<RwLock<Vec<String>>>,
 }
 
 impl AppState {
@@ -209,6 +211,7 @@ impl AppState {
             default_advertise_url.clone(),
         ));
 
+        let initial_cors = config.cors_allowed_origins.clone();
         Self {
             config,
             start_time: Instant::now(),
@@ -277,6 +280,7 @@ impl AppState {
                 crate::routes::relay::RelayTunnelEndpointConfig::default(),
             )),
             quick_connect_codes: Arc::new(RwLock::new(HashMap::new())),
+            allowed_web_origins: Arc::new(RwLock::new(initial_cors)),
         }
     }
 

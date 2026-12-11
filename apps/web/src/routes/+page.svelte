@@ -13,6 +13,7 @@
 	import BootstrapWizard from '$lib/components/auth/BootstrapWizard.svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import { auth } from '$lib/stores/auth.svelte';
+	import { api } from '$lib/api/client';
 	import { playerStore } from '$lib/stores/player.svelte';
 
 	// Svelte 5 Runes
@@ -24,7 +25,10 @@
 
 	// On mount initialization & two-way URL hash synchronization
 	$effect(() => {
-		auth.init();
+		void (async () => {
+			await api.initializeHubConnection();
+			await auth.init();
+		})();
 
 		const validTabs = ['media', 'storage', 'files', 'platform', 'admin'];
 		const syncTabFromHash = () => {

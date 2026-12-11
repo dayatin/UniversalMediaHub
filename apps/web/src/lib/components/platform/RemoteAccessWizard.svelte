@@ -18,6 +18,7 @@
 
 	let status = $state<RemoteAccessStatus | null>(null);
 	let domainInput = $state('');
+	let webOriginsInput = $state('');
 	let isLoading = $state(false);
 	let isSaving = $state(false);
 	let isApplyingTailscale = $state(false);
@@ -36,6 +37,7 @@
 			const res = await systemApi.getRemoteAccess();
 			status = res;
 			domainInput = res.canonical_url;
+			webOriginsInput = (res.allowed_web_origins ?? []).join(', ');
 		} catch (err: any) {
 			feedbackMessage = err?.message || 'Unable to inspect remote access diagnostics';
 		} finally {
@@ -52,9 +54,18 @@
 		isSaving = true;
 		feedbackMessage = null;
 		try {
-			const updated = await systemApi.updateRemoteAccess(target, preferredMode);
+			const origins = webOriginsInput
+				.split(',')
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const updated = await systemApi.updateRemoteAccess(
+				target,
+				preferredMode,
+				origins.length > 0 ? origins : undefined
+			);
 			status = updated;
 			domainInput = updated.canonical_url;
+			webOriginsInput = (updated.allowed_web_origins ?? []).join(', ');
 			toast.info('Hub Domain Saved', `Pairing QR codes & apps now target ${updated.canonical_url}`);
 		} catch (err: any) {
 			feedbackMessage = err?.message || 'Failed saving canonical Hub domain';
@@ -149,6 +160,15 @@
 					Save Canonical Domain
 				</Button>
 			</div>
+
+			<Input
+				label="Allowed Cloudflare Pages / Custom Web Origins (CORS)"
+				placeholder="https://universalmediahub.pages.dev, https://*.pages.dev"
+				bind:value={webOriginsInput}
+			/>
+			<span class="text-[11px] text-ink-muted">
+				HTTPS <code class="font-mono text-accent">https://*.pages.dev</code> origins are permitted automatically for Cloudflare Pages free-tier hosting. Add any custom Cloudflare domain above.
+			</span>
 
 			<!-- Quick Select Detected Endpoints -->
 			<div class="flex flex-wrap items-center gap-1.5 text-[11px]">

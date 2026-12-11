@@ -195,24 +195,48 @@ class _ServerConnectDialogState extends ConsumerState<_ServerConnectDialog> {
                 onChanged: _handleConnectLinkChanged,
                 decoration: const InputDecoration(
                   labelText: 'Server Domain or URL',
-                  hintText: 'https://daya.tail393c57.ts.net',
+                  hintText: 'https://media.yourdomain.com',
                   border: OutlineInputBorder(),
                   prefixIcon: Icon(Icons.language),
                 ),
               ),
               const SizedBox(height: 10),
-              OutlinedButton.icon(
-                onPressed: (_isSubmitting || connState.isTesting)
-                    ? null
-                    : _saveAndTestOnly,
-                icon: (connState.isTesting && _isSubmitting)
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.network_check, size: 16),
-                label: const Text('Save & Test Domain'),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: (_isSubmitting || connState.isTesting)
+                          ? null
+                          : _saveAndTestOnly,
+                      icon: (connState.isTesting && _isSubmitting)
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.network_check, size: 16),
+                      label: const Text('Save & Test Domain'),
+                    ),
+                  ),
+                  if (connState.isUsingOverride) ...[
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: _isSubmitting
+                          ? null
+                          : () async {
+                              await ref.read(serverConnectionProvider.notifier).resetToDefault();
+                              final resetState = ref.read(serverConnectionProvider);
+                              if (!mounted) return;
+                              setState(() {
+                                _urlController.text = resetState.serverUrl;
+                                _localSuccess = true;
+                                _localMessage = resetState.statusMessage;
+                              });
+                            },
+                      child: const Text('Reset Default'),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 14),
               const Divider(),
