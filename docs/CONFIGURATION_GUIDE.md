@@ -121,28 +121,26 @@ This resolved canonical URL is embedded automatically inside generated Quick-Con
 ### C. Native Flutter App Configuration (`apps/mobile`, `apps/tv`, `apps/desktop`)
 - **Runtime Persistence (`packages/client_core`):** Entering a domain in **Hub Domain & Sign In** (or Desktop **Settings**) normalizes bare hostnames (`media.yourdomain.com` → `https://media.yourdomain.com`; LAN/localhost/CGNAT IPs → `http://...`), persists the URL in local SQLite (`umh_server_url`), updates `ApiClient` live without clearing active tokens, and restores it before auth/media initialization on every launch.
 - **Quick-Connect Deep-Link URI:** Clients accept `umh://connect?url=<ENCODED_HUB_URL>&code=<XXXX-XXXX>` directly inside the **Hub Domain & Sign In** dialog to configure both domain and authentication in one step.
-- **Compile-Time Default Override:** Pass `--dart-define=UMH_DEFAULT_SERVER_URL=<URL>` and optional Cloudflare manifest URL `--dart-define=UMH_DISCOVERY_CONFIG_URL=https://<project>.pages.dev/umh-config.json` when building custom APKs/desktop binaries (also injected automatically by `.github/workflows/build_all.yml` from repository variables `UMH_DEFAULT_SERVER_URL` and `UMH_DISCOVERY_CONFIG_URL`):
+- **Compile-Time Default Override:** Pass `--dart-define=UMH_DEFAULT_SERVER_URL=<URL>` and optional Cloudflare manifest URL `--dart-define=UMH_DISCOVERY_CONFIG_URL=https://<project>.pages.dev/umh-config.json` when building custom APKs/desktop binaries (`.github/workflows/build_all.yml` injects `vars.UMH_DEFAULT_SERVER_URL` automatically and defaults `UMH_DISCOVERY_CONFIG_URL` to `https://umh-<owner>.pages.dev/umh-config.json`):
   ```bash
   flutter build apk --release \
     --dart-define=UMH_DEFAULT_SERVER_URL=https://api.yourdomain.com \
-    --dart-define=UMH_DISCOVERY_CONFIG_URL=https://universal-media-hub.pages.dev/umh-config.json
+    --dart-define=UMH_DISCOVERY_CONFIG_URL=https://umh-<owner>.pages.dev/umh-config.json
   ```
 
 ### E. GitHub Actions → Cloudflare Free-Tier Deployment (`.github/workflows/deploy_cloudflare.yml`)
-Deploy the UMH Web SPA automatically from GitHub to **Cloudflare Pages Free Tier** (`unlimited bandwidth` / free SSL) paired with a free **Cloudflare Argo Tunnel** for your home PC/NAS backend (plus optional **Cloudflare R2 Free 10 GB** cloud storage):
-1. Add GitHub Repository Secrets: `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-2. Add optional GitHub Repository Variables:
-   - `CLOUDFLARE_PAGES_PROJECT` (default: `universal-media-hub`)
-   - `UMH_DEFAULT_SERVER_URL` (e.g., `https://api.yourdomain.com` pointing at your `cloudflared` tunnel)
-   - `UMH_DISCOVERY_CONFIG_URL` (e.g., `https://universal-media-hub.pages.dev/umh-config.json`)
-3. Push to `master`/`main` — `.github/workflows/deploy_cloudflare.yml` builds `apps/web/build`, writes `/umh-config.json`, and publishes to Cloudflare Pages automatically. On your home Hub backend, `https://*.pages.dev` CORS + HTTP `206` Range streaming are enabled by default (disable via `UMH_ALLOW_CLOUDFLARE_PAGES=0` or customize `allowed_web_origins` in **Apps & Hub → Remote Access & Single-Domain Setup**).
+Deploy the UMH Web SPA automatically from GitHub to **Cloudflare Pages Free Tier** (`unlimited bandwidth` / free SSL) paired with **Tailscale HTTPS (`tailscale serve --bg 8080`)** or a free **Cloudflare Tunnel (`cloudflared`)** for your home PC/NAS backend (plus optional **Cloudflare R2 Free 10 GB** cloud storage):
+1. Add GitHub Repository Secrets: `CLOUDFLARE_API_TOKEN` (**Account → Cloudflare Pages → Edit**) and `CLOUDFLARE_ACCOUNT_ID`.
+2. Add GitHub Repository Variables:
+   - `UMH_DEFAULT_SERVER_URL` (e.g., `https://<node>.<tailnet>.ts.net` or `https://api.yourdomain.com`)
+   - Optional: `CLOUDFLARE_PAGES_PROJECT` (default: `umh-<github_owner>`) and `UMH_DISCOVERY_CONFIG_URL`
+3. Push changes under `apps/web/**` (or run **Actions → Deploy Web UI to Cloudflare Pages (Free Tier) → Run workflow**) — `.github/workflows/deploy_cloudflare.yml` builds `apps/web/build`, writes `/umh-config.json`, and publishes to Cloudflare Pages automatically. On your home Hub backend, `https://*.pages.dev` CORS, Chromium Private Network Access (`Access-Control-Allow-Private-Network: true`), and HTTP `206` Range streaming are enabled by default (disable via `UMH_ALLOW_CLOUDFLARE_PAGES=0` or customize `allowed_web_origins` in **Apps & Hub → Remote Access & Single-Domain Setup**).
 
 ### D. Windows & Tailscale Host Checklist
-- Run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) in an **Administrator PowerShell** to:
-  1. Set machine-wide `UMH_BIND_ADDR=0.0.0.0:8080`,
-  2. Open Windows Firewall inbound TCP port `8080`,
-  3. Enable `tailscale serve --bg 8080` when **HTTPS Certificates** are enabled on your tailnet (or display the Tailscale DNS settings URL), and
-  4. Optionally register auto-start via [install_service.ps1](../packaging/services/windows/install_service.ps1).
+- Run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) (add `-WaitForTailscale` on first setup to open `https://login.tailscale.com/admin/dns` and wait until HTTPS Certificates are enabled, and optionally `-CloudflarePagesUrl https://umh-<owner>.pages.dev`):
+  1. Sets user-level `UMH_BIND_ADDR=0.0.0.0:8080` and registers automatic sign-in startup in `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\UniversalMediaHub` (no Administrator prompt needed),
+  2. When run as **Administrator**, also sets machine-wide `UMH_BIND_ADDR`, opens Windows Firewall inbound TCP port `8080`, and with `-InstallService` installs a Windows Service via [install_service.ps1](../packaging/services/windows/install_service.ps1),
+  3. Enables `tailscale serve --bg 8080` automatically when **HTTPS Certificates** are active (and `umh-host` re-applies it automatically on boot unless `UMH_AUTO_TAILSCALE=0`).
 - Disable automatic host sleep in **Windows Settings → System → Power & battery** when streaming remotely while away.
 
 ---

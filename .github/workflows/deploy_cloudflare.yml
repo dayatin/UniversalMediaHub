@@ -104,6 +104,7 @@ jobs:
           echo "### Cloudflare Pages Deployment Complete" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Project:** \`${PROJECT_LOWER}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **URL:** \`https://${PROJECT_LOWER}.pages.dev\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Default Hub API URL:** \`${DEFAULT_API_URL:-<none set; users connect via ?hub= or Sign-In dialog>}\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deployment Status Summary
         if: env.HAS_CF_CREDS != 'true'
