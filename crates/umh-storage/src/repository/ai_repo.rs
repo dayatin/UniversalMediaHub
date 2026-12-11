@@ -22,8 +22,10 @@ pub fn encode_f32_blob(vec: &[f32]) -> Vec<u8> {
 /// Decodes little-endian bytes back into an `f32` vector.
 #[must_use]
 pub fn decode_f32_blob(blob: &[u8]) -> Vec<f32> {
-    blob.chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+    blob.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect()
 }
 

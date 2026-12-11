@@ -71,7 +71,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/pairing/redeem", post(redeem_enrollment_ticket))
         .route("/pairing/quick-connect", post(create_quick_connect_code))
-        .route("/pairing/quick-connect/claim", post(claim_quick_connect_code))
+        .route(
+            "/pairing/quick-connect/claim",
+            post(claim_quick_connect_code),
+        )
         .route("/devices", get(list_enrolled_devices))
         .route("/devices/{device_id}", get(get_enrolled_device))
         .route("/devices/{device_id}", delete(revoke_enrolled_device))
@@ -983,7 +986,7 @@ pub async fn claim_quick_connect_code(
         .ok_or_else(|| ApiErrorResponse::not_found("Assigned account not found"))?;
 
     let dev_key_bytes = rand::random::<[u8; 32]>();
-    let device_id = format!("dev_qc_{}", &hex::encode(&dev_key_bytes[..8]));
+    let device_id = format!("dev_qc_{}", hex::encode(&dev_key_bytes[..8]));
     let visual_fp = compute_visual_fingerprint(&dev_key_bytes);
     let device_name = req
         .device_name

@@ -147,8 +147,8 @@ fn parse_tensor_proto(buf: &[u8]) -> Result<(String, OnnxTensor)> {
             }
             (4, 2) => {
                 let s = read_bytes(buf, &mut pos)?;
-                for chunk in s.chunks_exact(4) {
-                    float_data.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                for chunk in s.as_chunks::<4>().0 {
+                    float_data.push(f32::from_le_bytes(*chunk));
                 }
             }
             (8, 2) => {
@@ -163,8 +163,8 @@ fn parse_tensor_proto(buf: &[u8]) -> Result<(String, OnnxTensor)> {
 
     if float_data.is_empty() {
         if let Some(raw) = raw_data {
-            for chunk in raw.chunks_exact(4) {
-                float_data.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            for chunk in raw.as_chunks::<4>().0 {
+                float_data.push(f32::from_le_bytes(*chunk));
             }
         }
     }

@@ -381,7 +381,7 @@ pub fn analyze_photo_rgb(
         let mut top_b = 0.0f64;
         let mut top_r = 0.0f64;
         let top_n = (top_row_end / 3).max(1) as f64;
-        for c in rgb_pixels[..top_row_end].chunks_exact(3) {
+        for c in rgb_pixels[..top_row_end].as_chunks::<3>().0 {
             top_r += f64::from(c[0]) / 255.0;
             top_b += f64::from(c[2]) / 255.0;
         }
@@ -393,7 +393,7 @@ pub fn analyze_photo_rgb(
         let mut bot_b = 0.0f64;
         let bot_slice = &rgb_pixels[bot_row_start..];
         let bot_n = (bot_slice.len() / 3).max(1) as f64;
-        for c in bot_slice.chunks_exact(3) {
+        for c in bot_slice.as_chunks::<3>().0 {
             bot_r += f64::from(c[0]) / 255.0;
             bot_g += f64::from(c[1]) / 255.0;
             bot_b += f64::from(c[2]) / 255.0;

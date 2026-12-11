@@ -492,7 +492,10 @@ fn build_host_root_shortcuts() -> Vec<HostBrowseEntry> {
         let canon = umh_storage::containment::clean_canonicalize(&candidate).unwrap_or(candidate);
         let is_forbidden = umh_storage::containment::is_forbidden_system_path(&canon);
         let path_str = canon.to_string_lossy().into_owned();
-        if !entries.iter().any(|e: &HostBrowseEntry| e.path.eq_ignore_ascii_case(&path_str)) {
+        if !entries
+            .iter()
+            .any(|e: &HostBrowseEntry| e.path.eq_ignore_ascii_case(&path_str))
+        {
             entries.push(HostBrowseEntry {
                 name: label,
                 path: path_str,
@@ -522,7 +525,14 @@ fn build_host_root_shortcuts() -> Vec<HostBrowseEntry> {
     {
         if let Ok(home) = std::env::var("HOME") {
             let base = PathBuf::from(home);
-            for folder in ["Videos", "Movies", "Pictures", "Music", "Documents", "Downloads"] {
+            for folder in [
+                "Videos",
+                "Movies",
+                "Pictures",
+                "Music",
+                "Documents",
+                "Downloads",
+            ] {
                 push_if_dir(format!("Home {folder}"), base.join(folder), true);
             }
             push_if_dir("Home Folder".to_string(), base, true);
@@ -602,9 +612,7 @@ pub async fn browse_host_directories(
     entries.sort_by_key(|a| a.name.to_lowercase());
 
     let can_enroll_current = !umh_storage::containment::is_forbidden_system_path(&canonical);
-    let parent_path = canonical
-        .parent()
-        .map(|p| p.to_string_lossy().into_owned());
+    let parent_path = canonical.parent().map(|p| p.to_string_lossy().into_owned());
 
     Ok(Json(HostBrowseResponse {
         current_path: Some(canonical.to_string_lossy().into_owned()),

@@ -71,7 +71,7 @@ pub fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
     }
 
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for group in bytes.chunks_exact(4) {
+    for group in bytes.as_chunks::<4>().0 {
         let pad = usize::from(group[2] == b'=') + usize::from(group[3] == b'=');
         let c0 = u32::from(val(group[0])?);
         let c1 = u32::from(val(group[1])?);

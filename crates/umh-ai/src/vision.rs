@@ -277,7 +277,7 @@ impl VisionClassifier {
         // Dominant color bins (8 quadrants)
         let mut color_bins = [0usize; 8];
 
-        for chunk in rgb_pixels[..expected_len].chunks_exact(3) {
+        for chunk in rgb_pixels[..expected_len].as_chunks::<3>().0 {
             let r = chunk[0];
             let g = chunk[1];
             let b = chunk[2];

@@ -126,9 +126,7 @@ fn now_epoch_secs() -> u64 {
 pub fn normalize_hub_url(raw: &str) -> Result<String, ApiErrorResponse> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
-        return Err(ApiErrorResponse::bad_request(
-            "Hub URL cannot be empty",
-        ));
+        return Err(ApiErrorResponse::bad_request("Hub URL cannot be empty"));
     }
     let candidate = if trimmed.contains("://") {
         trimmed.to_string()
@@ -284,7 +282,9 @@ fn detect_lan_ipv4() -> Option<String> {
 }
 
 async fn run_tailscale_json(args: &[&str]) -> Result<serde_json::Value, String> {
-    let fut = tokio::process::Command::new("tailscale").args(args).output();
+    let fut = tokio::process::Command::new("tailscale")
+        .args(args)
+        .output();
     let out = tokio::time::timeout(Duration::from_secs(2), fut)
         .await
         .map_err(|_| "tailscale command timed out".to_string())?
@@ -297,8 +297,7 @@ async fn run_tailscale_json(args: &[&str]) -> Result<serde_json::Value, String> 
             err
         });
     }
-    serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("Invalid tailscale JSON output: {e}"))
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid tailscale JSON output: {e}"))
 }
 
 async fn probe_tailscale(port: u16) -> TailscaleDiagnostics {
@@ -349,19 +348,20 @@ async fn probe_tailscale(port: u16) -> TailscaleDiagnostics {
         })
         .unwrap_or_default();
 
-    let serve_val = run_tailscale_json(&["serve", "status", "--json"]).await.ok();
+    let serve_val = run_tailscale_json(&["serve", "status", "--json"])
+        .await
+        .ok();
     let serve_active = serve_val
         .as_ref()
         .map(|v| {
             let serialized = v.to_string();
-            serialized.contains(&format!(":{port}")) || serialized.contains(&format!("127.0.0.1:{port}"))
+            serialized.contains(&format!(":{port}"))
+                || serialized.contains(&format!("127.0.0.1:{port}"))
         })
         .unwrap_or(false);
 
     let recommended_url = dns_name.as_ref().map(|host| {
-        if https_certs_enabled && serve_active {
-            format!("https://{host}")
-        } else if https_certs_enabled {
+        if https_certs_enabled {
             format!("https://{host}")
         } else {
             format!("http://{host}:{port}")
@@ -386,8 +386,7 @@ async fn probe_tailscale(port: u16) -> TailscaleDiagnostics {
 pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatus {
     let bind_addr = state.config.bind_addr.clone();
     let port = parse_port(&bind_addr);
-    let is_lan_exposed =
-        bind_addr.starts_with("0.0.0.0:") || !bind_addr.starts_with("127.0.0.1:");
+    let is_lan_exposed = bind_addr.starts_with("0.0.0.0:") || !bind_addr.starts_with("127.0.0.1:");
     let localhost_url = format!("http://127.0.0.1:{port}");
     let lan_url = detect_lan_ipv4().map(|ip| format!("http://{ip}:{port}"));
 
@@ -632,5 +631,8 @@ pub fn router() -> Router<AppState> {
 pub fn admin_router() -> Router<AppState> {
     Router::new()
         .route("/remote-access", put(update_remote_access))
-        .route("/remote-access/apply-tailscale", post(apply_tailscale_serve))
+        .route(
+            "/remote-access/apply-tailscale",
+            post(apply_tailscale_serve),
+        )
 }

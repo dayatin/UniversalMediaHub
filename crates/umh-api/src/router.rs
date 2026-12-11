@@ -99,9 +99,7 @@ pub fn build_router(state: AppState) -> Router {
                     let Ok(origin_str) = origin.to_str() else {
                         return false;
                     };
-                    let guard = dynamic_origins
-                        .read()
-                        .unwrap_or_else(|p| p.into_inner());
+                    let guard = dynamic_origins.read().unwrap_or_else(|p| p.into_inner());
                     remote_access::is_web_origin_permitted(origin_str, &guard)
                 },
             ))
@@ -150,7 +148,10 @@ pub fn build_router(state: AppState) -> Router {
         .merge(pairing::router())
         .merge(casting::router())
         .merge(metrics::router())
-        .nest("/admin", admin::router().merge(remote_access::admin_router()))
+        .nest(
+            "/admin",
+            admin::router().merge(remote_access::admin_router()),
+        )
         .layer(timeout_layer);
 
     let api_v1 = Router::new()
