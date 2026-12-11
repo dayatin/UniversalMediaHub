@@ -23,6 +23,33 @@ async fn not_found_handler() -> impl IntoResponse {
     ApiErrorResponse::not_found("Requested API endpoint not found")
 }
 
+/// Appends `Access-Control-Allow-Private-Network: true` on permitted CORS preflights
+/// so Chromium browsers on public HTTPS origins (e.g. Cloudflare Pages) can reach
+/// Tailscale (`100.64.0.0/10`) or LAN (`192.168.x.x` / `127.0.0.1`) Hub endpoints.
+async fn private_network_access_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let wants_private_network = req
+        .headers()
+        .get("access-control-request-private-network")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+
+    let mut response = next.run(req).await;
+    if wants_private_network
+        && response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    {
+        response.headers_mut().insert(
+            header::HeaderName::from_static("access-control-allow-private-network"),
+            header::HeaderValue::from_static("true"),
+        );
+    }
+    response
+}
+
 /// Injects enterprise security hardening response headers across all HTTP endpoints (`NFR-SEC-001`).
 async fn security_headers_middleware(
     req: axum::extract::Request,
@@ -176,7 +203,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(docs::router())
         .nest("/api/v1", api_v1)
         .fallback(crate::assets::static_asset_handler)
-        // Middlewares applied from outside in
+        // Middlewares applied from inside out (later `.layer(...)` wraps earlier ones)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::telemetry::http_telemetry_middleware,
@@ -184,6 +211,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .layer(cors)
+        .layer(axum::middleware::from_fn(private_network_access_middleware))
         .layer(RequestBodyLimitLayer::new(
             state.config.max_request_body_bytes,
         ))

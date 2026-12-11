@@ -260,4 +260,64 @@ async fn cloudflare_pages_and_custom_web_origins_are_permitted_by_cors() {
         &configured
     ));
     assert!(!is_web_origin_permitted("https://other.org", &configured));
+
+    // 3. Chromium Private Network Access preflight from Cloudflare Pages receives PNA allowance,
+    // while untrusted origins do not (using explicit origin predicate, not wildcard `*`).
+    let mut restricted_cfg = ApiServerConfig::test_config();
+    restricted_cfg.cors_allowed_origins = vec!["http://localhost:8080".to_string()];
+    let pna_dir = TestTempDir::new();
+    let pna_state = AppState::new(restricted_cfg, DeviceIdentityKeypair::generate(), None)
+        .with_data_dir(pna_dir.path());
+    let app = build_router(pna_state);
+    let pna_allow = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api/v1/system/ping")
+                .header("Origin", "https://umh-dayatin.pages.dev")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Private-Network", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pna_allow.status(), StatusCode::OK);
+    assert_eq!(
+        pna_allow
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://umh-dayatin.pages.dev")
+    );
+    assert_eq!(
+        pna_allow
+            .headers()
+            .get("access-control-allow-private-network")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    let pna_deny = app
+        .oneshot(
+            Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/api/v1/system/ping")
+                .header("Origin", "https://evil.example.com")
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Private-Network", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(pna_deny
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
+    assert!(pna_deny
+        .headers()
+        .get("access-control-allow-private-network")
+        .is_none());
 }

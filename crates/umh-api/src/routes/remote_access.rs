@@ -325,6 +325,12 @@ async fn probe_tailscale(port: u16) -> TailscaleDiagnostics {
         .map(|s| s.trim_end_matches('.').to_string())
         .filter(|s| !s.is_empty());
 
+    let node_id = status_val["Self"]["ID"].as_str().map(ToString::to_string);
+    let admin_dns_url = if let Some(ref id) = node_id {
+        format!("https://login.tailscale.com/f/serve?node={id}")
+    } else {
+        admin_dns_url
+    };
     let tailscale_ip = status_val["Self"]["TailscaleIPs"]
         .as_array()
         .and_then(|arr| {
@@ -442,13 +448,14 @@ pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatu
     if tailscale.installed && tailscale.running {
         if !tailscale.https_certs_enabled {
             setup_steps.push(
-                "Enable HTTPS Certificates in Tailscale Admin Console (`https://login.tailscale.com/admin/dns`) so your constant `https://*.ts.net` domain works without ports."
+                "Enable MagicDNS + HTTPS Certificates in Tailscale Admin Console (`https://login.tailscale.com/admin/dns`) so your constant `https://*.ts.net` domain works without ports."
                     .to_string(),
             );
         }
         if !tailscale.serve_active {
             setup_steps.push(format!(
-                "Click 'Enable Tailscale HTTPS' or run `tailscale serve --bg {port}` as Administrator on this PC."
+                "Authorize Tailscale Serve (`{}`) and run `tailscale serve --bg {port}` on this PC.",
+                tailscale.admin_dns_url
             ));
         }
     } else if !canonical_url.starts_with("https://") {
@@ -549,6 +556,7 @@ pub async fn apply_tailscale_serve(
 
     let fut = tokio::process::Command::new("tailscale")
         .args(["serve", "--bg", &port_str])
+        .stdin(std::process::Stdio::null())
         .output();
 
     let (applied, message) = match tokio::time::timeout(Duration::from_secs(5), fut).await {
