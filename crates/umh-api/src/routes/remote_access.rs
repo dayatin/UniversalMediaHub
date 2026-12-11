@@ -325,12 +325,6 @@ async fn probe_tailscale(port: u16) -> TailscaleDiagnostics {
         .map(|s| s.trim_end_matches('.').to_string())
         .filter(|s| !s.is_empty());
 
-    let node_id = status_val["Self"]["ID"].as_str().map(ToString::to_string);
-    let admin_dns_url = if let Some(ref id) = node_id {
-        format!("https://login.tailscale.com/f/serve?node={id}")
-    } else {
-        admin_dns_url
-    };
     let tailscale_ip = status_val["Self"]["TailscaleIPs"]
         .as_array()
         .and_then(|arr| {
@@ -454,7 +448,7 @@ pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatu
         }
         if !tailscale.serve_active {
             setup_steps.push(format!(
-                "Authorize Tailscale Serve (`{}`) and run `tailscale serve --bg {port}` on this PC.",
+                "Click 'Enable Tailscale HTTPS' or run `tailscale serve --bg {port}` on this PC after enabling HTTPS Certificates (`{}`).",
                 tailscale.admin_dns_url
             ));
         }

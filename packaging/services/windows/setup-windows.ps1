@@ -93,19 +93,18 @@ if ($tsCmd) {
     try {
         $tsJson = & tailscale status --json | ConvertFrom-Json
         $dnsName = ($tsJson.Self.DNSName -replace '\.$', '')
-        $nodeId = $tsJson.Self.ID
+        $tailnetName = $tsJson.CurrentTailnet.Name
         $tsIp = ($tsJson.Self.TailscaleIPs | Where-Object { $_ -like "*.*" } | Select-Object -First 1)
         $hasHttpsCerts = ($tsJson.CertDomains -and $tsJson.CertDomains.Count -gt 0)
 
-        Write-Host "  -> Tailscale Detected: Node='$dnsName', IP='$tsIp', HTTPS_Certs=$hasHttpsCerts" -ForegroundColor Cyan
+        Write-Host "  -> Tailscale Detected: Tailnet='$tailnetName', Node='$dnsName', IP='$tsIp', HTTPS_Certs=$hasHttpsCerts" -ForegroundColor Cyan
         if ($isAdmin) {
             & tailscale up --accept-dns=true 2>$null | Out-Null
         }
 
         if (-not $hasHttpsCerts -and $WaitForTailscale) {
-            Write-Host "  -> Opening Tailscale DNS & Serve approval links in browser; waiting up to 120s ..." -ForegroundColor Yellow
+            Write-Host "  -> Opening Tailscale DNS Admin in browser (sign in as '$tailnetName' and enable 'HTTPS Certificates'); waiting up to 120s ..." -ForegroundColor Yellow
             Start-Process "https://login.tailscale.com/admin/dns"
-            if ($nodeId) { Start-Process "https://login.tailscale.com/f/serve?node=$nodeId" }
             for ($w = 0; $w -lt 40; $w++) {
                 Start-Sleep -Seconds 3
                 $tsJson = & tailscale status --json | ConvertFrom-Json
@@ -126,14 +125,12 @@ if ($tsCmd) {
             }
             Write-Host "  -> Constant Domain Ready: $recommendedUrl (exit $($p.ExitCode))" -ForegroundColor Green
         } elseif ($dnsName) {
-            Write-Warning "Tailscale HTTPS Certificates / Serve are not enabled yet on your tailnet."
-            Write-Host "  1. Enable HTTPS Certificates: https://login.tailscale.com/admin/dns" -ForegroundColor Yellow
-            if ($nodeId) {
-                Write-Host "  2. Enable Serve for this PC: https://login.tailscale.com/f/serve?node=$nodeId" -ForegroundColor Yellow
-            }
+            Write-Warning "Tailscale HTTPS Certificates are not enabled yet on tailnet '$tailnetName'."
+            Write-Host "  1. Open https://login.tailscale.com/admin/dns while signed in as '$tailnetName'" -ForegroundColor Yellow
+            Write-Host "  2. Enable 'MagicDNS' and 'HTTPS Certificates' (scroll to the bottom of the DNS page)." -ForegroundColor Yellow
             Write-Host "  3. Re-run with -WaitForTailscale (or run: tailscale serve --bg $Port) for https://$dnsName" -ForegroundColor Yellow
             if ($tsIp) {
-                Write-Host "  4. Immediate Tailscale HTTP URL: http://${tsIp}:$Port" -ForegroundColor Cyan
+                Write-Host "  4. Immediate Tailscale HTTP URL (Mobile/TV/Desktop): http://${tsIp}:$Port" -ForegroundColor Cyan
             }
         }
     } catch {

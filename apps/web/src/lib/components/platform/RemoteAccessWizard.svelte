@@ -265,22 +265,12 @@
 					<div class="flex flex-wrap items-center gap-2 pt-1">
 						{#if !status.tailscale.https_certs_enabled}
 							<a
-								href="https://login.tailscale.com/admin/dns"
+								href={status.tailscale.admin_dns_url}
 								target="_blank"
 								rel="noopener noreferrer"
 								class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25"
 							>
 								1. Enable HTTPS Certs ↗
-							</a>
-						{/if}
-						{#if !status.tailscale.serve_active}
-							<a
-								href={status.tailscale.admin_dns_url}
-								target="_blank"
-								rel="noopener noreferrer"
-								class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25"
-							>
-								Approve Tailscale Serve ↗
 							</a>
 						{/if}
 						<Button
