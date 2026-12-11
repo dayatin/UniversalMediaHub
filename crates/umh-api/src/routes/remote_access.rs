@@ -545,12 +545,10 @@ pub async fn update_remote_access(
     Ok(Json(collect_remote_access_status(&state).await))
 }
 
-/// Attempts to configure `tailscale serve --bg <port>` automatically (`POST /api/v1/admin/remote-access/apply-tailscale`).
-pub async fn apply_tailscale_serve(
-    State(state): State<AppState>,
-    super_admin: RequireSuperAdmin,
-) -> Result<Json<ApplyTailscaleResponse>, ApiErrorResponse> {
-    let port = parse_port(&state.config.bind_addr);
+async fn execute_tailscale_serve(
+    state: &AppState,
+    port: u16,
+) -> (bool, String, String, TailscaleDiagnostics) {
     let port_str = port.to_string();
     let cmd_preview = format!("tailscale serve --bg {port}");
 
@@ -576,15 +574,6 @@ pub async fn apply_tailscale_serve(
                     }
                 }
             }
-            record_admin_audit_persisted(
-                &state,
-                &super_admin.0,
-                AuditEventType::StorageRootModified,
-                "urn:umh:system:tailscale-serve",
-                AuditOutcome::Success,
-                &format!("{{\"command\":\"{cmd_preview}\"}}"),
-            )
-            .await;
             (
                 true,
                 if stdout.is_empty() {
@@ -617,9 +606,71 @@ pub async fn apply_tailscale_serve(
         ),
         Err(_) => (
             false,
-            format!("Timed out waiting for Tailscale. Check HTTPS Certificates in Tailscale Admin or run `{cmd_preview}` in an Administrator terminal."),
+            format!("Timed out waiting for Tailscale. Approve Serve & HTTPS Certificates in Tailscale Admin, then run `{cmd_preview}`."),
         ),
     };
+
+    let tail = probe_tailscale(port).await;
+    (applied, cmd_preview, message, tail)
+}
+
+/// Automatically enables `tailscale serve --bg <port>` on host boot when Tailscale is running
+/// with HTTPS Certificates already enabled (opt out via `UMH_AUTO_TAILSCALE=0`).
+pub async fn auto_configure_tailscale_on_boot(state: &AppState) {
+    let auto_enabled = std::env::var("UMH_AUTO_TAILSCALE")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true);
+    if !auto_enabled {
+        return;
+    }
+
+    let port = parse_port(&state.config.bind_addr);
+    let tail = probe_tailscale(port).await;
+    if !tail.installed || !tail.running {
+        return;
+    }
+
+    if tail.https_certs_enabled && !tail.serve_active {
+        let (applied, _cmd, msg, refreshed) = execute_tailscale_serve(state, port).await;
+        if applied {
+            tracing::info!(
+                url = ?refreshed.recommended_url,
+                "Auto-configured Tailscale HTTPS proxy on boot: {}",
+                msg
+            );
+        } else {
+            tracing::warn!("Tailscale boot auto-serve skipped: {}", msg);
+        }
+    } else if !tail.https_certs_enabled || !tail.serve_active {
+        tracing::info!(
+            dns_name = ?tail.dns_name,
+            https_certs = tail.https_certs_enabled,
+            serve_active = tail.serve_active,
+            serve_approval_url = %tail.admin_dns_url,
+            "Tailscale detected on host; enable HTTPS Certs (https://login.tailscale.com/admin/dns) & Serve ({}) for zero-config HTTPS domain",
+            tail.admin_dns_url
+        );
+    }
+}
+
+/// Attempts to configure `tailscale serve --bg <port>` automatically (`POST /api/v1/admin/remote-access/apply-tailscale`).
+pub async fn apply_tailscale_serve(
+    State(state): State<AppState>,
+    super_admin: RequireSuperAdmin,
+) -> Result<Json<ApplyTailscaleResponse>, ApiErrorResponse> {
+    let port = parse_port(&state.config.bind_addr);
+    let (applied, cmd_preview, message, _) = execute_tailscale_serve(&state, port).await;
+    if applied {
+        record_admin_audit_persisted(
+            &state,
+            &super_admin.0,
+            AuditEventType::StorageRootModified,
+            "urn:umh:system:tailscale-serve",
+            AuditOutcome::Success,
+            &format!("{{\"command\":\"{cmd_preview}\"}}"),
+        )
+        .await;
+    }
 
     let status = collect_remote_access_status(&state).await;
     Ok(Json(ApplyTailscaleResponse {

@@ -101,6 +101,17 @@
 			toast.info('Copied', value);
 		}
 	}
+
+	let cloudflareLaunchUrl = $derived.by(() => {
+		const hubTarget = (status?.recommended_client_url ?? domainInput ?? '').trim();
+		const cfOrigin =
+			(status?.allowed_web_origins ?? []).find((o) => o.includes('.pages.dev')) ||
+			(typeof window !== 'undefined' && window.location.hostname.endsWith('.pages.dev')
+				? window.location.origin
+				: '');
+		if (!hubTarget || !cfOrigin) return '';
+		return `${cfOrigin.replace(/\/+$/, '')}/?hub=${encodeURIComponent(hubTarget)}`;
+	});
 </script>
 
 <Card class="p-5 flex flex-col gap-4 border-edge bg-surface">
@@ -254,12 +265,22 @@
 					<div class="flex flex-wrap items-center gap-2 pt-1">
 						{#if !status.tailscale.https_certs_enabled}
 							<a
-								href={status.tailscale.admin_dns_url}
+								href="https://login.tailscale.com/admin/dns"
 								target="_blank"
 								rel="noopener noreferrer"
 								class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25"
 							>
 								1. Enable HTTPS Certs ↗
+							</a>
+						{/if}
+						{#if !status.tailscale.serve_active}
+							<a
+								href={status.tailscale.admin_dns_url}
+								target="_blank"
+								rel="noopener noreferrer"
+								class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25"
+							>
+								Approve Tailscale Serve ↗
 							</a>
 						{/if}
 						<Button
@@ -271,6 +292,18 @@
 							{status.tailscale.serve_active ? 'Re-Apply Tailscale Serve' : '2. Enable Tailscale HTTPS'}
 						</Button>
 					</div>
+					{#if cloudflareLaunchUrl}
+						<div class="mt-1.5 flex items-center justify-between gap-2 bg-surface px-2.5 py-1.5 rounded-lg border border-edge">
+							<span class="font-mono text-[10px] text-ink-secondary truncate">{cloudflareLaunchUrl}</span>
+							<button
+								type="button"
+								class="text-[11px] font-semibold text-accent underline flex-shrink-0"
+								onclick={() => copyText(cloudflareLaunchUrl)}
+							>
+								Copy Cloudflare Link
+							</button>
+						</div>
+					{/if}
 				{:else}
 					<div class="text-ink-muted text-[11px]">
 						Install Tailscale on this host + clients, or expose port 8080 via Cloudflare Tunnel (`cloudflared`) / Caddy.

@@ -605,6 +605,11 @@ async fn main() {
         let _ = std::fs::remove_file(&setup_token_path);
     }
 
+    let ts_state = state.clone();
+    tokio::spawn(async move {
+        umh_api::routes::remote_access::auto_configure_tailscale_on_boot(&ts_state).await;
+    });
+
     let server = ApiServer::new(state);
 
     info!("Starting UMH API Server on {}", cli.bind_addr);

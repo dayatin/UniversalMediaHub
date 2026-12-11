@@ -170,22 +170,24 @@ jobs:
         working-directory: apps/mobile
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
-          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
           DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
-          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build apk --release $DEFINES
 
       - name: Build Android TV APK
         working-directory: apps/tv
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
-          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
           DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
-          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build apk --release $DEFINES
 
       - name: Stage Android Packages
@@ -229,11 +231,12 @@ jobs:
         shell: bash
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
-          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
           DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
-          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build windows --release $DEFINES
 
       - name: Package Windows Desktop Bundle
@@ -292,11 +295,12 @@ jobs:
         working-directory: apps/desktop
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
-          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
           DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
-          if [ -n "${UMH_DISCOVERY_CONFIG_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$UMH_DISCOVERY_CONFIG_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build linux --release $DEFINES
 
       - name: Package Linux Desktop Bundle

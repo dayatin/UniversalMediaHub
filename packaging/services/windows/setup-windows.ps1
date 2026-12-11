@@ -14,6 +14,9 @@ param(
     [string]$BinaryPath = "",
     [int]$Port = 8080,
     [switch]$InstallService = $false,
+    [bool]$AutoStart = $true,
+    [switch]$WaitForTailscale = $false,
+    [string]$CloudflarePagesUrl = "",
     [switch]$NoBrowser = $false
 )
 
@@ -47,6 +50,7 @@ if ([string]::IsNullOrWhiteSpace($BinaryPath)) {
 
 $bindAddr = "0.0.0.0:$Port"
 $env:UMH_BIND_ADDR = $bindAddr
+[Environment]::SetEnvironmentVariable("UMH_BIND_ADDR", $bindAddr, "User")
 
 if ($isAdmin) {
     Write-Host "[1/4] Setting machine-wide UMH_BIND_ADDR=$bindAddr ..."
@@ -71,7 +75,13 @@ if ($isAdmin) {
 Write-Host "[3/4] Inspecting Tailscale & LAN connectivity ..."
 $recommendedUrl = "http://127.0.0.1:$Port"
 $lanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
+    Where-Object {
+        $_.IPAddress -notlike "127.*" -and
+        $_.IPAddress -notlike "169.254.*" -and
+        $_.IPAddress -notlike "100.*" -and
+        $_.PrefixOrigin -ne "WellKnown" -and
+        $_.InterfaceAlias -notmatch "vEthernet|WSL|Docker|Hyper-V|Tailscale"
+    } |
     Select-Object -First 1 -ExpandProperty IPAddress)
 if ($lanIp) {
     $recommendedUrl = "http://${lanIp}:$Port"
@@ -83,6 +93,7 @@ if ($tsCmd) {
     try {
         $tsJson = & tailscale status --json | ConvertFrom-Json
         $dnsName = ($tsJson.Self.DNSName -replace '\.$', '')
+        $nodeId = $tsJson.Self.ID
         $tsIp = ($tsJson.Self.TailscaleIPs | Where-Object { $_ -like "*.*" } | Select-Object -First 1)
         $hasHttpsCerts = ($tsJson.CertDomains -and $tsJson.CertDomains.Count -gt 0)
 
@@ -91,21 +102,38 @@ if ($tsCmd) {
             & tailscale up --accept-dns=true 2>$null | Out-Null
         }
 
+        if (-not $hasHttpsCerts -and $WaitForTailscale) {
+            Write-Host "  -> Opening Tailscale DNS & Serve approval links in browser; waiting up to 120s ..." -ForegroundColor Yellow
+            Start-Process "https://login.tailscale.com/admin/dns"
+            if ($nodeId) { Start-Process "https://login.tailscale.com/f/serve?node=$nodeId" }
+            for ($w = 0; $w -lt 40; $w++) {
+                Start-Sleep -Seconds 3
+                $tsJson = & tailscale status --json | ConvertFrom-Json
+                if ($tsJson.CertDomains -and $tsJson.CertDomains.Count -gt 0) {
+                    $hasHttpsCerts = $true
+                    break
+                }
+            }
+        }
+
         if ($hasHttpsCerts -and $dnsName) {
             Write-Host "  -> Configuring constant HTTPS proxy via 'tailscale serve --bg $Port' ..."
-            & tailscale serve --bg $Port
+            $p = Start-Process -FilePath $tsCmd.Source -ArgumentList @("serve", "--bg", "$Port") -NoNewWindow -PassThru -Wait
             $recommendedUrl = "https://$dnsName"
             [Environment]::SetEnvironmentVariable("UMH_PUBLIC_URL", $recommendedUrl, "User")
             if ($isAdmin) {
                 [Environment]::SetEnvironmentVariable("UMH_PUBLIC_URL", $recommendedUrl, "Machine")
             }
-            Write-Host "  -> Constant Domain Ready: $recommendedUrl" -ForegroundColor Green
+            Write-Host "  -> Constant Domain Ready: $recommendedUrl (exit $($p.ExitCode))" -ForegroundColor Green
         } elseif ($dnsName) {
-            Write-Warning "Tailscale HTTPS Certificates are not enabled yet on your tailnet."
-            Write-Host "  1. Open: https://login.tailscale.com/admin/dns and enable HTTPS Certificates." -ForegroundColor Yellow
-            Write-Host "  2. Re-run this script (or run: tailscale serve --bg $Port) for https://$dnsName" -ForegroundColor Yellow
+            Write-Warning "Tailscale HTTPS Certificates / Serve are not enabled yet on your tailnet."
+            Write-Host "  1. Enable HTTPS Certificates: https://login.tailscale.com/admin/dns" -ForegroundColor Yellow
+            if ($nodeId) {
+                Write-Host "  2. Enable Serve for this PC: https://login.tailscale.com/f/serve?node=$nodeId" -ForegroundColor Yellow
+            }
+            Write-Host "  3. Re-run with -WaitForTailscale (or run: tailscale serve --bg $Port) for https://$dnsName" -ForegroundColor Yellow
             if ($tsIp) {
-                Write-Host "  3. Immediate Tailscale HTTP URL: http://${tsIp}:$Port" -ForegroundColor Cyan
+                Write-Host "  4. Immediate Tailscale HTTP URL: http://${tsIp}:$Port" -ForegroundColor Cyan
             }
         }
     } catch {
@@ -115,7 +143,7 @@ if ($tsCmd) {
     Write-Host "  -> Tailscale not found. Use LAN ($recommendedUrl) or Cloudflare Tunnel for remote domain access." -ForegroundColor Yellow
 }
 
-Write-Host "[4/4] Host Daemon Setup ..."
+Write-Host "[4/4] Host Daemon & Auto-Start Setup ..."
 if ($InstallService) {
     if (-not $isAdmin) {
         Write-Error "Cannot install Windows Service without Administrator privileges."
@@ -125,6 +153,22 @@ if ($InstallService) {
     }
     & "$PSScriptRoot\install_service.ps1" -BinaryPath $BinaryPath
 } elseif (-not [string]::IsNullOrWhiteSpace($BinaryPath) -and (Test-Path $BinaryPath)) {
+    if ($AutoStart) {
+        $repoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+        $launchScriptDir = Join-Path $env:APPDATA "UniversalMediaHub"
+        New-Item -ItemType Directory -Force -Path $launchScriptDir | Out-Null
+        $launchScript = Join-Path $launchScriptDir "start-umh-host.ps1"
+        @(
+            "Set-Location -Path `"$repoRoot`""
+            "`$env:UMH_BIND_ADDR = `"$bindAddr`""
+            "Start-Process -FilePath `"$BinaryPath`" -ArgumentList @(`"-b`", `"$bindAddr`", `"--role`", `"Hybrid`") -WindowStyle Hidden"
+        ) | Set-Content -Path $launchScript -Encoding UTF8
+        $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        $cmdLine = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launchScript`""
+        Set-ItemProperty -Path $runKey -Name "UniversalMediaHub" -Value $cmdLine
+        Write-Host "  -> Registered automatic sign-in startup in HKCU Run ('UniversalMediaHub')." -ForegroundColor Green
+    }
+
     $existing = Get-Process -Name "umh-host" -ErrorAction SilentlyContinue
     if (-not $existing) {
         Write-Host "  -> Starting '$BinaryPath' on $bindAddr ..." -ForegroundColor Cyan
@@ -140,7 +184,17 @@ if ($InstallService) {
 Write-Host ""
 Write-Host "Setup complete! Local Setup UI: http://127.0.0.1:$Port" -ForegroundColor Green
 Write-Host "Use this constant URL in Mobile/TV/Desktop apps: $recommendedUrl" -ForegroundColor Cyan
+if (-not [string]::IsNullOrWhiteSpace($CloudflarePagesUrl)) {
+    $cfClean = $CloudflarePagesUrl.TrimEnd('/')
+    $encodedHub = [System.Uri]::EscapeDataString($recommendedUrl)
+    Write-Host "1-Click Cloudflare Web UI Link: ${cfClean}/?hub=${encodedHub}" -ForegroundColor Green
+}
 
 if (-not $NoBrowser) {
-    Start-Process "http://127.0.0.1:$Port"
+    if (-not [string]::IsNullOrWhiteSpace($CloudflarePagesUrl) -and $recommendedUrl.StartsWith("https://")) {
+        $cfClean = $CloudflarePagesUrl.TrimEnd('/')
+        Start-Process "${cfClean}/?hub=$([System.Uri]::EscapeDataString($recommendedUrl))"
+    } else {
+        Start-Process "http://127.0.0.1:$Port"
+    }
 }

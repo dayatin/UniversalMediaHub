@@ -16,7 +16,12 @@
 	let username = $state('');
 	let password = $state('');
 	let errorMessage = $state<string | null>(null);
-	let showServerConfig = $state(false);
+	let showServerConfig = $state(
+		typeof window !== 'undefined' &&
+			!api.getBaseUrl() &&
+			(window.location.hostname.endsWith('.pages.dev') ||
+				window.location.hostname.endsWith('.workers.dev'))
+	);
 	let serverUrlInput = $state(api.getBaseUrl());
 	let serverStatusNote = $state<string | null>(null);
 
@@ -26,18 +31,24 @@
 		}
 	});
 
-	async function handleSaveServerEndpoint() {
+	async function connectToHubUrl(rawUrl: string) {
 		serverStatusNote = null;
 		errorMessage = null;
-		api.setBaseUrl(serverUrlInput, true);
+		api.setBaseUrl(rawUrl, true);
 		serverUrlInput = api.getBaseUrl();
 		try {
 			const status = await authApi.getBootstrapStatus();
 			auth.bootstrapPending = Boolean(status.bootstrap_pending);
 			serverStatusNote = `Connected to ${api.getBaseUrl() || 'current origin'}`;
+			showServerConfig = false;
 		} catch (err: any) {
-			serverStatusNote = err?.message || 'Hub endpoint saved, but probe failed (check Hub URL or CORS)';
+			serverStatusNote =
+				err?.message || 'Hub endpoint saved, but probe failed (ensure umh-host is running and CORS/HTTPS allows access)';
 		}
+	}
+
+	async function handleSaveServerEndpoint() {
+		await connectToHubUrl(serverUrlInput);
 	}
 
 	async function handleSubmit(e: SubmitEvent) {
@@ -54,7 +65,19 @@
 				onSuccess();
 			}
 		} catch (err: any) {
-			errorMessage = err.message || 'Authentication failed. Please verify credentials.';
+			const msg = String(err?.message || '');
+			const isStaticPagesUnlinked =
+				!api.getBaseUrl() &&
+				typeof window !== 'undefined' &&
+				(window.location.hostname.endsWith('.pages.dev') ||
+					window.location.hostname.endsWith('.workers.dev'));
+			if (isStaticPagesUnlinked || msg === 'Unknown server error') {
+				showServerConfig = true;
+				errorMessage =
+					'Cloudflare Web UI is not connected to a running umh-host backend yet. Enter your Hub URL (e.g. Tailscale HTTPS or http://127.0.0.1:8080) above and click Save & Connect Hub.';
+			} else {
+				errorMessage = msg || 'Authentication failed. Please verify credentials.';
+			}
 		}
 	}
 </script>
@@ -88,18 +111,27 @@
 				placeholder="https://api.yourdomain.com or http://127.0.0.1:8080"
 				bind:value={serverUrlInput}
 			/>
-			<div class="flex items-center justify-between gap-2">
-				<button
-					type="button"
-					class="text-[11px] text-ink-muted hover:text-ink underline"
-					onclick={async () => {
-						await api.resetToDefaultOrigin();
-						serverUrlInput = api.getBaseUrl();
-						serverStatusNote = `Reset to default (${serverUrlInput || 'current origin'})`;
-					}}
-				>
-					Reset to Default
-				</button>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				<div class="flex items-center gap-2.5">
+					<button
+						type="button"
+						class="text-[11px] text-accent hover:text-accent-hover underline font-medium"
+						onclick={() => void connectToHubUrl('http://127.0.0.1:8080')}
+					>
+						Use Local PC (127.0.0.1:8080)
+					</button>
+					<button
+						type="button"
+						class="text-[11px] text-ink-muted hover:text-ink underline"
+						onclick={async () => {
+							await api.resetToDefaultOrigin();
+							serverUrlInput = api.getBaseUrl();
+							serverStatusNote = `Reset to default (${serverUrlInput || 'current origin'})`;
+						}}
+					>
+						Reset
+					</button>
+				</div>
 				<Button type="button" variant="secondary" size="sm" onclick={handleSaveServerEndpoint}>
 					Save &amp; Connect Hub
 				</Button>
