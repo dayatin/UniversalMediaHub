@@ -53,10 +53,12 @@ jobs:
         working-directory: apps/web
         run: |
           npm run build
+          PROJECT_LOWER=$(echo "${CF_PROJECT}" | tr '[:upper:]' '[:lower:]')
+          EFFECTIVE_WEB_URL="${CF_WEB_URL:-https://${PROJECT_LOWER}.pages.dev}"
           cat > build/umh-config.json <<EOF
           {
             "default_api_url": "${DEFAULT_API_URL}",
-            "cloudflare_web_url": "${CF_WEB_URL}",
+            "cloudflare_web_url": "${EFFECTIVE_WEB_URL}",
             "updated_at": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
           }
           EOF
