@@ -15,5 +15,12 @@ fn main() {
 </html>"#;
         let _ = std::fs::write(&index_file, fallback);
     }
+    let robots_file = build_dir.join("robots.txt");
+    if !robots_file.exists() {
+        let _ = std::fs::write(
+            &robots_file,
+            "# allow crawling everything by default\nUser-agent: *\nDisallow:\n",
+        );
+    }
     println!("cargo:rerun-if-changed=../../apps/web/build");
 }

@@ -74,23 +74,31 @@ jobs:
           PROJECT_LOWER=$(echo "${CF_PROJECT}" | tr '[:upper:]' '[:lower:]')
           echo "Target Cloudflare Pages project: ${PROJECT_LOWER}"
 
-          echo "Checking Pages projects access..."
-          npx --yes wrangler@4 pages project list || {
-            echo "::error::Failed to list Cloudflare Pages projects. Verify CLOUDFLARE_API_TOKEN has 'Account -> Cloudflare Pages -> Edit' AND 'Account -> Account Settings -> Read' permissions, and verify CLOUDFLARE_ACCOUNT_ID."
-            exit 1
-          }
+          echo "Checking Wrangler identity & account..."
+          npx --yes wrangler@4 whoami || true
 
-          CREATE_OUT=$(npx --yes wrangler@4 pages project create "${PROJECT_LOWER}" --production-branch=master 2>&1) || {
-            echo "${CREATE_OUT}"
-            if ! echo "${CREATE_OUT}" | grep -qiE "already exists|8000018|in use"; then
-              echo "::error::Could not create Pages project '${PROJECT_LOWER}'."
-              exit 1
-            fi
-          }
+          echo "Ensuring Cloudflare Pages project '${PROJECT_LOWER}' exists..."
+          set +e
+          CREATE_OUT=$(npx --yes wrangler@4 pages project create "${PROJECT_LOWER}" --production-branch=master 2>&1)
+          CREATE_RC=$?
+          set -e
+          echo "${CREATE_OUT}"
+          if [ "${CREATE_RC}" -ne 0 ] && ! echo "${CREATE_OUT}" | grep -qiE "already exists|8000018|in use|already have a project"; then
+            echo "::warning::Project create step returned status ${CREATE_RC}; attempting direct deploy anyway in case project already exists."
+          fi
 
           echo "Deploying apps/web/build to Cloudflare Pages..."
+          set +e
           DEPLOY_OUT=$(npx --yes wrangler@4 pages deploy build --project-name="${PROJECT_LOWER}" --branch="${GITHUB_REF_NAME}" --commit-dirty=true 2>&1)
+          DEPLOY_RC=$?
+          set -e
           echo "${DEPLOY_OUT}"
+          if [ "${DEPLOY_RC}" -ne 0 ]; then
+            echo "### Cloudflare Pages Deployment Failed" >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Project:** \`${PROJECT_LOWER}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Check \`CLOUDFLARE_API_TOKEN\` ('Account -> Cloudflare Pages -> Edit' & 'Account -> Account Settings -> Read') and \`CLOUDFLARE_ACCOUNT_ID\`." >> "$GITHUB_STEP_SUMMARY"
+            exit "${DEPLOY_RC}"
+          fi
           echo "### Cloudflare Pages Deployment Complete" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Project:** \`${PROJECT_LOWER}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **URL:** \`https://${PROJECT_LOWER}.pages.dev\`" >> "$GITHUB_STEP_SUMMARY"

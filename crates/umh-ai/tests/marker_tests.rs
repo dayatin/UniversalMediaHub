@@ -355,33 +355,23 @@ fn test_photo_clustering_by_embedding() {
     let playback_active = Arc::new(AtomicBool::new(false));
     let classifier = VisionClassifier::new(config, playback_active).unwrap();
 
+    let fill_rgb = |buf: &mut [u8], rgb: [u8; 3]| {
+        for chunk in buf.as_chunks_mut::<3>().0 {
+            *chunk = rgb;
+        }
+    };
+
     // Scene A: Sky Blue (2 images: 200x200 with minor variance)
     let mut sky1 = vec![0u8; 200 * 200 * 3];
     let mut sky2 = vec![0u8; 200 * 200 * 3];
-    for chunk in sky1.chunks_exact_mut(3) {
-        chunk[0] = 100;
-        chunk[1] = 160;
-        chunk[2] = 240;
-    }
-    for chunk in sky2.chunks_exact_mut(3) {
-        chunk[0] = 102;
-        chunk[1] = 162;
-        chunk[2] = 238;
-    }
+    fill_rgb(&mut sky1, [100, 160, 240]);
+    fill_rgb(&mut sky2, [102, 162, 238]);
 
     // Scene B: Forest Green (2 images: 200x200 with minor variance)
     let mut green1 = vec![0u8; 200 * 200 * 3];
     let mut green2 = vec![0u8; 200 * 200 * 3];
-    for chunk in green1.chunks_exact_mut(3) {
-        chunk[0] = 40;
-        chunk[1] = 180;
-        chunk[2] = 50;
-    }
-    for chunk in green2.chunks_exact_mut(3) {
-        chunk[0] = 42;
-        chunk[1] = 178;
-        chunk[2] = 52;
-    }
+    fill_rgb(&mut green1, [40, 180, 50]);
+    fill_rgb(&mut green2, [42, 178, 52]);
 
     let a1 = classifier.analyze_rgb(&sky1, 200, 200).unwrap();
     let a2 = classifier.analyze_rgb(&sky2, 200, 200).unwrap();
