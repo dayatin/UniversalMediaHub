@@ -27,6 +27,7 @@ jobs:
       CF_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'universal-media-hub' }}
       DEFAULT_API_URL: ${{ inputs.default_api_url || vars.UMH_DEFAULT_SERVER_URL || '' }}
       CF_WEB_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || '' }}
+      HAS_CF_CREDS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,20 +62,23 @@ jobs:
           EOF
           cat build/umh-config.json
 
-      - name: Publish to Cloudflare Pages (Wrangler Free Tier)
+      - name: Ensure Cloudflare Pages Project Exists
         if: env.HAS_CF_CREDS == 'true'
         env:
-          HAS_CF_CREDS: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@latest pages project create "${CF_PROJECT}" --production-branch=master || true
+
+      - name: Publish to Cloudflare Pages (Wrangler Free Tier)
+        if: env.HAS_CF_CREDS == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy apps/web/build --project-name=${{ env.CF_PROJECT }}
+          command: pages deploy apps/web/build --project-name=${{ env.CF_PROJECT }} --branch=${{ github.ref_name }}
 
       - name: Deployment Status Summary
-        if: secrets.CLOUDFLARE_API_TOKEN == '' || secrets.CLOUDFLARE_ACCOUNT_ID == ''
+        if: env.HAS_CF_CREDS != 'true'
         run: |
           echo "### Cloudflare Pages Build Ready (Secrets Not Yet Configured)" >> "$GITHUB_STEP_SUMMARY"
           echo "Static SPA built cleanly into \`apps/web/build\` with \`umh-config.json\`." >> "$GITHUB_STEP_SUMMARY"
