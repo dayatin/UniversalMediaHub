@@ -230,13 +230,17 @@ async fn remote_access_saves_canonical_domain_and_quick_connect_claims_once() {
 async fn cloudflare_pages_and_custom_web_origins_are_permitted_by_cors() {
     use umh_api::routes::remote_access::is_web_origin_permitted;
 
-    // 1. Default Cloudflare Pages previews and production domains are allowed cleanly over HTTPS
+    // 1. Default Cloudflare Pages & Workers Static Assets domains are allowed cleanly over HTTPS
     assert!(is_web_origin_permitted(
         "https://universal-media-hub.pages.dev",
         &[]
     ));
     assert!(is_web_origin_permitted(
         "https://abc123.universal-media-hub.pages.dev/",
+        &[]
+    ));
+    assert!(is_web_origin_permitted(
+        "https://universal-media-hub.dayatin.workers.dev",
         &[]
     ));
     assert!(!is_web_origin_permitted("https://evil.example.com", &[]));

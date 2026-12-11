@@ -251,11 +251,12 @@ pub fn is_web_origin_permitted(origin: &str, allowed_patterns: &[String]) -> boo
     if allow_cf_pages {
         if let Some(host) = clean.strip_prefix("https://") {
             let host_only = host.split(':').next().unwrap_or(host);
-            if !host_only.contains('/')
-                && !host_only.contains('@')
-                && host_only.ends_with(".pages.dev")
-                && host_only.len() > ".pages.dev".len()
-            {
+            let is_valid_host = !host_only.contains('/') && !host_only.contains('@');
+            let is_pages =
+                host_only.ends_with(".pages.dev") && host_only.len() > ".pages.dev".len();
+            let is_workers =
+                host_only.ends_with(".workers.dev") && host_only.len() > ".workers.dev".len();
+            if is_valid_host && (is_pages || is_workers) {
                 return true;
             }
         }
