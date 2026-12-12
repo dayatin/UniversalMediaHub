@@ -35,9 +35,9 @@
 | Phase 3.2 | Native Cloud & NAS Storage via Apache OpenDAL | — | — | — | `✅ DONE` | `3.2.1–3.2.2 complete` | `d3dfaa5` |
 | `3.2.1` | Integrate `opendal` Storage Backend Trait | `rust-systems-agent` | 75 mins | 105k (L) | `✅ DONE` | `cargo fmt --all -- --check` ok; `cargo clippy --workspace --all-targets -- -D warnings` ok; `cargo test --workspace` 590 passed / 0 failed (97 suites); `cargo deny check` ok | `8425573` |
 | `3.2.2` | Encrypted Cloud Root Credentials & Storage Studio UI | `security-auditor-agent` + `cinema-ui-agent` | 50 mins | 70k (L) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 596 passed / 0 failed (97 suites incl. 4 `umh-crypto::cloud_secrets` & 2 `umh-api::cloud_root_tests`); `cargo deny check` ok; `apps/web`: `svelte-check` 0 errors/warnings, Vitest 15 files / 129 passed (incl. 3 `cloudRootUtils.test.ts`), `vite build` ok | `d3dfaa5` |
-| **Stage 4** | **Cinema UI/UX Modernization & High-Performance Streaming** | — | — | — | `⬜ NOT STARTED` | — | — |
-| Phase 4.1 | Netflix/Plex-Grade Cinema UI Overhaul (`apps/web`) | — | — | — | `⬜ NOT STARTED` | — | — |
-| `4.1.1` | Dark/OLED Default Theme, Header Cleanup & Single Search | `cinema-ui-agent` | 45 mins | 60k (M) | `⬜ NOT STARTED` | — | — |
+| **Stage 4** | **Cinema UI/UX Modernization & High-Performance Streaming** | — | — | — | `🔄 IN PROGRESS` | — | — |
+| Phase 4.1 | Netflix/Plex-Grade Cinema UI Overhaul (`apps/web`) | — | — | — | `🔄 IN PROGRESS` | — | — |
+| `4.1.1` | Dark/OLED Default Theme, Header Cleanup & Single Search | `cinema-ui-agent` | 45 mins | 60k (M) | `✅ DONE` | `apps/web`: `npm run check` (`svelte-check` 0 errors, 0 warnings), `npm run test` (15 files, 132 passed incl. 3 new `4.1.1` Midnight/Ctrl+K/landing tests in `shell.test.ts`), `npm run build` ok | `a47487c` |
 | `4.1.2` | Storage Studio Progressive Disclosure & Persistent Audio Mini-Player | `cinema-ui-agent` | 50 mins | 70k (L) | `⬜ NOT STARTED` | — | — |
 | Phase 4.2 | CMAF/fMP4 Streaming, Hardware Probe & Trickplay | — | — | — | `⬜ NOT STARTED` | — | — |
 | `4.2.1` | Upgrade HLS Engine to CMAF (fMP4) + Client WebCodecs Probe | `rust-systems-agent` + `cinema-ui-agent` | 65 mins | 95k (L) | `⬜ NOT STARTED` | — | — |
