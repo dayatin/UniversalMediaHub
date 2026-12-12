@@ -99,11 +99,106 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
     });
   }
 
+  Future<void> _showAddFolderPairDialog() async {
+    final localCtrl = TextEditingController();
+    final remoteVfsCtrl = TextEditingController(text: '/');
+    final storageState = ref.read(storageNotifierProvider);
+    var selectedRootId =
+        storageState.roots.isNotEmpty ? storageState.roots.first.id : 'default';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: DesktopTheme.surface,
+          title: const Text('Add BLAKE3 Folder Sync Pair'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: localCtrl,
+                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'Local Folder Path',
+                    hintText: r'C:\Users\you\Documents\UMH-Sync',
+                    filled: true,
+                    fillColor: DesktopTheme.surfaceLight,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: selectedRootId,
+                  onChanged: (v) => setDialogState(() => selectedRootId = v),
+                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'Remote Hub Storage Root ID',
+                    filled: true,
+                    fillColor: DesktopTheme.surfaceLight,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: remoteVfsCtrl,
+                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'Remote Folder Prefix',
+                    hintText: '/Work',
+                    filled: true,
+                    fillColor: DesktopTheme.surfaceLight,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Conflicting or replaced files are safely snapshotted in .umh-versions before overwriting.',
+                  style: TextStyle(fontSize: 11, color: DesktopTheme.textMuted),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                final localPath = localCtrl.text.trim();
+                final rootId = selectedRootId.trim();
+                if (localPath.isNotEmpty && rootId.isNotEmpty) {
+                  ref.read(folderSyncProvider.notifier).addFolderPair(
+                        localDirectoryPath: localPath,
+                        remoteRootId: rootId,
+                        remoteVirtualPath: remoteVfsCtrl.text.trim(),
+                      );
+                }
+                Navigator.of(ctx).pop();
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: DesktopTheme.accent,
+                foregroundColor: Colors.black,
+              ),
+              child: const Text('Add Sync Pair'),
+            ),
+          ],
+        ),
+      ),
+    );
+    localCtrl.dispose();
+    remoteVfsCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authNotifierProvider);
     final windowState = ref.watch(desktopWindowTrayProvider);
     final offlineState = ref.watch(offlineModeProvider);
+    final syncState = ref.watch(folderSyncProvider);
 
     return Scaffold(
       backgroundColor: DesktopTheme.background,
@@ -381,6 +476,155 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
                       ),
                     ],
                   ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Desktop BLAKE3 Folder Sync & .umh-versions Card
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'BLAKE3 Folder Sync & .umh-versions',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      ElevatedButton.icon(
+                        onPressed: _showAddFolderPairDialog,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: DesktopTheme.accent,
+                          foregroundColor: Colors.black,
+                        ),
+                        icon: const Icon(Icons.create_new_folder_outlined, size: 16),
+                        label: const Text('Add Sync Folder'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    syncState.statusMessage,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: syncState.errorMessage != null
+                          ? DesktopTheme.danger
+                          : DesktopTheme.textMuted,
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Automatic Background Delta Sync'),
+                    subtitle: Text(
+                      'Device ID: ${syncState.deviceId} • Conflict-safe .umh-versions snapshots',
+                      style: const TextStyle(fontSize: 12, color: DesktopTheme.textMuted),
+                    ),
+                    value: syncState.autoSyncEnabled,
+                    activeThumbColor: DesktopTheme.accent,
+                    onChanged: (val) =>
+                        ref.read(folderSyncProvider.notifier).setAutoSyncEnabled(val),
+                  ),
+                  if (syncState.pairs.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        'No local folders paired yet. Add a folder to sync deltas incrementally with the Hub.',
+                        style: TextStyle(fontSize: 12, color: DesktopTheme.textMuted),
+                      ),
+                    )
+                  else
+                    ...syncState.pairs.map((pair) {
+                      return Container(
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: DesktopTheme.surfaceLight,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.sync_alt, size: 18, color: DesktopTheme.accent),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    pair.localDirectoryPath,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Root: ${pair.remoteRootId}${pair.remoteVirtualPath}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: DesktopTheme.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: syncState.isSyncing
+                                  ? null
+                                  : () => ref
+                                      .read(folderSyncProvider.notifier)
+                                      .syncPairNow(pair.pairId),
+                              icon: const Icon(Icons.sync, size: 16),
+                              label: const Text('Sync Now'),
+                            ),
+                            IconButton(
+                              tooltip: 'Remove sync pair',
+                              icon: const Icon(Icons.delete_outline, size: 18),
+                              onPressed: () => ref
+                                  .read(folderSyncProvider.notifier)
+                                  .removeFolderPair(pair.pairId),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  if (syncState.conflicts.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Active Sync Conflicts (${syncState.conflicts.length})',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: DesktopTheme.warning,
+                      ),
+                    ),
+                    ...syncState.conflicts.map((conflict) {
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(conflict.relPath),
+                        subtitle: Text(conflict.description, style: const TextStyle(fontSize: 11)),
+                        trailing: Wrap(
+                          spacing: 6,
+                          children: [
+                            OutlinedButton(
+                              onPressed: () => ref
+                                  .read(folderSyncProvider.notifier)
+                                  .resolveConflict(conflict, ConflictChoice.keepBoth),
+                              child: const Text('Keep Both'),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ],
                 ],
               ),
             ),

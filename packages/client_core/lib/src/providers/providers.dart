@@ -5,6 +5,7 @@ import '../cache/drift_offline_cache.dart';
 import '../os/desktop_window_tray.dart';
 import '../playback/bridges/media_kit_bridge.dart';
 import '../playback/playback_engine.dart';
+import '../sync/desktop_folder_sync.dart';
 import '../sync/download_manager.dart';
 import '../sync/offline_provider.dart';
 import '../sync/photo_backup_provider.dart';
@@ -77,7 +78,16 @@ final desktopWindowTrayProvider =
   DesktopWindowTrayNotifier.new,
 );
 
+final backgroundBackupSchedulerProvider = Provider<BackgroundBackupScheduler>((ref) {
+  return MethodChannelBackgroundBackupScheduler();
+});
+
 final photoBackupProvider =
     NotifierProvider<PhotoBackupNotifier, PhotoBackupState>(
   PhotoBackupNotifier.new,
+);
+
+final folderSyncProvider =
+    NotifierProvider<DesktopFolderSyncNotifier, DesktopFolderSyncState>(
+  DesktopFolderSyncNotifier.new,
 );

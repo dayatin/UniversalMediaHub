@@ -205,12 +205,21 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Back Up Camera Roll Now'), findsOneWidget);
+    expect(find.text('Queue OS Background Sync'), findsOneWidget);
+    expect(find.textContaining('Deduped: 0'), findsOneWidget);
 
     // Toggle Offline Mode and verify OfflineStatusBanner renders globally
     final listFinder = find.descendant(
       of: find.byType(ProfileScreen),
       matching: find.byType(Scrollable),
     ).first;
+    final queueBgTile = find.text('Queue OS Background Sync');
+    await tester.scrollUntilVisible(queueBgTile, 200, scrollable: listFinder);
+    await tester.ensureVisible(queueBgTile);
+    await tester.pumpAndSettle();
+    await tester.tap(queueBgTile);
+    await tester.pumpAndSettle();
+
     final offlineTile = find.text('Offline Mode');
     await tester.scrollUntilVisible(offlineTile, 200, scrollable: listFinder);
     await tester.tap(offlineTile);

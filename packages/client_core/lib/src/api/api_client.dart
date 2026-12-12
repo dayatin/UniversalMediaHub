@@ -858,4 +858,47 @@ class ApiClient {
   Future<void> revokeDevice(String deviceId) async {
     await delete('/api/v1/devices/$deviceId');
   }
+
+  // --- Cross-Device BLAKE3 Delta Sync Endpoints ---
+
+  Future<SyncManifest> getSyncManifest(
+    String rootId, {
+    String prefix = '/',
+    int? chunkSize,
+  }) async {
+    final res = await get(
+      '/api/v1/sync/manifest',
+      queryParams: {
+        'root_id': rootId,
+        'prefix': prefix,
+        'chunk_size': ?chunkSize,
+      },
+    );
+    return SyncManifest.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<SyncDeltaPullResponse> pullSyncDelta({
+    required String rootId,
+    required String path,
+    List<int>? chunks,
+    int? chunkSize,
+  }) async {
+    final res = await get(
+      '/api/v1/sync/delta',
+      queryParams: {
+        'root_id': rootId,
+        'path': path,
+        if (chunks != null && chunks.isNotEmpty) 'chunks': chunks.join(','),
+        'chunk_size': ?chunkSize,
+      },
+    );
+    return SyncDeltaPullResponse.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<SyncDeltaUploadResponse> pushSyncDelta(
+    SyncDeltaUploadRequest request,
+  ) async {
+    final res = await post('/api/v1/sync/delta', body: request.toJson());
+    return SyncDeltaUploadResponse.fromJson(res as Map<String, dynamic>);
+  }
 }

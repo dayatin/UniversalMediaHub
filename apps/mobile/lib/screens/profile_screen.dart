@@ -256,7 +256,7 @@ class ProfileScreen extends ConsumerWidget {
                   secondary: const Icon(Icons.photo_library_outlined, color: AppTheme.accent),
                   title: const Text('Background Photo Auto-Backup'),
                   subtitle: Text(
-                    '${backupState.statusMessage} • Uploaded: ${backupState.uploadedCount} • Queued: ${backupState.queuedCount}',
+                    '${backupState.statusMessage} • Uploaded: ${backupState.uploadedCount} • Deduped: ${backupState.deduplicatedCount} • Queued: ${backupState.queuedCount}',
                     style: const TextStyle(color: AppTheme.textMuted, fontSize: 12),
                   ),
                   value: backupState.enabled,
@@ -267,6 +267,12 @@ class ProfileScreen extends ConsumerWidget {
                 SwitchListTile(
                   secondary: const Icon(Icons.wifi, color: AppTheme.accentPurple),
                   title: const Text('Upload on Wi-Fi Only'),
+                  subtitle: Text(
+                    backupState.backgroundTaskScheduled
+                        ? 'WorkManager / BGTaskScheduler armed (Root: ${backupState.targetRootId})'
+                        : 'Incremental BLAKE3 deduplication enabled',
+                    style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+                  ),
                   value: backupState.wifiOnly,
                   activeThumbColor: AppTheme.accent,
                   onChanged: backupState.enabled
@@ -278,6 +284,10 @@ class ProfileScreen extends ConsumerWidget {
                   ListTile(
                     leading: const Icon(Icons.cloud_upload_outlined, color: AppTheme.accent),
                     title: const Text('Back Up Camera Roll Now'),
+                    subtitle: Text(
+                      '${backupState.knownBlake3Hashes.length} BLAKE3 digest(s) indexed',
+                      style: const TextStyle(color: AppTheme.textMuted, fontSize: 11),
+                    ),
                     trailing: backupState.isSyncing
                         ? const SizedBox(
                             width: 18,
@@ -288,6 +298,18 @@ class ProfileScreen extends ConsumerWidget {
                     onTap: backupState.isSyncing
                         ? null
                         : () => ref.read(photoBackupProvider.notifier).runBackupNow(),
+                  ),
+                  const Divider(height: 1, color: AppTheme.surfaceLight),
+                  ListTile(
+                    leading: const Icon(Icons.schedule_send_outlined, color: AppTheme.accentPurple),
+                    title: const Text('Queue OS Background Sync'),
+                    subtitle: const Text(
+                      'Triggers Android WorkManager / iOS BGTaskScheduler job',
+                      style: TextStyle(color: AppTheme.textMuted, fontSize: 11),
+                    ),
+                    onTap: () => ref
+                        .read(photoBackupProvider.notifier)
+                        .scheduleImmediateBackgroundRun(),
                   ),
                 ],
               ],

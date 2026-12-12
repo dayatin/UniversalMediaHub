@@ -163,6 +163,39 @@ class DesktopFilesView extends ConsumerWidget {
                     tooltip: 'Upload File',
                     onPressed: () => _showDesktopUploadDialog(context, ref, effectiveRootId),
                   ),
+                Builder(
+                  builder: (ctx) {
+                    final syncState = ref.watch(folderSyncProvider);
+                    final hasPairs = syncState.pairs.isNotEmpty;
+                    return IconButton(
+                      icon: Icon(
+                        Icons.sync,
+                        size: 20,
+                        color: hasPairs ? DesktopTheme.accent : null,
+                      ),
+                      tooltip: hasPairs
+                          ? 'Sync ${syncState.pairs.length} Paired Folder(s) Now'
+                          : 'BLAKE3 Folder Sync (Configure in Settings)',
+                      onPressed: syncState.isSyncing
+                          ? null
+                          : () {
+                              if (hasPairs) {
+                                for (final pair in syncState.pairs) {
+                                  ref.read(folderSyncProvider.notifier).syncPairNow(pair.pairId);
+                                }
+                              } else {
+                                ScaffoldMessenger.of(ctx).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Configure local folder sync pairs in Settings -> BLAKE3 Folder Sync.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                    );
+                  },
+                ),
                 IconButton(
                   icon: const Icon(Icons.link, size: 20),
                   tooltip: 'Active Share Links',

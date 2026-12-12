@@ -264,6 +264,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Offline Mode'), findsOneWidget);
+
+    // Subphase 5.1.2: Verify BLAKE3 Folder Sync & .umh-versions card & Add Sync Folder dialog
+    final syncHeader = find.text('BLAKE3 Folder Sync & .umh-versions');
+    await tester.scrollUntilVisible(syncHeader, 200, scrollable: listFinder);
+    expect(syncHeader, findsOneWidget);
+    expect(find.text('Add Sync Folder'), findsOneWidget);
+
+    await tester.tap(find.text('Add Sync Folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add BLAKE3 Folder Sync Pair'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Desktop exposes Photos, Music Audio Mini-Player, and File Transfers/Shares parity',
