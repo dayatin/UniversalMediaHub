@@ -17,12 +17,17 @@ use crate::models::MediaDomain;
 use crate::nfo::parse_nfo;
 use crate::probe::MediaProber;
 use crate::sidecar::{scan_directory_sidecars, DiscoveredSidecars};
+use crate::trickplay::{
+    ProcessTrickplayRunner, TrickplayCommandRunner, TrickplayConfig, TrickplayGenerator,
+    TrickplayJobRequest, TrickplaySpriteResult,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock as StdRwLock};
-use tokio::sync::{mpsc, watch, RwLock as TokioRwLock};
+use tokio::sync::{mpsc, watch, Mutex as TokioMutex, RwLock as TokioRwLock};
+use tokio::task::JoinHandle;
 
 /// Default capacity for Phase 1 fast discovery queue (`NFR-RES-002`).
 pub const DEFAULT_DISCOVERY_QUEUE_BOUND: usize = 512;
@@ -74,6 +79,8 @@ pub struct ScannerProgress {
     pub total_skipped: usize,
     /// Items quarantined due to timeouts or corruption (`NFR-REL-004`).
     pub total_quarantined: usize,
+    /// Asynchronous trickplay sprite tasks queued during this scan (`Subphase 4.2.2`).
+    pub trickplay_queued: usize,
     /// Path of currently processed file.
     pub current_file: Option<String>,
     /// All quarantined file entries.
@@ -88,6 +95,7 @@ impl Default for ScannerProgress {
             total_probed: 0,
             total_skipped: 0,
             total_quarantined: 0,
+            trickplay_queued: 0,
             current_file: None,
             quarantined: Vec::new(),
         }
@@ -133,6 +141,8 @@ pub struct ScannerConfig {
     pub incremental: bool,
     /// Storage host identifier owning the media files.
     pub storage_host_id: String,
+    /// Optional asynchronous WebVTT trickplay sprite sheet generation configuration (`Subphase 4.2.2`).
+    pub trickplay: Option<TrickplayConfig>,
 }
 
 impl Default for ScannerConfig {
@@ -143,6 +153,7 @@ impl Default for ScannerConfig {
             max_concurrent_probes: DEFAULT_MAX_CONCURRENT_PROBES,
             incremental: true,
             storage_host_id: "local-host".to_string(),
+            trickplay: None,
         }
     }
 }
@@ -156,6 +167,8 @@ pub struct MediaScanner {
     progress_tx: watch::Sender<ScannerProgress>,
     progress_rx: watch::Receiver<ScannerProgress>,
     cancel_flag: Arc<AtomicBool>,
+    trickplay_generator: Option<Arc<TrickplayGenerator>>,
+    trickplay_tasks: TokioMutex<Vec<JoinHandle<Result<TrickplaySpriteResult>>>>,
 }
 
 impl MediaScanner {
@@ -165,6 +178,21 @@ impl MediaScanner {
         prober: Arc<MediaProber>,
         catalog: Arc<TokioRwLock<MediaCatalog>>,
     ) -> Self {
+        Self::with_trickplay_runner(config, prober, catalog, Arc::new(ProcessTrickplayRunner))
+    }
+
+    /// Creates a new media scanner instance with a custom [`TrickplayCommandRunner`].
+    pub fn with_trickplay_runner(
+        config: ScannerConfig,
+        prober: Arc<MediaProber>,
+        catalog: Arc<TokioRwLock<MediaCatalog>>,
+        trickplay_runner: Arc<dyn TrickplayCommandRunner>,
+    ) -> Self {
+        let trickplay_generator = config
+            .trickplay
+            .clone()
+            .filter(|tp| tp.enabled)
+            .map(|tp| Arc::new(TrickplayGenerator::with_runner(tp, trickplay_runner)));
         let (progress_tx, progress_rx) = watch::channel(ScannerProgress::default());
         Self {
             config,
@@ -174,7 +202,27 @@ impl MediaScanner {
             progress_tx,
             progress_rx,
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            trickplay_generator,
+            trickplay_tasks: TokioMutex::new(Vec::new()),
         }
+    }
+
+    /// Awaits all background asynchronous trickplay sprite jobs queued during prior scans.
+    pub async fn wait_trickplay_tasks(&self) -> Vec<Result<TrickplaySpriteResult>> {
+        let handles = {
+            let mut guard = self.trickplay_tasks.lock().await;
+            std::mem::take(&mut *guard)
+        };
+        let mut results = Vec::with_capacity(handles.len());
+        for handle in handles {
+            match handle.await {
+                Ok(res) => results.push(res),
+                Err(e) => results.push(Err(MediaError::Io(format!(
+                    "Trickplay task join error: {e}"
+                )))),
+            }
+        }
+        results
     }
 
     /// Obtains a watch receiver to subscribe to real-time progress updates.
@@ -304,7 +352,8 @@ impl MediaScanner {
                 .get(&candidate.file_path)
                 .and_then(|raw| parse_nfo(raw).ok());
 
-            // 3. Resolve metadata according to domain
+            // 3. Resolve metadata according to domain and capture trickplay duration
+            let mut trickplay_item: Option<(String, u32)> = None;
             match candidate.domain {
                 MediaDomain::Movie | MediaDomain::HomeVideo => {
                     let nfo_movie = nfo_doc.as_ref().and_then(|d| d.as_movie());
@@ -316,6 +365,11 @@ impl MediaScanner {
                         nfo_movie,
                         sidecars,
                     );
+                    let duration_secs = probe_opt
+                        .as_ref()
+                        .map(|p| p.container.duration_secs.ceil().max(1.0) as u32)
+                        .unwrap_or(movie.duration_secs);
+                    trickplay_item = Some((movie.id.clone(), duration_secs));
 
                     let mut catalog = self.catalog.write().await;
                     catalog.insert_movie(movie);
@@ -332,7 +386,11 @@ impl MediaScanner {
                         nfo_episode,
                         sidecars,
                     );
-                    let _ = episode;
+                    let duration_secs = probe_opt
+                        .as_ref()
+                        .map(|p| p.container.duration_secs.ceil().max(1.0) as u32)
+                        .unwrap_or(episode.duration_secs);
+                    trickplay_item = Some((episode.id.clone(), duration_secs));
                 }
                 MediaDomain::Music => {
                     let track = resolve_track_metadata(
@@ -347,6 +405,21 @@ impl MediaScanner {
                     catalog.insert_track(track);
                 }
                 _ => {}
+            }
+
+            // Enqueue non-blocking asynchronous WebVTT trickplay sprite generation for video assets
+            if let (Some(ref tp_gen), Some((media_id, duration_secs))) =
+                (&self.trickplay_generator, trickplay_item)
+            {
+                if duration_secs > 0 {
+                    let handle = tp_gen.spawn_async(TrickplayJobRequest {
+                        media_id,
+                        input_path: PathBuf::from(&candidate.file_path),
+                        duration_secs,
+                    });
+                    self.trickplay_tasks.lock().await.push(handle);
+                    progress.trickplay_queued += 1;
+                }
             }
 
             // Update incremental fingerprint cache

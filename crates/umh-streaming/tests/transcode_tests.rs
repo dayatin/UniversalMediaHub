@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use umh_media::taxonomy::ResolutionLabel;
+use umh_media::taxonomy::{HdrFormat, ResolutionLabel};
 use umh_streaming::hwaccel::{
-    HwAccelCapabilities, HwAccelDetector, HwAccelType, MockHwAccelProbeRunner,
+    HwAccelCapabilities, HwAccelDetector, HwAccelType, MockHwAccelProbeRunner, ToneMappingAlgorithm,
 };
 use umh_streaming::transcode::{
     build_full_transcode_args, FullTranscodeOptions, MockTranscodeRunner, TranscodePipeline,
@@ -305,4 +305,83 @@ async fn test_transcode_pipeline_cpu_initial_failure_returns_immediately() {
 
     assert!(result.is_err());
     assert_eq!(mock_runner.call_count(), 1);
+}
+
+#[tokio::test]
+async fn test_startup_gpu_probe_report_and_vaapi_videotoolbox_order() {
+    let vt_only = MockHwAccelProbeRunner::new(&["h264_videotoolbox", "h264_vaapi", "libx264"]);
+    let report = HwAccelDetector::with_runner(Arc::new(vt_only))
+        .probe_startup(Path::new("ffmpeg"))
+        .await;
+
+    assert_eq!(
+        report.capabilities.preferred,
+        HwAccelType::AppleVideoToolbox
+    );
+    assert_eq!(
+        report.capabilities.available_engines,
+        vec![
+            HwAccelType::AppleVideoToolbox,
+            HwAccelType::LinuxVaapi,
+            HwAccelType::CpuFallback,
+        ]
+    );
+    assert!(report.capabilities.has_gpu_acceleration);
+    assert!(report.tonemap_supported);
+    let summary = report.boot_summary();
+    assert!(summary.contains("h264=h264_videotoolbox"));
+    assert!(summary.contains("hdr_tonemap=true"));
+}
+
+#[tokio::test]
+async fn test_hdr_to_sdr_tonemapping_and_vaapi_flags_preserved_on_fallback() {
+    let opts = FullTranscodeOptions::pipe_fmp4_1080p(
+        PathBuf::from("/media/hdr_movie.mkv"),
+        "session-hdr-vaapi",
+    )
+    .with_hw_accel(HwAccelType::LinuxVaapi)
+    .with_hdr_to_sdr(HdrFormat::Hdr10, ToneMappingAlgorithm::Bt2390);
+
+    let args: Vec<String> = build_full_transcode_args(&opts)
+        .expect("vaapi hdr args build should succeed")
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+
+    assert!(args.contains(&"-vaapi_device".to_string()));
+    assert!(args.windows(2).any(|w| w == ["-c:v", "h264_vaapi"]));
+    assert!(args.windows(2).any(|w| w == ["-colorspace", "bt709"]));
+    assert!(args.windows(2).any(|w| w == ["-color_primaries", "bt709"]));
+    assert!(args.windows(2).any(|w| w == ["-color_trc", "bt709"]));
+    assert!(args.windows(2).any(|w| w == ["-color_range", "tv"]));
+
+    let vf_idx = args.iter().position(|a| a == "-vf").expect("-vf missing");
+    assert!(args[vf_idx + 1].contains("zscale=t=linear:npl=100"));
+    assert!(args[vf_idx + 1].contains("tonemap=bt2390:desat=0"));
+    assert!(args[vf_idx + 1].contains("format=nv12,hwupload"));
+
+    // Verify zero-downtime fallback to libx264 preserves HDR->SDR tone-mapping filters
+    let mock_runner = Arc::new(MockTranscodeRunner::with_failures(1));
+    let pipeline = TranscodePipeline::with_runner(mock_runner.clone());
+    pipeline
+        .start_transcode_with_fallback(&opts, "session-hdr-fallback")
+        .await
+        .expect("CPU fallback should preserve HDR tone-mapping");
+
+    let fallback_args: Vec<String> = mock_runner
+        .last_args()
+        .expect("fallback args captured")
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(fallback_args.windows(2).any(|w| w == ["-c:v", "libx264"]));
+    assert!(fallback_args
+        .windows(2)
+        .any(|w| w == ["-color_trc", "bt709"]));
+    let fb_vf_idx = fallback_args
+        .iter()
+        .position(|a| a == "-vf")
+        .expect("fallback -vf");
+    assert!(fallback_args[fb_vf_idx + 1].contains("tonemap=bt2390:desat=0"));
+    assert!(!fallback_args[fb_vf_idx + 1].contains("hwupload"));
 }

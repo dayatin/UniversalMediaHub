@@ -12,11 +12,16 @@ use crate::abr::{
     DEFAULT_CMAF_INIT_FILENAME, DEFAULT_HLS_TARGET_DURATION_SECS,
 };
 use crate::error::{Result, StreamingError};
+use crate::hwaccel::{resolved_vaapi_device, ToneMappingAlgorithm};
 use crate::matrix::normalize_video_codec;
 use crate::supervisor::sanitize_arg;
+use crate::transcode::{
+    build_hdr_to_sdr_filter_chain, push_sdr_colorimetry_args, requires_hdr_to_sdr,
+};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use umh_media::taxonomy::HdrFormat;
 
 /// Coordinates generated segments and playlists for an active ABR HLS streaming session.
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +126,10 @@ pub struct HlsTranscodeOptions {
     pub hw_accel_candidate: Option<String>,
     /// Whether subtitle burn-in is required.
     pub burn_in_subtitles: bool,
+    /// Source HDR format; non-SDR enables HDR->SDR tone-mapping filters & BT.709 tags.
+    pub source_hdr: HdrFormat,
+    /// Tone-mapping curve applied when `source_hdr != HdrFormat::Sdr`.
+    pub tone_mapping: ToneMappingAlgorithm,
 }
 
 impl HlsTranscodeOptions {
@@ -144,6 +153,8 @@ impl HlsTranscodeOptions {
             audio_stream_index: None,
             hw_accel_candidate: None,
             burn_in_subtitles: false,
+            source_hdr: HdrFormat::Sdr,
+            tone_mapping: ToneMappingAlgorithm::Hable,
         }
     }
 
@@ -164,16 +175,39 @@ impl HlsTranscodeOptions {
         self.hw_accel_candidate = Some(hw_accel.into());
         self
     }
+
+    /// Enables HDR to SDR tone-mapping filter stages and BT.709 output colorimetry metadata.
+    pub fn with_hdr_to_sdr(
+        mut self,
+        source_hdr: HdrFormat,
+        tone_mapping: ToneMappingAlgorithm,
+    ) -> Self {
+        self.source_hdr = source_hdr;
+        self.tone_mapping = tone_mapping;
+        self
+    }
 }
 
 /// Builds strictly sanitized argument vector for FFmpeg HLS transcoding.
 pub fn build_hls_transcode_args(options: &HlsTranscodeOptions) -> Result<Vec<OsString>> {
+    let is_vaapi = options
+        .hw_accel_candidate
+        .as_deref()
+        .is_some_and(|hw| hw.eq_ignore_ascii_case("vaapi"));
+
     let mut args = vec![
         sanitize_arg("-nostdin")?,
         sanitize_arg("-hide_banner")?,
         sanitize_arg("-loglevel")?,
         sanitize_arg("warning")?,
     ];
+
+    if is_vaapi {
+        args.push(sanitize_arg("-vaapi_device")?);
+        args.push(sanitize_arg(&resolved_vaapi_device())?);
+        args.push(sanitize_arg("-hwaccel")?);
+        args.push(sanitize_arg("vaapi")?);
+    }
 
     // Fast keyframe seek before input
     if let Some(offset) = options.start_offset_secs {
@@ -204,12 +238,29 @@ pub fn build_hls_transcode_args(options: &HlsTranscodeOptions) -> Result<Vec<OsS
     args.push(sanitize_arg("-map")?);
     args.push(sanitize_arg(&format!("0:a:{a_idx}"))?);
 
-    // Resolution scaling filter
+    // Resolution scaling + optional HDR->SDR tone-mapping filter chain
     let w = options.tier.width;
     let h = options.tier.height;
-    let scale_filter = format!("scale=w={w}:h={h}:force_original_aspect_ratio=decrease");
+    let mut vf_parts = vec![format!(
+        "scale=w={w}:h={h}:force_original_aspect_ratio=decrease"
+    )];
+    let hdr_tonemap_active = requires_hdr_to_sdr(options.source_hdr);
+    if hdr_tonemap_active {
+        vf_parts.extend(build_hdr_to_sdr_filter_chain(
+            options.source_hdr,
+            options.tone_mapping,
+        ));
+    }
+    if is_vaapi {
+        vf_parts.push("format=nv12".to_string());
+        vf_parts.push("hwupload".to_string());
+    }
     args.push(sanitize_arg("-vf")?);
-    args.push(sanitize_arg(&scale_filter)?);
+    args.push(sanitize_arg(&vf_parts.join(","))?);
+
+    if hdr_tonemap_active {
+        push_sdr_colorimetry_args(&mut args)?;
+    }
 
     // Video encoder configuration
     let v_codec = if let Some(ref hw) = options.hw_accel_candidate {

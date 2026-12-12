@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 use crate::error::{Result, StreamingError};
-use crate::hwaccel::HwAccelType;
+use crate::hwaccel::{resolved_vaapi_device, HwAccelType, ToneMappingAlgorithm};
 use crate::supervisor::{
     sanitize_arg, OutputDestination, ProcessConfig, TargetContainer, TranscodeProcessGuard,
 };
@@ -20,7 +20,47 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::RwLock;
 use tracing::{debug, info, warn};
-use umh_media::taxonomy::{AudioChannels, AudioCodec, ResolutionLabel};
+use umh_media::taxonomy::{AudioChannels, AudioCodec, HdrFormat, ResolutionLabel};
+
+/// Returns `true` when source HDR dynamic range requires SDR tone-mapping for SDR output.
+pub fn requires_hdr_to_sdr(source_hdr: HdrFormat) -> bool {
+    !matches!(source_hdr, HdrFormat::Sdr)
+}
+
+/// Builds FFmpeg `-vf` filter stages converting HDR10/HDR10+/HLG/DolbyVision to BT.709 SDR.
+pub fn build_hdr_to_sdr_filter_chain(
+    source_hdr: HdrFormat,
+    algorithm: ToneMappingAlgorithm,
+) -> Vec<String> {
+    if !requires_hdr_to_sdr(source_hdr) {
+        return Vec::new();
+    }
+    vec![
+        "zscale=t=linear:npl=100".to_string(),
+        "format=gbrpf32le".to_string(),
+        "zscale=p=bt709".to_string(),
+        format!("tonemap={}:desat=0", algorithm.as_ffmpeg_str()),
+        "zscale=t=bt709:m=bt709:r=tv".to_string(),
+        "format=yuv420p".to_string(),
+    ]
+}
+
+/// Pushes BT.709 SDR colorimetry container/bitstream metadata flags onto an FFmpeg command.
+pub(crate) fn push_sdr_colorimetry_args(args: &mut Vec<OsString>) -> Result<()> {
+    for flag in [
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
+    ] {
+        args.push(sanitize_arg(flag)?);
+    }
+    Ok(())
+}
 
 /// Options for configuring a full video transcoding session.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +99,10 @@ pub struct FullTranscodeOptions {
     pub burn_in_subtitles: bool,
     /// Optional external subtitle file path for burn-in.
     pub subtitle_path: Option<PathBuf>,
+    /// Source dynamic range format; non-SDR enables HDR->SDR tone-mapping filters & BT.709 tags.
+    pub source_hdr: HdrFormat,
+    /// Tone-mapping curve applied when `source_hdr != HdrFormat::Sdr`.
+    pub tone_mapping: ToneMappingAlgorithm,
 }
 
 impl FullTranscodeOptions {
@@ -82,6 +126,8 @@ impl FullTranscodeOptions {
             audio_stream_index: None,
             burn_in_subtitles: false,
             subtitle_path: None,
+            source_hdr: HdrFormat::Sdr,
+            tone_mapping: ToneMappingAlgorithm::Hable,
         }
     }
 
@@ -112,6 +158,17 @@ impl FullTranscodeOptions {
     pub fn with_subtitle_burn_in(mut self, subtitle_path: Option<PathBuf>) -> Self {
         self.burn_in_subtitles = true;
         self.subtitle_path = subtitle_path;
+        self
+    }
+
+    /// Enables HDR to SDR tone-mapping filter stages and BT.709 output colorimetry metadata.
+    pub fn with_hdr_to_sdr(
+        mut self,
+        source_hdr: HdrFormat,
+        tone_mapping: ToneMappingAlgorithm,
+    ) -> Self {
+        self.source_hdr = source_hdr;
+        self.tone_mapping = tone_mapping;
         self
     }
 }
@@ -254,6 +311,10 @@ pub fn build_full_transcode_args(options: &FullTranscodeOptions) -> Result<Vec<O
     ];
 
     // Hardware acceleration input flags
+    if options.hw_accel == HwAccelType::LinuxVaapi {
+        args.push(sanitize_arg("-vaapi_device")?);
+        args.push(sanitize_arg(&resolved_vaapi_device())?);
+    }
     args.extend(options.hw_accel.hwaccel_input_args());
 
     // Fast keyframe seek before input
@@ -310,9 +371,24 @@ pub fn build_full_transcode_args(options: &FullTranscodeOptions) -> Result<Vec<O
     vf_parts.push(format!(
         "scale=w={w}:h={h}:force_original_aspect_ratio=decrease"
     ));
+    let hdr_tonemap_active = requires_hdr_to_sdr(options.source_hdr);
+    if hdr_tonemap_active {
+        vf_parts.extend(build_hdr_to_sdr_filter_chain(
+            options.source_hdr,
+            options.tone_mapping,
+        ));
+    }
+    if options.hw_accel == HwAccelType::LinuxVaapi {
+        vf_parts.push("format=nv12".to_string());
+        vf_parts.push("hwupload".to_string());
+    }
 
     args.push(sanitize_arg("-vf")?);
     args.push(sanitize_arg(&vf_parts.join(","))?);
+
+    if hdr_tonemap_active {
+        push_sdr_colorimetry_args(&mut args)?;
+    }
 
     // Video encoder selection
     let encoder = if options.target_video_codec == "hevc" {

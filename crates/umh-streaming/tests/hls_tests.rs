@@ -3,13 +3,13 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
-use umh_media::taxonomy::ResolutionLabel;
+use umh_media::taxonomy::{HdrFormat, ResolutionLabel};
 use umh_streaming::{
     build_hls_direct_stream_cmaf_args, build_hls_transcode_args, generate_cmaf_media_playlist,
     generate_master_playlist, generate_media_playlist, AbrLadder, AbrTier,
     HlsDirectStreamCmafOptions, HlsSegment, HlsStreamSession, HlsTranscodeOptions, ScratchConfig,
-    ScratchManager, DEFAULT_CMAF_INIT_FILENAME, DEFAULT_HLS_SEGMENT_DURATION_SECS,
-    DEFAULT_MAX_TOTAL_SCRATCH_BYTES,
+    ScratchManager, ToneMappingAlgorithm, DEFAULT_CMAF_INIT_FILENAME,
+    DEFAULT_HLS_SEGMENT_DURATION_SECS, DEFAULT_MAX_TOTAL_SCRATCH_BYTES,
 };
 
 #[test]
@@ -402,4 +402,42 @@ fn test_cmaf_fmp4_playlist_headers_and_direct_stream_hevc_av1_args() {
     assert!(av1_args
         .windows(2)
         .any(|w| w == ["-hls_segment_type", "fmp4"]));
+}
+
+#[test]
+fn test_hls_hdr_to_sdr_tonemapping_and_vaapi_args() {
+    let tier = AbrTier {
+        name: "1080p".into(),
+        resolution: ResolutionLabel::Res1080p,
+        width: 1920,
+        height: 1080,
+        video_bitrate_kbps: 8000,
+        audio_bitrate_kbps: 192,
+        segment_duration_secs: DEFAULT_HLS_SEGMENT_DURATION_SECS,
+        codecs: "avc1.640028,mp4a.40.2".into(),
+    };
+    let options = HlsTranscodeOptions::new(
+        PathBuf::from("/media/dolby_vision.mkv"),
+        "sess_hls_hdr",
+        tier,
+        0,
+        PathBuf::from("/scratch/sess_hls_hdr"),
+    )
+    .with_hw_accel("vaapi")
+    .with_hdr_to_sdr(HdrFormat::DolbyVision, ToneMappingAlgorithm::Hable);
+
+    let args: Vec<String> = build_hls_transcode_args(&options)
+        .expect("HLS HDR VA-API args build should succeed")
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+
+    assert!(args.windows(2).any(|w| w == ["-hwaccel", "vaapi"]));
+    assert!(args.contains(&"-vaapi_device".to_string()));
+    assert!(args.windows(2).any(|w| w == ["-c:v", "h264_vaapi"]));
+    assert!(args.windows(2).any(|w| w == ["-colorspace", "bt709"]));
+    assert!(args.windows(2).any(|w| w == ["-color_trc", "bt709"]));
+    let vf_idx = args.iter().position(|a| a == "-vf").expect("-vf missing");
+    assert!(args[vf_idx + 1].contains("tonemap=hable:desat=0"));
+    assert!(args[vf_idx + 1].contains("format=nv12,hwupload"));
 }

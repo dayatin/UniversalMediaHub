@@ -17,6 +17,7 @@ pub mod scanner;
 pub mod sidecar;
 pub mod stream_info;
 pub mod taxonomy;
+pub mod trickplay;
 pub mod watch_history;
 
 pub use catalog::{
@@ -58,6 +59,13 @@ pub use stream_info::{
 pub use taxonomy::{
     AudioChannels, AudioCodec, BookFormat, ContentRating, Genre, HdrFormat, ResolutionLabel,
     SeriesStatus, SubtitleCodec,
+};
+pub use trickplay::{
+    build_trickplay_sprite_args, format_webvtt_timestamp, render_trickplay_sprite_vtt,
+    MockTrickplayRunner, ProcessTrickplayRunner, TrickplayCommandRunner, TrickplayConfig,
+    TrickplayGenerator, TrickplayJobRequest, TrickplaySpriteResult, DEFAULT_TRICKPLAY_COLUMNS,
+    DEFAULT_TRICKPLAY_INTERVAL_SECS, DEFAULT_TRICKPLAY_MAX_CONCURRENT, DEFAULT_TRICKPLAY_ROWS,
+    DEFAULT_TRICKPLAY_TILE_HEIGHT, DEFAULT_TRICKPLAY_TILE_WIDTH, DEFAULT_TRICKPLAY_TIMEOUT_SECS,
 };
 pub use watch_history::{
     NextUpEpisode, PlaybackState, WatchHistoryManager, WatchProgress, COMPLETION_THRESHOLD_RATIO,

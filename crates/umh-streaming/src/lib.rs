@@ -38,8 +38,9 @@ pub use hls::{
     HlsStreamSession, HlsTranscodeOptions,
 };
 pub use hwaccel::{
-    HwAccelCapabilities, HwAccelDetector, HwAccelProbeRunner, HwAccelType, MockHwAccelProbeRunner,
-    ProcessHwAccelProbeRunner,
+    resolved_ffmpeg_path, resolved_vaapi_device, HwAccelCapabilities, HwAccelDetector,
+    HwAccelProbeRunner, HwAccelType, MockHwAccelProbeRunner, ProcessHwAccelProbeRunner,
+    StartupGpuProbeReport, ToneMappingAlgorithm, DEFAULT_VAAPI_DEVICE,
 };
 pub use matrix::{
     evaluate_playback_decision, extract_container, normalize_video_codec, ClientDeviceProfile,
@@ -62,6 +63,7 @@ pub use supervisor::{
     sanitize_arg, OutputDestination, ProcessConfig, TargetContainer, TranscodeProcessGuard,
 };
 pub use transcode::{
-    build_full_transcode_args, FullTranscodeOptions, MockTranscodeRunner, ProcessTranscodeRunner,
-    TranscodeCommandRunner, TranscodePipeline,
+    build_full_transcode_args, build_hdr_to_sdr_filter_chain, requires_hdr_to_sdr,
+    FullTranscodeOptions, MockTranscodeRunner, ProcessTranscodeRunner, TranscodeCommandRunner,
+    TranscodePipeline,
 };
