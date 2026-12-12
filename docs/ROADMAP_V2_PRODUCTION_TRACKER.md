@@ -39,8 +39,8 @@
 | Phase 4.1 | Netflix/Plex-Grade Cinema UI Overhaul (`apps/web`) | — | — | — | `✅ DONE` | `4.1.1–4.1.2 complete` | `2d3d564` |
 | `4.1.1` | Dark/OLED Default Theme, Header Cleanup & Single Search | `cinema-ui-agent` | 45 mins | 60k (M) | `✅ DONE` | `apps/web`: `npm run check` (`svelte-check` 0 errors, 0 warnings), `npm run test` (15 files, 132 passed incl. 3 new `4.1.1` Midnight/Ctrl+K/landing tests in `shell.test.ts`), `npm run build` ok | `a47487c` |
 | `4.1.2` | Storage Studio Progressive Disclosure & Persistent Audio Mini-Player | `cinema-ui-agent` | 50 mins | 70k (L) | `✅ DONE` | `apps/web`: `npm run check` (`svelte-check` 0 errors, 0 warnings), `npm run test` (15 files, 136 passed incl. `storage_studio.test.ts` drawer test & 3 `audioStore`/`AudioMiniPlayer` tests in `video_player.test.ts`), `npm run build` ok | `2d3d564` |
-| Phase 4.2 | CMAF/fMP4 Streaming, Hardware Probe & Trickplay | — | — | — | `⬜ NOT STARTED` | — | — |
-| `4.2.1` | Upgrade HLS Engine to CMAF (fMP4) + Client WebCodecs Probe | `rust-systems-agent` + `cinema-ui-agent` | 65 mins | 95k (L) | `⬜ NOT STARTED` | — | — |
+| Phase 4.2 | CMAF/fMP4 Streaming, Hardware Probe & Trickplay | — | — | — | `🔄 IN PROGRESS` | — | — |
+| `4.2.1` | Upgrade HLS Engine to CMAF (fMP4) + Client WebCodecs Probe | `rust-systems-agent` + `cinema-ui-agent` | 65 mins | 95k (L) | `✅ DONE` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` exit 0; `cargo test --workspace` (97 suites, 598/598 passed, 0 failed, 0 ignored; incl. 49 `umh-streaming` tests); `apps/web`: `svelte-check` 0 errors/0 warnings, `vitest run` 15/15 files (137/137 tests), `vite build` exit 0 | `ea876e6` |
 | `4.2.2` | Startup GPU Auto-Probe & Scan-Time Trickplay Sprites | `rust-systems-agent` | 60 mins | 85k (L) | `⬜ NOT STARTED` | — | — |
 | `4.2.3` | Real-Time WebSocket Watch-Progress Sync | `rust-systems-agent` + `cinema-ui-agent` | 50 mins | 75k (L) | `⬜ NOT STARTED` | — | — |
 | **Stage 5** | **Flutter Parity, Multi-Device Sync & v1.1 Production Release** | — | — | — | `⬜ NOT STARTED` | — | — |
