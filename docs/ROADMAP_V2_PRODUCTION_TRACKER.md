@@ -1,0 +1,145 @@
+# Universal Media Hub (UMH) — V2 Production Roadmap Completion Tracker
+
+**Engineering Contract:** [AGENTS.md](../AGENTS.md)  
+**Gatekeeper Skill:** `/subphase-gatekeeper` ([SKILL.md](../.agents/skills/subphase-gatekeeper/SKILL.md))  
+**Status Legend:** `⬜ NOT STARTED` | `🔄 IN PROGRESS` | `🚫 BLOCKED` | `✅ DONE`
+
+> **Governance Rule:** Only **one** subphase may execute per turn. Before modifying application files, present a brief 5-line implementation plan. After validating all invariants and updating this table to `✅ DONE`, **STOP** and await explicit user confirmation (`PROCEED TO X.Y.Z`).
+
+---
+
+## 1. Master Completion Matrix (Stages 1–5, Subphases `1.1.1`–`5.2.2`)
+
+| ID | Stage / Phase / Subphase | Assigned Skill | Est. Time | Token Budget | Status | Verification Proof | Commit SHA |
+| :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- |
+| **Stage 1** | **CI Green, Security Hardening & Release Hygiene** | — | — | — | `🔄 IN PROGRESS` | — | — |
+| Phase 1.1 | CI Pipeline & Supply Chain Recovery | — | — | — | `🔄 IN PROGRESS` | — | — |
+| `1.1.1` | Fix Clean-Runner Workspace Tests | `rust-systems-agent` | 40 mins | 55k (M) | `✅ DONE` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --all-targets`: 565 passed, 0 failed (81 suites) on Windows & Linux (`rust:1-bookworm`) | `207f287` |
+| `1.1.2` | Fix Security Audit, `cargo deny` & SBOM Generation | `security-auditor-agent` | 35 mins | 45k (M) | `⬜ NOT STARTED` | — | — |
+| `1.1.3` | Version & Deployment Mode Hygiene | `cinema-ui-agent` | 15 mins | 20k (S) | `⬜ NOT STARTED` | — | — |
+| Phase 1.2 | Split-Origin CORS/PNA & Hub-Binding Security | — | — | — | `⬜ NOT STARTED` | — | — |
+| `1.2.1` | Eliminate Wildcard `*.pages.dev` CORS + PNA | `security-auditor-agent` | 35 mins | 45k (M) | `⬜ NOT STARTED` | — | — |
+| `1.2.2` | Anti-Phishing `?hub=` Confirmation & Token Hardening | `cinema-ui-agent` + `security-auditor-agent` | 35 mins | 45k (M) | `⬜ NOT STARTED` | — | — |
+| **Stage 2** | **Cloudflare Free-Tier Control Plane & R2 Offload** | — | — | — | `⬜ NOT STARTED` | — | — |
+| Phase 2.1 | Zero-Knowledge Hub Discovery Worker (Cloudflare Workers + KV) | — | — | — | `⬜ NOT STARTED` | — | — |
+| `2.1.1` | Scaffold `apps/cf-discovery` Worker & Wrangler Config | `cloudflare-edge-agent` | 50 mins | 70k (L) | `⬜ NOT STARTED` | — | — |
+| `2.1.2` | Integrate Host Auto-Registration & Client Resolution | `rust-systems-agent` + `cloudflare-edge-agent` | 55 mins | 75k (L) | `⬜ NOT STARTED` | — | — |
+| Phase 2.2 | Cloudflare R2 Free-Tier Offload (10 GB / $0 Egress) | — | — | — | `⬜ NOT STARTED` | — | — |
+| `2.2.1` | R2 Thumbnail, Poster & Trickplay Cache Offload | `cloudflare-edge-agent` + `rust-systems-agent` | 60 mins | 80k (L) | `⬜ NOT STARTED` | — | — |
+| `2.2.2` | Automated Encrypted `UMHENCB1` Backup Push to R2 | `rust-systems-agent` | 45 mins | 65k (M) | `⬜ NOT STARTED` | — | — |
+| **Stage 3** | **Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)** | — | — | — | `⬜ NOT STARTED` | — | — |
+| Phase 3.1 | Lightweight `umh-agent` Storage Node Mode | — | — | — | `⬜ NOT STARTED` | — | — |
+| `3.1.1` | `umh-agent` Enrollment & Mutual-Auth Heartbeat | `rust-systems-agent` | 80 mins | 115k (XL) | `⬜ NOT STARTED` | — | — |
+| `3.1.2` | Direct Peer Byte-Range Streaming & Signed Capability Tokens | `rust-systems-agent` + `security-auditor-agent` | 75 mins | 110k (L) | `⬜ NOT STARTED` | — | — |
+| `3.1.3` | 1-Click Agent Onboarding Wizard & Scripts | `cinema-ui-agent` | 45 mins | 60k (M) | `⬜ NOT STARTED` | — | — |
+| Phase 3.2 | Native Cloud & NAS Storage via Apache OpenDAL | — | — | — | `⬜ NOT STARTED` | — | — |
+| `3.2.1` | Integrate `opendal` Storage Backend Trait | `rust-systems-agent` | 75 mins | 105k (L) | `⬜ NOT STARTED` | — | — |
+| `3.2.2` | Encrypted Cloud Root Credentials & Storage Studio UI | `security-auditor-agent` + `cinema-ui-agent` | 50 mins | 70k (L) | `⬜ NOT STARTED` | — | — |
+| **Stage 4** | **Cinema UI/UX Modernization & High-Performance Streaming** | — | — | — | `⬜ NOT STARTED` | — | — |
+| Phase 4.1 | Netflix/Plex-Grade Cinema UI Overhaul (`apps/web`) | — | — | — | `⬜ NOT STARTED` | — | — |
+| `4.1.1` | Dark/OLED Default Theme, Header Cleanup & Single Search | `cinema-ui-agent` | 45 mins | 60k (M) | `⬜ NOT STARTED` | — | — |
+| `4.1.2` | Storage Studio Progressive Disclosure & Persistent Audio Mini-Player | `cinema-ui-agent` | 50 mins | 70k (L) | `⬜ NOT STARTED` | — | — |
+| Phase 4.2 | CMAF/fMP4 Streaming, Hardware Probe & Trickplay | — | — | — | `⬜ NOT STARTED` | — | — |
+| `4.2.1` | Upgrade HLS Engine to CMAF (fMP4) + Client WebCodecs Probe | `rust-systems-agent` + `cinema-ui-agent` | 65 mins | 95k (L) | `⬜ NOT STARTED` | — | — |
+| `4.2.2` | Startup GPU Auto-Probe & Scan-Time Trickplay Sprites | `rust-systems-agent` | 60 mins | 85k (L) | `⬜ NOT STARTED` | — | — |
+| `4.2.3` | Real-Time WebSocket Watch-Progress Sync | `rust-systems-agent` + `cinema-ui-agent` | 50 mins | 75k (L) | `⬜ NOT STARTED` | — | — |
+| **Stage 5** | **Flutter Parity, Multi-Device Sync & v1.1 Production Release** | — | — | — | `⬜ NOT STARTED` | — | — |
+| Phase 5.1 | Flutter Feature Parity & Multi-Device Sync | — | — | — | `⬜ NOT STARTED` | — | — |
+| `5.1.1` | Shared `client_core` Photos, Music & Interactive File Transfers | `flutter-multiplatform-agent` | 85 mins | 125k (XL) | `⬜ NOT STARTED` | — | — |
+| `5.1.2` | Mobile Camera Auto-Backup & BLAKE3 Folder Sync | `flutter-multiplatform-agent` | 85 mins | 125k (XL) | `⬜ NOT STARTED` | — | — |
+| Phase 5.2 | Container Hardening & v1.1 Production Sign-Off | — | — | — | `⬜ NOT STARTED` | — | — |
+| `5.2.1` | NAS-Ready Docker (`PUID`/`PGID`), Jellyfin-FFmpeg & Helm Hardening | `rust-systems-agent` + `security-auditor-agent` | 65 mins | 95k (L) | `⬜ NOT STARTED` | — | — |
+| `5.2.2` | End-to-End Verification & `V1_1_0_PRODUCTION_SIGN_OFF.md` | `subphase-gatekeeper` | 60 mins | 80k (L) | `⬜ NOT STARTED` | — | — |
+
+---
+
+## 2. Subphase Deliverables & Allowed Paths Specification
+
+### Stage 1: CI Green, Security Hardening & Release Hygiene
+*Completes all P0 release blockers so the baseline repository is secure, auditable, and green across all GitHub runners.*
+
+- **Subphase 1.1.1 — Fix Clean-Runner Workspace Tests** | Skill: `rust-systems-agent` | `40 mins / 55k tokens (M)`
+  - **Deliverables:** Diagnose and fix failing `cargo test --workspace` tests on clean Linux/Windows/macOS runners (temp dir isolation, embedded asset fallbacks, port-binding races). Verify 100% pass locally and in CI workflow config.
+  - **Allowed Paths:** `crates/**`, `services/**`, `.github/workflows/ci*.yml`
+- **Subphase 1.1.2 — Fix Security Audit, `cargo deny` & SBOM Generation** | Skill: `security-auditor-agent` | `35 mins / 45k tokens (M)`
+  - **Deliverables:** Resolve all `cargo audit` advisories and secret-scan false positives/leaks; enforce `deny.toml` policy; add CycloneDX SBOM generation to release builds.
+  - **Allowed Paths:** `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github/workflows/*security*.yml`
+- **Subphase 1.1.3 — Version & Deployment Mode Hygiene** | Skill: `cinema-ui-agent` | `15 mins / 20k tokens (S)`
+  - **Deliverables:** Sync UI version badge dynamically from package/API metadata (fixing `v0.1.0` vs `v1.0.0`); dynamically display `Cloudflare Pages Edge SPA` vs `Single-Binary Embedded SPA` in footer based on runtime origin.
+  - **Allowed Paths:** `apps/web/**`, `crates/umh-api/src/routes/system.rs`
+- **Subphase 1.2.1 — Eliminate Wildcard `*.pages.dev` CORS + PNA** | Skill: `security-auditor-agent` | `35 mins / 45k tokens (M)`
+  - **Deliverables:** Remove hardcoded `https://*.pages.dev` and `https://*.workers.dev` wildcards from `crates/umh-api/src/router.rs`; enforce strict exact-origin allowlist from `remote_access.json` + env var `UMH_ALLOWED_WEB_ORIGINS`; add unit tests proving `https://evil.pages.dev` is rejected with no PNA header.
+  - **Allowed Paths:** `crates/umh-api/src/router.rs`, `crates/umh-api/src/routes/remote_access.rs`, `tests/**`
+- **Subphase 1.2.2 — Anti-Phishing `?hub=` Confirmation & Token Hardening** | Skill: `cinema-ui-agent` + `security-auditor-agent` | `35 mins / 45k tokens (M)`
+  - **Deliverables:** Intercept `?hub=<URL>` query overrides in `apps/web/src/lib/api/client.ts`; probe `/api/v1/system/ping` to fetch node fingerprint (`UMH-DEV-...`) and require explicit user confirmation modal before saving to `localStorage`; add Vitest unit tests.
+  - **Allowed Paths:** `apps/web/src/lib/api/**`, `apps/web/src/lib/components/auth/**`
+
+### Stage 2: Cloudflare Free-Tier Control Plane & R2 Offload
+*Maximizes Cloudflare's $0 tier (Pages + Workers + KV/D1 + R2) while removing Cloudflare Tunnel video ToS risks.*
+
+- **Subphase 2.1.1 — Scaffold `apps/cf-discovery` Worker & Wrangler Config** | Skill: `cloudflare-edge-agent` | `50 mins / 70k tokens (L)`
+  - **Deliverables:** Build a minimal TypeScript Cloudflare Worker (`POST /register`, `GET /resolve/:code`, `DELETE /revoke`) backed by Cloudflare KV (free tier: 100k req/day). Hub registers its signed Ed25519 public key + Tailscale/LAN/Relay endpoints; zero media bytes ever touch the Worker.
+  - **Allowed Paths:** `apps/cf-discovery/**`, `.github/workflows/deploy_cloudflare.yml`
+- **Subphase 2.1.2 — Integrate Host Auto-Registration & Client Resolution** | Skill: `rust-systems-agent` + `cloudflare-edge-agent` | `55 mins / 75k tokens (L)`
+  - **Deliverables:** Add opt-in `UMH_DISCOVERY_WORKER_URL` heartbeat in `umh-host`; update `apps/web` and `packages/client_core` discovery cascade to resolve short hub codes via the Worker before falling back to `/umh-config.json`. Update docs to explicitly warn against proxying video over public Cloudflare Tunnel hostnames.
+  - **Allowed Paths:** `crates/umh-networking/**`, `services/host/**`, `apps/web/src/lib/api/**`, `docs/**`
+- **Subphase 2.2.1 — R2 Thumbnail, Poster & Trickplay Cache Offload** | Skill: `cloudflare-edge-agent` + `rust-systems-agent` | `60 mins / 80k tokens (L)`
+  - **Deliverables:** Add optional S3-compatible R2 asset mirror in `crates/umh-media` for generated posters, photo thumbnails, and trickplay sprites with signed/public CDN URLs so Web/Mobile library browsing is instant even on slow home uplinks.
+  - **Allowed Paths:** `crates/umh-media/**`, `crates/umh-api/src/routes/media.rs`
+- **Subphase 2.2.2 — Automated Encrypted `UMHENCB1` Backup Push to R2** | Skill: `rust-systems-agent` | `45 mins / 65k tokens (M)`
+  - **Deliverables:** Extend `umh-host --backup-now` and scheduled backup task to upload Argon2id+ChaCha20-Poly1305 encrypted SQLite snapshots to R2 with configurable retention pruning (staying well within 10 GB free tier).
+  - **Allowed Paths:** `crates/umh-crypto/**`, `services/host/**`
+
+### Stage 3: Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)
+*Transforms UMH from single-host + read-only federation into a true multi-device, heterogeneous distributed storage platform.*
+
+- **Subphase 3.1.1 — `umh-agent` Enrollment & Mutual-Auth Heartbeat** | Skill: `rust-systems-agent` | `80 mins / 115k tokens (XL)`
+  - **Deliverables:** Add `--role StorageAgent` mode to `umh-host` (or dedicated `umh-agent` bin) that pairs to a Primary Hub via `XXXX-XXXX` code, establishes Noise/X25519 or Tailscale mTLS identity, and pushes incremental local folder index diffs to the Primary Hub.
+  - **Allowed Paths:** `services/host/**`, `crates/umh-federation/**`, `crates/umh-identity/**`
+- **Subphase 3.1.2 — Direct Peer Byte-Range Streaming & Signed Capability Tokens** | Skill: `rust-systems-agent` + `security-auditor-agent` | `75 mins / 110k tokens (L)`
+  - **Deliverables:** Primary Hub issues short-lived Ed25519 capability tokens (`exp <= 15m`, scoped to file hash + user ACL) so clients stream media/files directly from the `umh-agent` holding the bytes (with `umh-relay` blind fallback if behind symmetric NAT).
+  - **Allowed Paths:** `crates/umh-api/**`, `crates/umh-federation/**`, `services/relay/**`
+- **Subphase 3.1.3 — 1-Click Agent Onboarding Wizard & Scripts** | Skill: `cinema-ui-agent` | `45 mins / 60k tokens (M)`
+  - **Deliverables:** Add "Add Remote Device" flow in Storage Studio generating a QR code + 1-line copyable PowerShell / Bash / Docker install command pre-populated with the 5-minute pairing code.
+  - **Allowed Paths:** `apps/web/src/lib/components/storage/**`, `packaging/**`
+- **Subphase 3.2.1 — Integrate `opendal` Storage Backend Trait** | Skill: `rust-systems-agent` | `75 mins / 105k tokens (L)`
+  - **Deliverables:** Refactor `crates/umh-storage` behind an async `StorageBackend` trait supporting `LocalFs` (jailed by `StorageSandbox`) and `OpenDalBackend` (S3, Cloudflare R2, Backblaze B2, WebDAV, SFTP) without requiring OS FUSE/`rclone` mounts.
+  - **Allowed Paths:** `crates/umh-storage/**`, `Cargo.toml`
+- **Subphase 3.2.2 — Encrypted Cloud Root Credentials & Storage Studio UI** | Skill: `security-auditor-agent` + `cinema-ui-agent` | `50 mins / 70k tokens (L)`
+  - **Deliverables:** Encrypt cloud storage credentials at rest in SQLite using the host identity seed; add native "Add Cloud Bucket (R2/S3/B2/WebDAV)" form in Storage Studio with live connectivity probe.
+  - **Allowed Paths:** `crates/umh-crypto/**`, `crates/umh-api/src/routes/storage.rs`, `apps/web/src/lib/components/storage/**`
+
+### Stage 4: Cinema UI/UX Modernization & High-Performance Streaming
+*Upgrades the UI from an admin dashboard to a Netflix/Plex-caliber experience and modernizes the video pipeline.*
+
+- **Subphase 4.1.1 — Dark/OLED Default Theme, Header Cleanup & Single Search** | Skill: `cinema-ui-agent` | `45 mins / 60k tokens (M)`
+  - **Deliverables:** Set Midnight/OLED as default theme; eliminate the 3 redundant search bars in favor of one unified `Ctrl+K` command/search bar + contextual filter pills; streamline unauthenticated landing into a clean full-screen Connect/Sign-In view.
+  - **Allowed Paths:** `apps/web/src/lib/components/layout/**`, `apps/web/src/routes/**`
+- **Subphase 4.1.2 — Storage Studio Progressive Disclosure & Persistent Audio Mini-Player** | Skill: `cinema-ui-agent` | `50 mins / 70k tokens (L)`
+  - **Deliverables:** Move the verbose Storage Device Onboarding & Setup Guide into a collapsible slide-over drawer so connected nodes/drives are immediately visible; add a persistent bottom audio mini-player bar that survives route switches across `#media`, `#files`, and `#storage`.
+  - **Allowed Paths:** `apps/web/src/lib/components/storage/**`, `apps/web/src/lib/components/player/**`, `apps/web/src/lib/stores/**`
+- **Subphase 4.2.1 — Upgrade HLS Engine to CMAF (`fMP4`) + Client WebCodecs Probe** | Skill: `rust-systems-agent` + `cinema-ui-agent` | `65 mins / 95k tokens (L)`
+  - **Deliverables:** Switch `crates/umh-streaming` HLS muxer from MPEG-TS to `fMP4`/CMAF for native HEVC/AV1 DirectStream; add browser MediaCapabilities/WebCodecs probe in `apps/web` so the 4-stage engine avoids unnecessary transcodes.
+  - **Allowed Paths:** `crates/umh-streaming/**`, `apps/web/src/lib/components/player/**`
+- **Subphase 4.2.2 — Startup GPU Auto-Probe & Scan-Time Trickplay Sprites** | Skill: `rust-systems-agent` | `60 mins / 85k tokens (L)`
+  - **Deliverables:** Auto-detect NVENC/QSV/VA-API/VideoToolbox at `umh-host` boot with graceful `libx264` fallback and HDR->SDR tone-mapping flags; generate WebVTT trickplay sprite sheets asynchronously during library scans.
+  - **Allowed Paths:** `crates/umh-streaming/**`, `crates/umh-media/**`
+- **Subphase 4.2.3 — Real-Time WebSocket Watch-Progress Sync** | Skill: `rust-systems-agent` + `cinema-ui-agent` | `50 mins / 75k tokens (L)`
+  - **Deliverables:** Broadcast playback state deltas over WebSocket per user profile so "Continue Watching" updates in `<1s` across browser, TV, and mobile sessions.
+  - **Allowed Paths:** `crates/umh-api/src/ws/**`, `apps/web/src/lib/stores/**`
+
+### Stage 5: Flutter Parity, Multi-Device Sync & v1.1 Production Release
+*Brings native Mobile, TV, and Desktop apps to parity, adds mobile camera backup & BLAKE3 sync, and hardens containers.*
+
+- **Subphase 5.1.1 — Shared `client_core` Photos, Music & Interactive File Transfers** | Skill: `flutter-multiplatform-agent` | `85 mins / 125k tokens (XL)`
+  - **Deliverables:** Expose Photo Gallery/Timeline, Music audio player, chunked file upload/download with resume, and expiring share link creation in `packages/client_core`, wired into `apps/mobile` and `apps/desktop`.
+  - **Allowed Paths:** `packages/client_core/**`, `apps/mobile/**`, `apps/desktop/**`
+- **Subphase 5.1.2 — Mobile Camera Auto-Backup & BLAKE3 Folder Sync** | Skill: `flutter-multiplatform-agent` | `85 mins / 125k tokens (XL)`
+  - **Deliverables:** Implement background camera-roll incremental upload (Android WorkManager / iOS BGTaskScheduler) with BLAKE3 deduplication + conflict-safe `.umh-versions` desktop folder sync.
+  - **Allowed Paths:** `packages/client_core/**`, `apps/mobile/**`, `apps/desktop/**`
+- **Subphase 5.2.1 — NAS-Ready Docker (`PUID`/`PGID`), Jellyfin-FFmpeg & Helm Hardening** | Skill: `rust-systems-agent` + `security-auditor-agent` | `65 mins / 95k tokens (L)`
+  - **Deliverables:** Update `docker/` multi-stage Dockerfiles to bundle Jellyfin-FFmpeg + VAAPI/QSV drivers, support `PUID`/`PGID` for Synology/TrueNAS/Unraid, and verify Helm chart + Prometheus/Grafana alerts.
+  - **Allowed Paths:** `docker/**`, `docker-compose*.yml`, `deploy/helm/**`
+- **Subphase 5.2.2 — End-to-End Verification & `V1_1_0_PRODUCTION_SIGN_OFF.md`** | Skill: `subphase-gatekeeper` | `60 mins / 80k tokens (L)`
+  - **Deliverables:** Run full cross-platform CI matrix (Rust, Web, Flutter, Docker, Helm, Cloudflare Pages/Worker, `cargo audit`), capture updated UI screenshots, and generate the signed-off production readiness scorecard.
+  - **Allowed Paths:** `docs/**`, `.github/workflows/**`
