@@ -4,6 +4,7 @@
 	import FileExplorer from '$lib/components/files/FileExplorer.svelte';
 	import MediaDashboard from '$lib/components/media/MediaDashboard.svelte';
 	import VideoPlayer from '$lib/components/player/VideoPlayer.svelte';
+	import AudioMiniPlayer from '$lib/components/player/AudioMiniPlayer.svelte';
 	import AdminConsole from '$lib/components/admin/AdminConsole.svelte';
 	import PlatformHub from '$lib/components/platform/PlatformHub.svelte';
 	import PairingModal from '$lib/components/pairing/PairingModal.svelte';
@@ -112,6 +113,7 @@
 	</Shell>
 
 	<VideoPlayer />
+	<AudioMiniPlayer />
 	<PairingModal />
 	<CastPickerModal />
 	<CastMiniBar />

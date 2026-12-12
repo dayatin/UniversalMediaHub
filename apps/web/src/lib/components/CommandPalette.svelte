@@ -3,6 +3,7 @@
 	import { toast } from '$lib/stores/toast.svelte';
 	import { storage } from '$lib/stores/storage.svelte';
 	import { mediaStore } from '$lib/stores/media.svelte';
+	import { audioStore } from '$lib/stores/audio.svelte';
 	import { pairingStore } from '$lib/stores/pairing.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
 	import Badge from '$lib/components/Badge.svelte';
@@ -233,8 +234,8 @@
 					category: 'Search',
 					icon: 'M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z',
 					perform: () => {
+						audioStore.playTrack(track, mediaStore.tracks);
 						mediaStore.activeDomain = 'music';
-						mediaStore.searchQuery = track.title;
 						onNavigate?.('media');
 						onClose();
 					}

@@ -13,6 +13,7 @@
 	import PhotoEditorModal from './PhotoEditorModal.svelte';
 	import PhotoPeopleAiView from './PhotoPeopleAiView.svelte';
 	import { playerStore } from '../../stores/player.svelte';
+	import { audioStore } from '../../stores/audio.svelte';
 	import { castStore } from '../../stores/casting.svelte';
 	import { storage as storageStore } from '../../stores/storage.svelte';
 	import { isPathOnReadOnlyRoot } from '../../utils/photoTimelineLayout';
@@ -1335,7 +1336,7 @@
 												<button
 													type="button"
 													class="p-1.5 rounded-full text-ink-muted hover:text-accent-ink hover:bg-accent transition-colors"
-													onclick={() => handlePlay(track.id)}
+													onclick={() => audioStore.playTrack(track, mediaStore.filteredTracks)}
 													aria-label="Play {track.title}"
 												>
 													<svg class="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24">

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { storage, formatBytes } from '../src/lib/stores/storage.svelte';
 import { storageApi } from '../src/lib/api/storage';
 import { api } from '../src/lib/api/client';
+import storageStudioRaw from '../src/lib/components/storage/StorageStudio.svelte?raw';
 import type { StorageRootProbeResult, StorageRootView, StorageTelemetrySummary } from '../src/lib/types/storage';
 
 describe('formatBytes helper utility', () => {
@@ -464,5 +465,14 @@ describe('StorageStore (Svelte 5 Runes Reactive Store)', () => {
 		const a2 = await storageApi.refreshAnalytics();
 		expect(a2.cache_hit).toBe(false);
 		expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/storage/analytics/refresh');
+	});
+});
+
+describe('Subphase 4.1.2 Storage Studio Progressive Disclosure Drawer', () => {
+	it('places StorageOnboardingGuide inside a collapsible slide-over drawer so connected drives appear first', () => {
+		expect(storageStudioRaw).toContain('data-testid="storage-onboarding-drawer"');
+		expect(storageStudioRaw).toContain('{#if showGuide}');
+		expect(storageStudioRaw).toContain('use:focusTrap');
+		expect(storageStudioRaw).not.toContain('{#if storage.roots.length === 0 || showGuide}');
 	});
 });

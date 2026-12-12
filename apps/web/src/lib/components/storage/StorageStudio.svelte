@@ -14,6 +14,7 @@
 	import RootAclModal from './RootAclModal.svelte';
 	import RemoteAgentWizardModal from './RemoteAgentWizardModal.svelte';
 	import AddCloudBucketModal from './AddCloudBucketModal.svelte';
+	import { focusTrap } from '$lib/actions/focusTrap';
 	import {
 		formatProviderBadge,
 		type CloudProbeResult,
@@ -219,14 +220,7 @@
 		</div>
 	</div>
 
-	<!-- Storage Onboarding Guide (prominently shown when no roots exist, or toggled on) -->
-	{#if storage.roots.length === 0 || showGuide}
-		<StorageOnboardingGuide
-			onOpenEnroll={() => (isEnrollModalOpen = true)}
-			{onOpenLogin}
-			{onOpenBootstrap}
-		/>
-	{/if}
+	<!-- Telemetry, Connected Nodes & Enrolled Roots Render Immediately Above the Fold -->
 
 	<!-- Storage Telemetry Overview Gauges -->
 	<StorageTelemetryGauges />
@@ -611,3 +605,55 @@
 	onClose={() => (isCloudBucketModalOpen = false)}
 	onSuccess={() => void refreshCloudRoots()}
 />
+
+<!-- Collapsible Slide-Over Drawer for Storage Onboarding & Setup Guide (Subphase 4.1.2) -->
+{#if showGuide}
+	<div
+		class="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm animate-in fade-in duration-150"
+		role="dialog"
+		aria-modal="true"
+		aria-label="Storage Device Onboarding & Setup Guide"
+		use:focusTrap={{ onClose: () => (showGuide = false) }}
+		data-testid="storage-onboarding-drawer"
+	>
+		<!-- Clickable backdrop area -->
+		<button
+			type="button"
+			aria-label="Close onboarding drawer"
+			onclick={() => (showGuide = false)}
+			class="flex-1 h-full cursor-default"
+		></button>
+
+		<div class="w-full max-w-2xl h-full bg-surface border-l border-edge shadow-2xl flex flex-col overflow-hidden">
+			<div class="flex items-center justify-between px-5 py-4 border-b border-edge bg-surface-elevated shrink-0">
+				<div class="flex items-center gap-2.5">
+					<Badge variant="info" size="sm">Setup Guide</Badge>
+					<h3 class="text-sm sm:text-base font-bold text-ink">
+						Storage Device Onboarding &amp; Setup Guide
+					</h3>
+				</div>
+				<button
+					type="button"
+					onclick={() => (showGuide = false)}
+					aria-label="Close onboarding guide drawer"
+					class="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface-inset transition-colors"
+				>
+					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
+					</svg>
+				</button>
+			</div>
+
+			<div class="flex-1 overflow-y-auto p-4 sm:p-5">
+				<StorageOnboardingGuide
+					onOpenEnroll={() => {
+						showGuide = false;
+						isEnrollModalOpen = true;
+					}}
+					{onOpenLogin}
+					{onOpenBootstrap}
+				/>
+			</div>
+		</div>
+	</div>
+{/if}

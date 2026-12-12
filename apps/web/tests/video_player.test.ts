@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { playerStore } from '../src/lib/stores/player.svelte';
+import { audioStore, resolveTrackSourceTarget } from '../src/lib/stores/audio.svelte';
+import pageRaw from '../src/routes/+page.svelte?raw';
+import audioMiniRaw from '../src/lib/components/player/AudioMiniPlayer.svelte?raw';
 import { streamingApi } from '../src/lib/api/streaming';
 import { mediaApi } from '../src/lib/api/media';
 import { api } from '../src/lib/api/client';
@@ -498,5 +501,105 @@ describe('Streaming REST API Client (Subphase 2.2.7)', () => {
 
 		vi.stubGlobal('navigator', origNav);
 		vi.stubGlobal('window', origWin);
+	});
+});
+
+describe('Subphase 4.1.2 Persistent Audio Mini-Player & Queue Store', () => {
+	beforeEach(() => {
+		audioStore.stop();
+		audioStore.repeatMode = 'off';
+	});
+
+	const tracks = [
+		{
+			id: 'trk-1',
+			file_id: 'D:\\Music\\Album\\01 Intro.flac',
+			title: 'Intro',
+			artist: 'UMH Artist',
+			album: 'First Album',
+			track_number: 1,
+			disc_number: 1,
+			duration_secs: 180,
+			bitrate_kbps: 1411,
+			codec: 'flac',
+			sample_rate_hz: 44100,
+			channels: 2
+		},
+		{
+			id: 'trk-2',
+			file_id: 'D:\\Music\\Album\\02 Horizon.mp3',
+			title: 'Horizon',
+			artist: 'UMH Artist',
+			album: 'First Album',
+			track_number: 2,
+			disc_number: 1,
+			duration_secs: 240,
+			bitrate_kbps: 320,
+			codec: 'mp3',
+			sample_rate_hz: 44100,
+			channels: 2
+		}
+	] as any[];
+
+	it('manages track queue, next/previous transitions, seek, mute, and repeat cycles cleanly', () => {
+		audioStore.playTrack(tracks[0], tracks);
+		expect(audioStore.isActive).toBe(true);
+		expect(audioStore.currentTrack?.id).toBe('trk-1');
+		expect(audioStore.hasNext).toBe(true);
+		expect(audioStore.hasPrevious).toBe(false);
+
+		expect(audioStore.playNext()).toBe(true);
+		expect(audioStore.currentTrack?.id).toBe('trk-2');
+		expect(audioStore.hasNext).toBe(false);
+		expect(audioStore.hasPrevious).toBe(true);
+
+		// Enable wrap-around repeat
+		audioStore.cycleRepeatMode();
+		expect(audioStore.repeatMode).toBe('all');
+		expect(audioStore.playNext()).toBe(true);
+		expect(audioStore.currentTrack?.id).toBe('trk-1');
+
+		// Seek past 3s restarts current track on previous
+		audioStore.seekTo(25);
+		expect(audioStore.currentTime).toBe(25);
+		expect(audioStore.playPrevious()).toBe(true);
+		expect(audioStore.currentTime).toBe(0);
+		expect(audioStore.currentTrack?.id).toBe('trk-1');
+
+		audioStore.stop();
+		expect(audioStore.isActive).toBe(false);
+	});
+
+	it('resolves local track paths to enrolled StorageRoot download URLs cleanly', () => {
+		const target = resolveTrackSourceTarget(tracks[0], [
+			{
+				root_id: 'root_music_01',
+				name: 'Music Vault',
+				host_device_id: 'dev-1',
+				canonical_host_path: 'D:\\Music',
+				storage_class: 'LocalDisk',
+				access_mode: 'ReadOnly',
+				status: 'Active',
+				quota_bytes: null,
+				used_bytes: 0,
+				available_bytes: 1000,
+				total_bytes: 1000,
+				usage_percentage: 0,
+				versioning_enabled: false,
+				created_at: 0,
+				updated_at: 0
+			}
+		]);
+		expect(target.url).toContain('/api/v1/files/download?');
+		expect(target.url).toContain('root_id=root_music_01');
+		expect(target.url).toContain('Album%2F01+Intro.flac');
+	});
+
+	it('mounts AudioMiniPlayer at root page level outside activeTab branches so it survives route switches', () => {
+		const mountIdx = pageRaw.indexOf('<AudioMiniPlayer />');
+		const shellCloseIdx = pageRaw.indexOf('</Shell>');
+		expect(mountIdx).toBeGreaterThan(shellCloseIdx);
+		expect(audioMiniRaw).toContain('data-testid="audio-mini-player"');
+		expect(audioMiniRaw).toContain('<audio');
 	});
 });
