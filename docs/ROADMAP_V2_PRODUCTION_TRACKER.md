@@ -30,7 +30,7 @@
 | **Stage 3** | **Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)** | — | — | — | `🔄 IN PROGRESS` | — | — |
 | Phase 3.1 | Lightweight `umh-agent` Storage Node Mode | — | — | — | `🔄 IN PROGRESS` | — | — |
 | `3.1.1` | `umh-agent` Enrollment & Mutual-Auth Heartbeat | `rust-systems-agent` | 80 mins | 115k (XL) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 583 passed, 0 failed, 0 ignored (incl. 3 `umh-identity::agent` XXXX-XXXX/X25519/mTLS tests, 1 `umh-federation::agent_sync` incremental diff test, & 1 `umh-host::agent` mock-Hub integration test) | `72d9ad7` |
-| `3.1.2` | Direct Peer Byte-Range Streaming & Signed Capability Tokens | `rust-systems-agent` + `security-auditor-agent` | 75 mins | 110k (L) | `⬜ NOT STARTED` | — | — |
+| `3.1.2` | Direct Peer Byte-Range Streaming & Signed Capability Tokens | `rust-systems-agent` + `security-auditor-agent` | 75 mins | 110k (L) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 587 passed, 0 failed, 0 ignored (incl. 2 `umh-federation::peer_capability` tests, `umh-api::routes::federation::peer_stream_tests`, & `umh-relay` blind NAT E2EE 206 test) | `41110f2` |
 | `3.1.3` | 1-Click Agent Onboarding Wizard & Scripts | `cinema-ui-agent` | 45 mins | 60k (M) | `⬜ NOT STARTED` | — | — |
 | Phase 3.2 | Native Cloud & NAS Storage via Apache OpenDAL | — | — | — | `⬜ NOT STARTED` | — | — |
 | `3.2.1` | Integrate `opendal` Storage Backend Trait | `rust-systems-agent` | 75 mins | 105k (L) | `⬜ NOT STARTED` | — | — |
