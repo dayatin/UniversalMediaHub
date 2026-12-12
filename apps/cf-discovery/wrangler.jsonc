@@ -1,0 +1,30 @@
+{
+	"$schema": "https://unpkg.com/wrangler@latest/config-schema.json",
+	"name": "umh-discovery",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-12",
+	"compatibility_flags": ["nodejs_compat"],
+	"observability": {
+		"enabled": true,
+		"head_sampling_rate": 1,
+		"logs": {
+			"enabled": true,
+			"invocation_logs": true
+		},
+		"traces": {
+			"enabled": true,
+			"head_sampling_rate": 1
+		}
+	},
+	"vars": {
+		"MAX_RECORD_TTL_SECS": "2592000",
+		"DEFAULT_RECORD_TTL_SECS": "604800",
+		"REPLAY_WINDOW_MS": "300000"
+	},
+	"kv_namespaces": [
+		{
+			"binding": "DISCOVERY_KV",
+			"id": "00000000000000000000000000000000"
+		}
+	]
+}
