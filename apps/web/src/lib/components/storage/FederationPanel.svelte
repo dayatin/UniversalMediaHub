@@ -7,7 +7,9 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Card from '$lib/components/Card.svelte';
 	import Input from '$lib/components/Input.svelte';
+	import RemoteAgentWizardModal from './RemoteAgentWizardModal.svelte';
 
+	let isRemoteWizardOpen = $state(false);
 	let isEnrollOpen = $state(false);
 	let endpointUrl = $state('');
 	let pairToken = $state('');
@@ -134,6 +136,14 @@
 
 		{#if auth.isAdmin}
 			<div class="flex flex-wrap items-center gap-2">
+				<Button
+					variant="primary"
+					size="sm"
+					onclick={() => (isRemoteWizardOpen = true)}
+					data-testid="federation-add-remote-device-btn"
+				>
+					+ Add Remote Device
+				</Button>
 				<Button
 					variant="ghost"
 					size="sm"
@@ -448,3 +458,9 @@
 	{/if}
 </Card>
 </div>
+
+<RemoteAgentWizardModal
+	isOpen={isRemoteWizardOpen}
+	onClose={() => (isRemoteWizardOpen = false)}
+	onPaired={() => void storage.refreshFederation(auth.isAdmin)}
+/>

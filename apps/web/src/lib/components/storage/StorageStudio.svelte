@@ -12,6 +12,7 @@
 	import EnrollRootModal from './EnrollRootModal.svelte';
 	import EditRootModal from './EditRootModal.svelte';
 	import RootAclModal from './RootAclModal.svelte';
+	import RemoteAgentWizardModal from './RemoteAgentWizardModal.svelte';
 	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
 
 	interface Props {
@@ -24,6 +25,7 @@
 	let searchQuery = $state('');
 	let statusFilter = $state<string>('ALL');
 	let isEnrollModalOpen = $state(false);
+	let isRemoteAgentWizardOpen = $state(false);
 	let isEditModalOpen = $state(false);
 	let isAclModalOpen = $state(false);
 	let showGuide = $state(false);
@@ -119,6 +121,19 @@
 				Refresh
 			</Button>
 
+			{#if auth.isAdmin}
+				<Button
+					variant="secondary"
+					onclick={() => (isRemoteAgentWizardOpen = true)}
+					data-testid="add-remote-device-btn"
+				>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+					</svg>
+					Add Remote Device
+				</Button>
+			{/if}
+
 			<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
 				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
@@ -213,7 +228,20 @@
 			</div>
 			{#if !searchQuery && statusFilter === 'ALL'}
 				<div class="flex flex-wrap items-center justify-center gap-3">
-					<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
+					{#if auth.isAdmin}
+				<Button
+					variant="secondary"
+					onclick={() => (isRemoteAgentWizardOpen = true)}
+					data-testid="add-remote-device-btn"
+				>
+					<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+					</svg>
+					Add Remote Device
+				</Button>
+			{/if}
+
+			<Button variant="primary" onclick={() => (isEnrollModalOpen = true)}>
 						<svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
 						</svg>
@@ -407,4 +435,10 @@
 		isAclModalOpen = false;
 		selectedRootForAcl = null;
 	}}
+/>
+
+<RemoteAgentWizardModal
+	isOpen={isRemoteAgentWizardOpen}
+	onClose={() => (isRemoteAgentWizardOpen = false)}
+	onPaired={() => void storage.refreshFederation(auth.isAdmin)}
 />
