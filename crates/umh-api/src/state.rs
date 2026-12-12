@@ -164,6 +164,10 @@ pub struct AppState {
         Arc<RwLock<HashMap<String, crate::routes::pairing::QuickConnectCodeRecord>>>,
     /// Dynamic CORS origins (initialized from config + persisted `remote_access.json` Cloudflare/Web origins).
     pub allowed_web_origins: Arc<RwLock<Vec<String>>>,
+    /// Single-use `XXXX-XXXX` StorageAgent enrollment coordinator (`Subphase 3.1.1`/`3.1.2`).
+    pub agent_coordinator: Arc<AsyncRwLock<umh_identity::AgentEnrollmentCoordinator>>,
+    /// Verified Hub-side incremental file mirrors for enrolled `StorageAgent`s (`Subphase 3.1.1`/`3.1.2`).
+    pub agent_mirrors: Arc<AsyncRwLock<HashMap<String, umh_federation::AgentHubIndexMirror>>>,
 }
 
 impl AppState {
@@ -281,6 +285,10 @@ impl AppState {
             )),
             quick_connect_codes: Arc::new(RwLock::new(HashMap::new())),
             allowed_web_origins: Arc::new(RwLock::new(initial_cors)),
+            agent_coordinator: Arc::new(AsyncRwLock::new(
+                umh_identity::AgentEnrollmentCoordinator::new(),
+            )),
+            agent_mirrors: Arc::new(AsyncRwLock::new(HashMap::new())),
         }
     }
 

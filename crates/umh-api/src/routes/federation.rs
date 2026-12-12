@@ -10,7 +10,7 @@ use std::{
 use axum::{
     body::Body,
     extract::{OriginalUri, Path, Query, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
@@ -24,14 +24,18 @@ use umh_crypto::audit::{AuditEventType, AuditOutcome};
 use umh_federation::{
     catalog::{FederatedCatalogSnapshot, FederatedLibraryMetadata, FederatedMediaItem},
     pairing::{FederatedPeerRecord, FederationInvitation, FederationLinkProposal},
+    parse_http_byte_range,
     proxy::RemotePlaybackRequest,
     rbac::{FederatedCapabilityScope, FederatedCapabilityToken},
-    FederationPeerStatus,
+    AgentHeartbeatMessage, AgentHubIndexMirror, AgentIndexDiffBatch, FederationPeerStatus,
+    PeerStreamCapabilityToken, DEFAULT_PEER_CAPABILITY_TTL_SECS, MAX_PEER_CAPABILITY_TTL_SECS,
 };
+use umh_identity::{AgentEnrollmentRequest, AgentPairingTicket};
 use umh_media::models::{Movie, Photo, Series, Track};
+use umh_networking::relay::{RelayAdmissionTicket, DEFAULT_MAX_TICKET_TTL_SECS};
 use umh_storage::{
     PersistedFederatedNode, PersistedTrustedHub, StorageAccessMode, StorageClass,
-    StorageRootStatus, StorageRootView,
+    StorageRootStatus, StorageRootView, VfsPath, VirtualFileSystem,
 };
 use umh_streaming::session::StreamingSession;
 
@@ -2866,11 +2870,27 @@ pub fn standard_router() -> Router<AppState> {
             post(export_heartbeat_streaming_session),
         )
         .route("/federation/export/revoke", post(export_hub_revoked_notice))
+        .route(
+            "/federation/agent/pairing-code",
+            post(issue_agent_pairing_code),
+        )
+        .route("/federation/agent/enroll", post(enroll_storage_agent))
+        .route(
+            "/federation/agent/index-diff",
+            post(ingest_agent_index_diff),
+        )
+        .route("/federation/agent/heartbeat", post(ingest_agent_heartbeat))
+        .route("/federation/agents", get(list_enrolled_agents))
+        .route(
+            "/federation/agents/{agent_id}/capability-token",
+            post(issue_agent_capability_token),
+        )
 }
 
 /// Long-running O(1) streaming federation export endpoints (bypass short RPC `timeout_layer`).
 pub fn streaming_router() -> Router<AppState> {
     Router::new()
+        .route("/federation/peer-stream", get(serve_peer_capability_stream))
         .route(
             "/federation/export/files/download",
             get(export_files_download),
@@ -2919,4 +2939,806 @@ pub fn streaming_router() -> Router<AppState> {
             "/federation/export/media/{media_id}/thumbnail",
             get(export_media_thumbnail),
         )
+}
+
+/// Request payload to mint a single-use `XXXX-XXXX` StorageAgent onboarding pairing ticket.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct IssueAgentPairingCodeRequest {
+    /// Ticket validity in seconds (`60..=3600`, defaults to `300` = 5m).
+    pub ttl_secs: Option<u64>,
+    /// Optional Primary Hub URL embedded in onboarding commands.
+    pub hub_endpoint_url: Option<String>,
+}
+
+/// Request payload sent by an authenticated client to mint a direct peer streaming capability token.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IssuePeerCapabilityRequest {
+    /// Target storage root ID on the `StorageAgent`.
+    pub root_id: String,
+    /// Forward-slash relative path inside `root_id`.
+    pub relative_path: String,
+    /// Optional requested token TTL in seconds (`1..=900`; defaults to `900` = 15m).
+    pub ttl_secs: Option<u64>,
+    /// Whether blind `umh-relay` fallback descriptor should be included behind symmetric NAT.
+    pub include_relay_fallback: Option<bool>,
+}
+
+/// Blind `umh-relay` E2EE fallback descriptor emitted when client or agent is behind symmetric NAT.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerRelayFallbackDescriptor {
+    /// Hub-signed single-use relay admission ticket.
+    pub ticket: RelayAdmissionTicket,
+    /// Target StorageAgent Ed25519 verifying key in lowercase hex.
+    pub target_node_signing_public_hex: String,
+    /// Relay control TCP address if configured on Primary Hub.
+    pub control_addr: Option<String>,
+    /// Relay data TCP address if configured on Primary Hub.
+    pub data_addr: Option<String>,
+    /// HTTP path + capability query to tunnel inside `EncryptedTunnelStream`.
+    pub peer_stream_path: String,
+}
+
+/// Response returned by `POST /api/v1/federation/agents/{agent_id}/capability-token`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IssuePeerCapabilityResponse {
+    /// Structured signed capability token (`exp <= 15m`, scoped to BLAKE3 file hash + ACL).
+    pub token: PeerStreamCapabilityToken,
+    /// Compact ASCII encoding for `?cap=` or `X-UMH-Capability-Token` transport.
+    pub compact_token: String,
+    /// Direct HTTP/HTTPS URL on the `StorageAgent` (when agent advertises a reachable endpoint).
+    pub direct_stream_url: Option<String>,
+    /// Optional zero-knowledge `umh-relay` fallback ticket + peer stream path for symmetric NAT.
+    pub relay_fallback: Option<PeerRelayFallbackDescriptor>,
+}
+
+/// Query parameters for `GET /api/v1/federation/peer-stream`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PeerStreamQuery {
+    /// Compact signed [`PeerStreamCapabilityToken`].
+    pub cap: Option<String>,
+}
+
+fn extract_bearer_or_agent_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// `POST /api/v1/federation/agent/pairing-code` (`RequireAdmin`) — generates single-use `XXXX-XXXX` ticket.
+pub async fn issue_agent_pairing_code(
+    State(state): State<AppState>,
+    admin: RequireAdmin,
+    body: Option<Json<IssueAgentPairingCodeRequest>>,
+) -> Result<(StatusCode, Json<AgentPairingTicket>), ApiErrorResponse> {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let hub_url = req
+        .hub_endpoint_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            state
+                .federation_advertise_url
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string())
+        });
+
+    let ticket = {
+        let mut coord = state.agent_coordinator.write().await;
+        coord.issue_pairing_ticket(&state.device_keypair, hub_url, req.ttl_secs, now_secs())
+    };
+
+    let _ = record_admin_audit_persisted(
+        &state,
+        &admin.0,
+        AuditEventType::DevicePairingInitiated,
+        &format!("federation:agent_ticket:{}", ticket.pair_code),
+        AuditOutcome::Success,
+        &json!({ "expires_at_sec": ticket.expires_at_sec }).to_string(),
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(ticket)))
+}
+
+/// `POST /api/v1/federation/agent/enroll` — validates & consumes `XXXX-XXXX` StorageAgent enrollment.
+pub async fn enroll_storage_agent(
+    State(state): State<AppState>,
+    Json(req): Json<AgentEnrollmentRequest>,
+) -> Result<(StatusCode, Json<umh_identity::AgentEnrollmentReceipt>), ApiErrorResponse> {
+    let now = now_secs();
+    let (receipt, record) = {
+        let mut coord = state.agent_coordinator.write().await;
+        coord
+            .redeem_enrollment(&state.device_keypair, &req, 15, now)
+            .map_err(|e| {
+                ApiErrorResponse::forbidden(
+                    "AGENT_ENROLLMENT_REJECTED",
+                    format!("StorageAgent enrollment rejected: {e}"),
+                )
+            })?
+    };
+
+    {
+        let mut mirrors = state.agent_mirrors.write().await;
+        mirrors.insert(
+            record.agent_device_id.clone(),
+            AgentHubIndexMirror::new(
+                record.agent_device_id.clone(),
+                record.ed25519_public_hex.clone(),
+            ),
+        );
+    }
+
+    if let Some(ref endpoint) = record.advertise_endpoint {
+        let fed_rec = FederatedNodeRecord {
+            node_id: record.agent_device_id.clone(),
+            node_name: record.agent_name.clone(),
+            node_role: "StorageAgent".to_string(),
+            public_key_hex: record.ed25519_public_hex.clone(),
+            endpoint_url: endpoint.trim_end_matches('/').to_string(),
+            status: FederationPeerStatus::ConnectedReadOnly,
+            is_online: true,
+            latency_ms: None,
+            established_at_sec: now,
+            last_seen_sec: now,
+            last_sync_error: None,
+            shared_roots: Vec::new(),
+            last_catalog: None,
+        };
+        if let Ok(mut guard) = state.federated_nodes.write() {
+            guard.insert(fed_rec.node_id.clone(), fed_rec.clone());
+        }
+        persist_node_record(&state, &fed_rec).await;
+    }
+
+    info!(
+        agent_device_id = %record.agent_device_id,
+        agent_name = %record.agent_name,
+        "StorageAgent enrolled via XXXX-XXXX mutual handshake"
+    );
+
+    Ok((StatusCode::CREATED, Json(receipt)))
+}
+
+async fn authenticate_agent_bearer(
+    state: &AppState,
+    headers: &HeaderMap,
+    agent_device_id: &str,
+) -> Result<umh_identity::AgentEnrollmentRecord, ApiErrorResponse> {
+    let token = extract_bearer_or_agent_header(headers).ok_or_else(|| {
+        ApiErrorResponse::unauthorized(
+            "MISSING_AGENT_SESSION",
+            "Agent endpoint requires Authorization: Bearer <session_token>",
+        )
+    })?;
+    let coord = state.agent_coordinator.read().await;
+    let rec = coord
+        .get_active_agent(agent_device_id)
+        .ok_or_else(|| {
+            ApiErrorResponse::forbidden(
+                "AGENT_UNKNOWN_OR_REVOKED",
+                format!("StorageAgent '{agent_device_id}' is unknown or revoked"),
+            )
+        })?
+        .clone();
+    if !bool::from(rec.session_token.as_bytes().ct_eq(token.as_bytes())) {
+        return Err(ApiErrorResponse::unauthorized(
+            "INVALID_AGENT_SESSION",
+            "Agent session token mismatch",
+        ));
+    }
+    Ok(rec)
+}
+
+/// `POST /api/v1/federation/agent/index-diff` — applies signed incremental folder index deltas from an agent.
+pub async fn ingest_agent_index_diff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(batch): Json<AgentIndexDiffBatch>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    let _rec = authenticate_agent_bearer(&state, &headers, &batch.agent_device_id).await?;
+    let (applied, seq, total_tracked) = {
+        let mut mirrors = state.agent_mirrors.write().await;
+        let mirror = mirrors.get_mut(&batch.agent_device_id).ok_or_else(|| {
+            ApiErrorResponse::not_found(format!(
+                "Agent mirror for '{}' not initialized",
+                batch.agent_device_id
+            ))
+        })?;
+        let applied = mirror.apply_diff_batch(&batch).map_err(|e| {
+            ApiErrorResponse::forbidden(
+                "INVALID_AGENT_INDEX_DIFF",
+                format!("Agent index diff rejected: {e}"),
+            )
+        })?;
+        (applied, mirror.sequence_no(), mirror.entries().len())
+    };
+
+    Ok(Json(json!({
+        "accepted": true,
+        "applied_deltas": applied,
+        "sequence_no": seq,
+        "tracked_files": total_tracked,
+    })))
+}
+
+/// `POST /api/v1/federation/agent/heartbeat` — verifies mutual Ed25519 agent heartbeat & updates endpoint state.
+pub async fn ingest_agent_heartbeat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(hb): Json<AgentHeartbeatMessage>,
+) -> Result<Json<serde_json::Value>, ApiErrorResponse> {
+    let rec = authenticate_agent_bearer(&state, &headers, &hb.agent_device_id).await?;
+    hb.verify(&rec.ed25519_public_hex).map_err(|e| {
+        ApiErrorResponse::forbidden(
+            "INVALID_AGENT_HEARTBEAT",
+            format!("Heartbeat signature verification failed: {e}"),
+        )
+    })?;
+
+    let now = now_secs();
+    if let Ok(mut guard) = state.federated_nodes.write() {
+        if let Some(node) = guard.get_mut(&hb.agent_device_id) {
+            node.is_online = true;
+            node.last_seen_sec = now;
+            if let Some(ref ep) = hb.advertise_endpoint {
+                node.endpoint_url = ep.trim_end_matches('/').to_string();
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "ok": true,
+        "last_seen_sec": now,
+        "sequence_no": hb.sequence_no,
+        "tracked_file_count": hb.tracked_file_count,
+    })))
+}
+
+/// `GET /api/v1/federation/agents` (`AuthenticatedSession`) — lists active enrolled StorageAgents.
+pub async fn list_enrolled_agents(
+    State(state): State<AppState>,
+    _session: AuthenticatedSession,
+) -> Json<Vec<serde_json::Value>> {
+    let agents = state.agent_coordinator.read().await.list_agents();
+    let mirrors = state.agent_mirrors.read().await;
+    let views = agents
+        .into_iter()
+        .filter(|a| !a.is_revoked)
+        .map(|a| {
+            let tracked = mirrors
+                .get(&a.agent_device_id)
+                .map_or(0, |m| m.entries().len());
+            json!({
+                "agent_device_id": a.agent_device_id,
+                "agent_name": a.agent_name,
+                "agent_visual_fingerprint": a.agent_visual_fingerprint,
+                "advertise_endpoint": a.advertise_endpoint,
+                "transport": a.transport,
+                "watched_roots": a.watched_roots,
+                "tracked_files": tracked,
+                "enrolled_at_sec": a.enrolled_at_sec,
+                "last_seen_sec": a.last_seen_sec,
+            })
+        })
+        .collect();
+    Json(views)
+}
+
+/// `POST /api/v1/federation/agents/{agent_id}/capability-token` (`AuthenticatedSession`) —
+/// validates user per-root ACL, verifies target file inside the agent's index mirror,
+/// and issues a short-lived (`exp <= 15m`) Ed25519 capability token + optional `umh-relay` fallback.
+pub async fn issue_agent_capability_token(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(agent_id): Path<String>,
+    Json(req): Json<IssuePeerCapabilityRequest>,
+) -> Result<Json<IssuePeerCapabilityResponse>, ApiErrorResponse> {
+    if state.root_acls.is_enforced() && !session.is_admin() {
+        let direct_perm = state.root_acls.effective_permission(
+            &req.root_id,
+            session.account_id(),
+            session.role(),
+        );
+        let fed_root_key = format!("fed__{agent_id}__{}", req.root_id);
+        let fed_perm = state.root_acls.effective_permission(
+            &fed_root_key,
+            session.account_id(),
+            session.role(),
+        );
+        if direct_perm < crate::middleware::acl::AclPermission::ReadOnly
+            && fed_perm < crate::middleware::acl::AclPermission::ReadOnly
+        {
+            return Err(ApiErrorResponse::forbidden(
+                "MEDIA_ACL_DENIED",
+                format!(
+                    "You do not have read access to agent '{agent_id}' root '{}'",
+                    req.root_id
+                ),
+            ));
+        }
+    }
+
+    let agent_rec = {
+        let coord = state.agent_coordinator.read().await;
+        coord
+            .get_active_agent(&agent_id)
+            .ok_or_else(|| {
+                ApiErrorResponse::not_found(format!("Active StorageAgent '{agent_id}' not found"))
+            })?
+            .clone()
+    };
+
+    let rel_clean = req.relative_path.trim().trim_start_matches('/').to_string();
+    let file_entry = {
+        let mirrors = state.agent_mirrors.read().await;
+        let mirror = mirrors.get(&agent_id).ok_or_else(|| {
+            ApiErrorResponse::not_found(format!("No mirrored file index for agent '{agent_id}'"))
+        })?;
+        mirror
+            .entries()
+            .get(&(req.root_id.clone(), rel_clean.clone()))
+            .map(|(_, e)| e.clone())
+            .ok_or_else(|| {
+                ApiErrorResponse::not_found(format!(
+                    "File '{}/{}' not found on StorageAgent '{agent_id}'",
+                    req.root_id, rel_clean
+                ))
+            })?
+    };
+
+    let ttl_secs = req.ttl_secs.unwrap_or(DEFAULT_PEER_CAPABILITY_TTL_SECS);
+    if ttl_secs == 0 || ttl_secs > MAX_PEER_CAPABILITY_TTL_SECS {
+        return Err(ApiErrorResponse::bad_request(format!(
+            "Capability ttl_secs must be between 1 and {MAX_PEER_CAPABILITY_TTL_SECS} seconds (15m max)"
+        )));
+    }
+
+    let now = now_secs();
+    let allow_relay = req.include_relay_fallback.unwrap_or(true);
+    let token = PeerStreamCapabilityToken::issue(
+        &state.device_keypair,
+        agent_id.clone(),
+        session.account_id().to_string(),
+        session.profile_id().map(ToOwned::to_owned),
+        req.root_id.clone(),
+        rel_clean,
+        file_entry.blake3_hash.clone(),
+        file_entry.size_bytes,
+        ttl_secs,
+        allow_relay,
+        now,
+    )
+    .map_err(|e| ApiErrorResponse::forbidden("CAPABILITY_ISSUE_FAILED", e.to_string()))?;
+
+    let compact_token = token
+        .encode_compact()
+        .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+    let peer_stream_path = format!("/api/v1/federation/peer-stream?cap={compact_token}");
+    let direct_stream_url = agent_rec
+        .advertise_endpoint
+        .as_deref()
+        .map(|ep| format!("{}{}", ep.trim_end_matches('/'), peer_stream_path));
+
+    let relay_cfg = state
+        .relay_config
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let need_relay = allow_relay
+        && (relay_cfg.enabled
+            || direct_stream_url.is_none()
+            || req.include_relay_fallback == Some(true));
+
+    let relay_fallback = if need_relay {
+        let mut target_node_bytes = [0u8; 32];
+        if let Ok(decoded) = hex::decode(&agent_rec.ed25519_public_hex) {
+            if decoded.len() == 32 {
+                target_node_bytes.copy_from_slice(&decoded);
+            }
+        }
+        let mut ticket = RelayAdmissionTicket {
+            ticket_id: rand::random(),
+            hub_id: state.device_keypair.signing_public(),
+            client_fingerprint: *blake3::hash(session.account_id().as_bytes()).as_bytes(),
+            target_node_id: target_node_bytes,
+            max_bandwidth_kbps: 50_000,
+            max_duration_sec: ttl_secs.min(u64::from(u32::MAX)) as u32,
+            expires_at: now + ttl_secs.min(DEFAULT_MAX_TICKET_TTL_SECS),
+            signature: [0u8; 64],
+        };
+        ticket.sign_with_hub_key(&state.device_keypair);
+        Some(PeerRelayFallbackDescriptor {
+            ticket,
+            target_node_signing_public_hex: agent_rec.ed25519_public_hex.clone(),
+            control_addr: relay_cfg.control_addr,
+            data_addr: relay_cfg.data_addr,
+            peer_stream_path,
+        })
+    } else {
+        None
+    };
+
+    Ok(Json(IssuePeerCapabilityResponse {
+        token,
+        compact_token,
+        direct_stream_url,
+        relay_fallback,
+    }))
+}
+
+async fn compute_vfs_file_blake3_hex(
+    vfs: &umh_storage::LocalFileSystemVfs,
+    vfs_path: &VfsPath,
+    total_size: u64,
+) -> Result<String, ApiErrorResponse> {
+    const CHUNK_LEN: usize = 64 * 1024;
+    let mut hasher = blake3::Hasher::new();
+    let mut offset = 0u64;
+    while offset < total_size {
+        let to_read = (total_size - offset).min(CHUNK_LEN as u64) as usize;
+        let bytes = vfs
+            .read_range(vfs_path, offset, to_read)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        if bytes.is_empty() {
+            break;
+        }
+        hasher.update(&bytes);
+        offset = offset.saturating_add(bytes.len() as u64);
+    }
+    Ok(hex::encode(hasher.finalize().as_bytes()))
+}
+
+/// `GET /api/v1/federation/peer-stream?cap=<token>` — serves HTTP `200`/`206 Partial Content` directly
+/// from the `StorageAgent` after verifying the Hub's Ed25519 capability signature, `<= 15m` TTL,
+/// `StorageSandbox` containment, and live on-disk BLAKE3 hash match.
+pub async fn serve_peer_capability_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<PeerStreamQuery>,
+) -> Result<Response, ApiErrorResponse> {
+    let raw_cap = query
+        .cap
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            headers
+                .get("x-umh-capability-token")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| extract_bearer_or_agent_header(&headers))
+        .ok_or_else(|| {
+            ApiErrorResponse::unauthorized(
+                "MISSING_CAPABILITY_TOKEN",
+                "Direct peer stream requires ?cap=<token>, X-UMH-Capability-Token, or Bearer capability",
+            )
+        })?;
+
+    let token = PeerStreamCapabilityToken::decode_compact(&raw_cap)
+        .map_err(|e| ApiErrorResponse::forbidden("INVALID_CAPABILITY_TOKEN", e.to_string()))?;
+
+    // Resolve trusted Hub Ed25519 public key (trusted federated Hub OR local Hub keypair in hybrid/loopback).
+    let trusted_hub_pub_hex = if token.issuer_hub_id == state.device_id() {
+        hex::encode(state.device_keypair.signing_public())
+    } else {
+        let guard = state
+            .trusted_hubs
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        let hub = guard.get(&token.issuer_hub_id).ok_or_else(|| {
+            ApiErrorResponse::forbidden(
+                "UNTRUSTED_ISSUER_HUB",
+                format!(
+                    "Capability issuer Hub '{}' is not trusted",
+                    token.issuer_hub_id
+                ),
+            )
+        })?;
+        if hub.status == FederationPeerStatus::Revoked {
+            return Err(ApiErrorResponse::forbidden(
+                "TRUSTED_HUB_REVOKED",
+                "Capability issuer Hub trust has been revoked",
+            ));
+        }
+        hub.hub_public_key_hex.clone()
+    };
+
+    // Enforce physical StorageSandbox containment & live file BLAKE3 hash pin before serving bytes.
+    let (vfs, _sandbox, _root) =
+        crate::routes::files::resolve_vfs_and_sandbox(&state, &token.root_id)?;
+    let vfs_path = VfsPath::new(&token.relative_path).map_err(ApiErrorResponse::from)?;
+    let meta = vfs
+        .metadata(&vfs_path)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    let actual_blake3_hex = compute_vfs_file_blake3_hex(&vfs, &vfs_path, meta.size_bytes).await?;
+
+    token
+        .verify_for_stream(
+            &trusted_hub_pub_hex,
+            &state.device_id(),
+            &actual_blake3_hex,
+            now_secs(),
+        )
+        .map_err(|e| {
+            ApiErrorResponse::forbidden("CAPABILITY_VERIFICATION_FAILED", e.to_string())
+        })?;
+
+    // Validate strict RFC 9110 Range header upfront for deterministic 416 responses on invalid seeks.
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    if parse_http_byte_range(range_hdr, meta.size_bytes).is_err() {
+        let mut res = (StatusCode::RANGE_NOT_SATISFIABLE, Body::empty()).into_response();
+        res.headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if let Ok(cr) = HeaderValue::from_str(&format!("bytes */{}", meta.size_bytes)) {
+            res.headers_mut().insert(header::CONTENT_RANGE, cr);
+        }
+        return Ok(res);
+    }
+
+    let mut resp = crate::routes::files::download_file_inner(
+        &state,
+        &token.root_id,
+        &token.relative_path,
+        true,
+        &headers,
+    )
+    .await?;
+
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-umh-peer-direct"),
+        HeaderValue::from_static("true"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&token.token_id) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-umh-capability-id"), hv);
+    }
+    if let Ok(hv) = HeaderValue::from_str(&actual_blake3_hex) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-umh-file-blake3"), hv);
+    }
+    Ok(resp)
+}
+
+#[cfg(test)]
+mod peer_stream_tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use umh_crypto::identity::DeviceIdentityKeypair;
+    use umh_federation::{AgentLocalIndexTracker, AgentWatchedRoot};
+    use umh_identity::{AccountRole, AgentEnrollmentRequest};
+    use umh_storage::EnrollRootRequest;
+
+    #[tokio::test]
+    async fn agent_enrollment_capability_minting_acl_and_direct_byte_range_stream() {
+        let hub_kp = DeviceIdentityKeypair::generate();
+        let hub_state = AppState::new(crate::config::ApiServerConfig::default(), hub_kp, None);
+
+        let agent_kp = DeviceIdentityKeypair::generate();
+        let agent_state = AppState::new(
+            crate::config::ApiServerConfig::default(),
+            DeviceIdentityKeypair::from_bytes(
+                &agent_kp.export_private_keys().0,
+                &agent_kp.export_private_keys().1,
+            ),
+            None,
+        );
+
+        // Register trusted Hub on Agent state
+        {
+            let mut hubs = agent_state.trusted_hubs.write().expect("lock hubs");
+            hubs.insert(
+                hub_state.device_id(),
+                TrustedHubRecord {
+                    hub_id: hub_state.device_id(),
+                    hub_name: "PrimaryHub".to_string(),
+                    hub_public_key_hex: hex::encode(hub_state.device_keypair.signing_public()),
+                    hub_endpoint_url: "http://127.0.0.1:8080".to_string(),
+                    status: FederationPeerStatus::ConnectedReadOnly,
+                    allowed_root_ids: vec!["*".to_string()],
+                    established_at_sec: now_secs(),
+                    last_sync_sec: now_secs(),
+                },
+            );
+        }
+
+        // Create StorageSandbox-enrolled temp directory on Agent node
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "umh_peer_stream_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        std::fs::write(tmp_dir.join("clip.bin"), payload).expect("write clip");
+
+        let canonical = std::fs::canonicalize(&tmp_dir).expect("canonicalize");
+        let enrolled_root = agent_state
+            .storage_manager
+            .enroll_root(
+                EnrollRootRequest {
+                    name: "Agent Media".to_string(),
+                    path: canonical.display().to_string(),
+                    storage_class: None,
+                    access_mode: Some(StorageAccessMode::ReadOnly),
+                    quota_bytes: None,
+                    versioning_enabled: None,
+                },
+                &agent_state.device_id(),
+            )
+            .await
+            .expect("enroll root");
+        let root_id = enrolled_root.root_id.as_str();
+
+        // Configure Hub ACL isolating enrolled agent root to alice only (bob denied)
+        hub_state.root_acls.upsert_grant(
+            root_id,
+            crate::middleware::acl::AclPrincipalType::Account,
+            "alice",
+            crate::middleware::acl::AclPermission::ReadOnly,
+        );
+
+        // 1. Issue pairing ticket & enroll agent
+        let ticket = hub_state
+            .agent_coordinator
+            .write()
+            .await
+            .issue_pairing_ticket(
+                &hub_state.device_keypair,
+                "http://127.0.0.1:8080",
+                None,
+                now_secs(),
+            );
+        let enroll_req = AgentEnrollmentRequest::build_signed(
+            &agent_kp,
+            &ticket.pair_code,
+            "AgentNode".to_string(),
+            Some("http://127.0.0.1:8090".to_string()),
+            None,
+            Vec::new(),
+            now_secs(),
+        )
+        .expect("enroll req");
+        let (_, Json(receipt)) = enroll_storage_agent(State(hub_state.clone()), Json(enroll_req))
+            .await
+            .expect("agent enrolls");
+        assert!(receipt.accepted);
+
+        // 2. Agent scans folder & pushes diff batch + heartbeat to Hub
+        let mut tracker = AgentLocalIndexTracker::new(agent_kp.device_id());
+        let batch = tracker
+            .scan_and_sign_diff(
+                &agent_kp,
+                &[AgentWatchedRoot {
+                    root_id: root_id.to_string(),
+                    root_name: "Agent Media".to_string(),
+                    local_path: canonical,
+                }],
+                now_secs(),
+            )
+            .expect("scan diff");
+        let mut auth_headers = HeaderMap::new();
+        auth_headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", receipt.session_token)).expect("hdr"),
+        );
+        let _ =
+            ingest_agent_index_diff(State(hub_state.clone()), auth_headers.clone(), Json(batch))
+                .await
+                .expect("diff applied on hub");
+
+        // 3. Denied user (bob) fails ACL check on capability-token minting
+        let bob_session = AuthenticatedSession {
+            claims: umh_identity::SessionClaims {
+                session_id: "sess-bob".to_string(),
+                account_id: "bob".to_string(),
+                profile_id: None,
+                device_id: "dev-bob".to_string(),
+                role: AccountRole::StandardUser,
+                generation: 1,
+                issued_at: now_secs(),
+                expires_at: now_secs() + 900,
+            },
+        };
+        let denied = issue_agent_capability_token(
+            State(hub_state.clone()),
+            bob_session,
+            Path(agent_kp.device_id()),
+            Json(IssuePeerCapabilityRequest {
+                root_id: root_id.to_string(),
+                relative_path: "clip.bin".to_string(),
+                ttl_secs: Some(300),
+                include_relay_fallback: Some(true),
+            }),
+        )
+        .await;
+        assert!(denied.is_err());
+
+        // 4. Authorized user (alice) receives <=15m capability + direct URL + relay admission ticket
+        let alice_session = AuthenticatedSession {
+            claims: umh_identity::SessionClaims {
+                session_id: "sess-alice".to_string(),
+                account_id: "alice".to_string(),
+                profile_id: None,
+                device_id: "dev-alice".to_string(),
+                role: AccountRole::StandardUser,
+                generation: 1,
+                issued_at: now_secs(),
+                expires_at: now_secs() + 900,
+            },
+        };
+        let Json(cap_resp) = issue_agent_capability_token(
+            State(hub_state.clone()),
+            alice_session,
+            Path(agent_kp.device_id()),
+            Json(IssuePeerCapabilityRequest {
+                root_id: root_id.to_string(),
+                relative_path: "clip.bin".to_string(),
+                ttl_secs: Some(300),
+                include_relay_fallback: Some(true),
+            }),
+        )
+        .await
+        .expect("alice gets capability token");
+        assert!(cap_resp.direct_stream_url.as_deref().is_some_and(
+            |u| u.starts_with("http://127.0.0.1:8090/api/v1/federation/peer-stream?cap=")
+        ));
+        assert!(cap_resp.relay_fallback.is_some());
+
+        // 5. Client streams byte range directly from StorageAgent with HTTP 206 Partial Content
+        let mut range_hdrs = HeaderMap::new();
+        range_hdrs.insert(header::RANGE, HeaderValue::from_static("bytes=10-15"));
+        let resp = serve_peer_capability_stream(
+            State(agent_state.clone()),
+            range_hdrs,
+            Query(PeerStreamQuery {
+                cap: Some(cap_resp.compact_token.clone()),
+            }),
+        )
+        .await
+        .expect("peer stream succeeds");
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers()
+                .get("x-umh-peer-direct")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        let streamed_bytes = to_bytes(resp.into_body(), 1024).await.expect("body");
+        assert_eq!(&streamed_bytes[..], b"ABCDEF");
+
+        // 6. On-disk file modification invalidates BLAKE3 hash-pinned capability token (403)
+        std::fs::write(
+            tmp_dir.join("clip.bin"),
+            b"TAMPERED_REPLACEMENT_PAYLOAD_00000000",
+        )
+        .expect("tamper file");
+        let rejected = serve_peer_capability_stream(
+            State(agent_state),
+            HeaderMap::new(),
+            Query(PeerStreamQuery {
+                cap: Some(cap_resp.compact_token),
+            }),
+        )
+        .await;
+        assert!(rejected.is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

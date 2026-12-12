@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod error;
 pub mod manager;
 pub mod pairing;
+pub mod peer_capability;
 pub mod proxy;
 pub mod rbac;
 pub mod revocation;
@@ -30,6 +31,10 @@ pub use error::{FederationError, FederationResult};
 pub use manager::FederationManager;
 pub use pairing::{
     FederatedPeerRecord, FederationInvitation, FederationLinkProposal, PairingCoordinator,
+};
+pub use peer_capability::{
+    parse_http_byte_range, PeerStreamCapabilityToken, DEFAULT_PEER_CAPABILITY_TTL_SECS,
+    MAX_PEER_CAPABILITY_TTL_SECS, PEER_CAPABILITY_READ_ONLY_ACL,
 };
 pub use proxy::{FederatedPlaybackProxy, FederatedStreamDescriptor, RemotePlaybackRequest};
 pub use rbac::{FederatedCapabilityScope, FederatedCapabilityToken};
