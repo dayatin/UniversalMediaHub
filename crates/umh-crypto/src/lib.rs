@@ -10,6 +10,7 @@
 
 pub mod audit;
 pub mod backup;
+pub mod cloud_secrets;
 pub mod fingerprint;
 pub mod hash;
 pub mod identity;
@@ -28,6 +29,11 @@ pub use backup::{
     decrypt_backup_bundle, encrypt_backup_bundle, is_encrypted_backup_archive, BackupKdfParams,
     DEFAULT_ARGON2_M_COST_KIB, DEFAULT_ARGON2_P_COST, DEFAULT_ARGON2_T_COST,
     ENCRYPTED_BACKUP_HEADER_LEN, ENCRYPTED_BACKUP_MAGIC, ENCRYPTED_BACKUP_VERSION,
+};
+pub use cloud_secrets::{
+    decrypt_cloud_credentials, derive_cloud_secrets_key, encrypt_cloud_credentials,
+    CloudProviderKind, CloudRootCredentials, CLOUD_SECRET_ENVELOPE_PREFIX,
+    CLOUD_SECRET_KEY_CONTEXT,
 };
 pub use fingerprint::{compute_device_id, compute_visual_fingerprint, verify_visual_fingerprint};
 pub use hash::{derive_key, hash, hash_hex, keyed_hash};

@@ -13,6 +13,14 @@
 	import EditRootModal from './EditRootModal.svelte';
 	import RootAclModal from './RootAclModal.svelte';
 	import RemoteAgentWizardModal from './RemoteAgentWizardModal.svelte';
+	import AddCloudBucketModal from './AddCloudBucketModal.svelte';
+	import {
+		formatProviderBadge,
+		type CloudProbeResult,
+		type CloudStorageRootView
+	} from './cloudRootUtils';
+	import { api } from '$lib/api/client';
+	import { toast } from '$lib/stores/toast.svelte';
 	import type { StorageRootStatus, StorageRootView } from '$lib/types/storage';
 
 	interface Props {
@@ -26,6 +34,7 @@
 	let statusFilter = $state<string>('ALL');
 	let isEnrollModalOpen = $state(false);
 	let isRemoteAgentWizardOpen = $state(false);
+	let isCloudBucketModalOpen = $state(false);
 	let isEditModalOpen = $state(false);
 	let isAclModalOpen = $state(false);
 	let showGuide = $state(false);
@@ -33,10 +42,63 @@
 	let selectedRootForAcl = $state<StorageRootView | null>(null);
 	let unmountingRootId = $state<string | null>(null);
 
+	let cloudRoots = $state<CloudStorageRootView[]>([]);
+	let cloudProbing = $state<Record<string, boolean>>({});
+	let cloudDeleting = $state<string | null>(null);
+
+	async function refreshCloudRoots() {
+		try {
+			const list = await api.get<CloudStorageRootView[]>('/api/v1/storage/cloud-roots');
+			if (Array.isArray(list)) {
+				cloudRoots = list;
+			}
+		} catch {
+			// Ignore transient load error when offline or unauthenticated
+		}
+	}
+
+	async function handleProbeCloudRoot(rootId: string) {
+		cloudProbing = { ...cloudProbing, [rootId]: true };
+		try {
+			const res = await api.post<CloudProbeResult>(
+				`/api/v1/storage/cloud-roots/${encodeURIComponent(rootId)}/probe`
+			);
+			await refreshCloudRoots();
+			if (res.reachable) {
+				toast.success('Cloud Bucket Healthy', res.message);
+			} else {
+				toast.warning('Cloud Bucket Unreachable', res.message);
+			}
+		} catch (err: any) {
+			toast.danger('Cloud Probe Failed', err?.message || 'Unable to probe cloud bucket');
+		} finally {
+			const next = { ...cloudProbing };
+			delete next[rootId];
+			cloudProbing = next;
+		}
+	}
+
+	async function handleDeleteCloudRoot(rootId: string) {
+		if (!confirm('Remove this cloud storage root and shred its encrypted credentials from SQLite?')) {
+			return;
+		}
+		cloudDeleting = rootId;
+		try {
+			await api.delete(`/api/v1/storage/cloud-roots/${encodeURIComponent(rootId)}`);
+			cloudRoots = cloudRoots.filter((c) => c.root_id !== rootId);
+			toast.success('Cloud Root Removed', 'Encrypted credentials shredded from SQLite');
+		} catch (err: any) {
+			toast.danger('Delete Failed', err?.message || 'Unable to remove cloud root');
+		} finally {
+			cloudDeleting = null;
+		}
+	}
+
 	// Refresh enrolled storage roots on mount and immediately after login
 	$effect(() => {
 		if (auth.isAuthenticated) {
 			storage.refresh().catch(() => {});
+			void refreshCloudRoots();
 		}
 	});
 
@@ -112,7 +174,10 @@
 
 			<Button
 				variant="ghost"
-				onclick={() => storage.refresh()}
+				onclick={() => {
+					storage.refresh();
+					void refreshCloudRoots();
+				}}
 				loading={storage.isLoading}
 			>
 				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -122,6 +187,17 @@
 			</Button>
 
 			{#if auth.isAdmin}
+				<Button
+					variant="secondary"
+					onclick={() => (isCloudBucketModalOpen = true)}
+					data-testid="add-cloud-bucket-btn"
+				>
+					<svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
+					</svg>
+					Add Cloud Bucket
+				</Button>
+
 				<Button
 					variant="secondary"
 					onclick={() => (isRemoteAgentWizardOpen = true)}
@@ -229,6 +305,15 @@
 			{#if !searchQuery && statusFilter === 'ALL'}
 				<div class="flex flex-wrap items-center justify-center gap-3">
 					{#if auth.isAdmin}
+				<Button
+					variant="secondary"
+					onclick={() => (isCloudBucketModalOpen = true)}
+				>
+					<svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z" />
+					</svg>
+					Add Cloud Bucket (R2 / S3 / B2 / WebDAV)
+				</Button>
 				<Button
 					variant="secondary"
 					onclick={() => (isRemoteAgentWizardOpen = true)}
@@ -408,6 +493,84 @@
 			{/each}
 		</div>
 	{/if}
+
+	<!-- Native Cloud Buckets & WebDAV Shares (OpenDAL + AEAD Encrypted Credentials) -->
+	{#if cloudRoots.length > 0}
+		<div class="flex flex-col gap-3">
+			<div class="flex items-center justify-between">
+				<h3 class="text-sm font-bold uppercase tracking-wider text-ink-secondary flex items-center gap-2">
+					Cloud Buckets &amp; Shares (Apache OpenDAL)
+					<Badge variant="info" size="sm">{cloudRoots.length}</Badge>
+				</h3>
+				{#if auth.isAdmin}
+					<Button variant="ghost" size="sm" onclick={() => (isCloudBucketModalOpen = true)}>
+						+ Add Cloud Bucket
+					</Button>
+				{/if}
+			</div>
+
+			<div class="grid grid-cols-1 md:grid-cols-2 gap-5" data-testid="cloud-roots-grid">
+				{#each cloudRoots as cloud (cloud.root_id)}
+					<Card hover={true} class="flex flex-col justify-between gap-4 p-5 border-edge bg-surface">
+						<div class="flex flex-col gap-2.5">
+							<div class="flex items-start justify-between gap-3">
+								<div class="min-w-0">
+									<h4 class="text-base font-bold text-ink truncate">{cloud.name}</h4>
+									<p class="text-xs font-mono text-ink-muted truncate" title={cloud.target_summary}>
+										{cloud.target_summary}{cloud.root_prefix !== '/' ? cloud.root_prefix : ''}
+									</p>
+								</div>
+								<StorageStatusBadge status={(cloud.status as StorageRootStatus) || 'Active'} />
+							</div>
+
+							<div class="flex flex-wrap items-center gap-2">
+								<Badge variant="info" size="sm">{formatProviderBadge(cloud.provider)}</Badge>
+								{#if cloud.encrypted_at_rest}
+									<Badge variant="success" size="sm">Encrypted Seed AEAD</Badge>
+								{/if}
+								<Badge variant={cloud.access_mode === 'ReadWrite' ? 'info' : 'warning'} size="sm">
+									{cloud.access_mode === 'ReadWrite' ? 'Read-Write' : 'Read-Only'}
+								</Badge>
+								<Badge variant="neutral" size="sm">{cloud.credential_hint}</Badge>
+							</div>
+						</div>
+
+						{#if cloud.last_probe_message}
+							<div class="p-2.5 rounded-lg border text-xs flex items-center justify-between gap-3 {cloud.status === 'Active'
+								? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
+								: 'border-amber-500/25 bg-amber-500/10 text-amber-300'}">
+								<span class="truncate">{cloud.last_probe_message}</span>
+								{#if cloud.last_probe_latency_ms !== null}
+									<span class="font-mono text-[11px] flex-shrink-0">{cloud.last_probe_latency_ms} ms</span>
+								{/if}
+							</div>
+						{/if}
+
+						{#if auth.isAdmin}
+							<div class="flex items-center justify-between pt-3 border-t border-edge">
+								<Button
+									variant="ghost"
+									size="sm"
+									onclick={() => handleProbeCloudRoot(cloud.root_id)}
+									loading={!!cloudProbing[cloud.root_id]}
+								>
+									Probe Health
+								</Button>
+								<Button
+									variant="danger"
+									size="sm"
+									onclick={() => handleDeleteCloudRoot(cloud.root_id)}
+									loading={cloudDeleting === cloud.root_id}
+								>
+									Remove
+								</Button>
+							</div>
+						{/if}
+					</Card>
+				{/each}
+			</div>
+		</div>
+	{/if}
 </div>
 
 <!-- Modals -->
@@ -441,4 +604,10 @@
 	isOpen={isRemoteAgentWizardOpen}
 	onClose={() => (isRemoteAgentWizardOpen = false)}
 	onPaired={() => void storage.refreshFederation(auth.isAdmin)}
+/>
+
+<AddCloudBucketModal
+	isOpen={isCloudBucketModalOpen}
+	onClose={() => (isCloudBucketModalOpen = false)}
+	onSuccess={() => void refreshCloudRoots()}
 />
