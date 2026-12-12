@@ -59,15 +59,17 @@ jobs:
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit
-        # Ignore the 3 documented non-reachable transitive advisories tracked in deny.toml:
+        # Ignore the documented non-reachable/informational transitive advisories tracked for clean CI:
         # - RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend (unused)
         # - RUSTSEC-2026-0459: libsqlite3-sys via sqlx-sqlite (untrusted external DBs not opened)
         # - RUSTSEC-2023-0071: rsa via inactive optional sqlx-mysql feature (sqlite-only build)
+        # - RUSTSEC-2026-0543: chrono 0.4.46 unmaintained informational notice (no fixed upgrade available)
         run: >-
           cargo audit --deny warnings
           --ignore RUSTSEC-2026-0620
           --ignore RUSTSEC-2026-0459
           --ignore RUSTSEC-2023-0071
+          --ignore RUSTSEC-2026-0543
 
   secret-and-pii-scan:
     name: Secret & Hardcoded Key Detection

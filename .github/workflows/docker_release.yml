@@ -2,7 +2,7 @@ name: Docker Multi-Arch Release & Security Scan
 
 on:
   push:
-    branches: [ "main", "release/**" ]
+    branches: [ "main", "master", "release/**" ]
     tags: [ "v*.*.*" ]
     paths:
       - 'docker/**'
@@ -12,7 +12,7 @@ on:
       - 'apps/web/**'
       - '.github/workflows/docker_release.yml'
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "master" ]
     paths:
       - 'docker/**'
       - 'docker-compose*.yml'
