@@ -185,8 +185,8 @@ function detectSystemDark(): boolean {
 }
 
 class ThemeStore {
-	current = $state<ThemeId>('light');
-	systemDark = $state<boolean>(false);
+	current = $state<ThemeId>('midnight');
+	systemDark = $state<boolean>(true);
 	private mediaQueryListenerAttached = false;
 
 	activeOption = $derived.by(
@@ -211,7 +211,7 @@ class ThemeStore {
 		this.attachMediaListener();
 		const saved = window.localStorage.getItem(STORAGE_KEY) as ThemeId | null;
 		const valid = THEME_OPTIONS.some((t) => t.id === saved);
-		this.apply(valid && saved ? saved : 'light', false);
+		this.apply(valid && saved ? saved : 'midnight', false);
 	}
 
 	setTheme(id: ThemeId): void {

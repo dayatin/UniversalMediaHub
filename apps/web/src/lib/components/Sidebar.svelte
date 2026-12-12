@@ -8,15 +8,13 @@
 		isCollapsed?: boolean;
 		onSelectTab: (tab: string) => void;
 		onToggleCollapse?: () => void;
-		onOpenCommandPalette?: () => void;
 	}
 
 	let {
 		activeTab,
 		isCollapsed = false,
 		onSelectTab,
-		onToggleCollapse,
-		onOpenCommandPalette
+		onToggleCollapse
 	}: Props = $props();
 
 	const navItems = [
@@ -57,30 +55,7 @@
 		? 'w-16'
 		: 'w-60'}"
 >
-	<!-- Search / Command Palette Trigger Button -->
-	<div class="p-3 border-b border-edge">
-		<button
-			type="button"
-			onclick={onOpenCommandPalette}
-			class="w-full flex items-center justify-between p-2 rounded-xl bg-surface border border-edge hover:border-edge-strong text-ink-muted hover:text-ink transition-colors group"
-		>
-			<div class="flex items-center gap-2.5 min-w-0">
-				<svg class="w-4 h-4 text-ink-muted group-hover:text-accent transition-colors flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-				</svg>
-				{#if !isCollapsed}
-					<span class="text-xs truncate">Search or jump to...</span>
-				{/if}
-			</div>
-			{#if !isCollapsed}
-				<Badge variant="neutral" size="sm">
-					<kbd class="font-mono text-[10px]">Ctrl+K</kbd>
-				</Badge>
-			{/if}
-		</button>
-	</div>
-
-	<!-- Navigation Links -->
+	<!-- Navigation Links (Single-source rail; global search lives in Header Ctrl+K) -->
 	<nav class="flex-1 p-3 flex flex-col gap-1.5 overflow-y-auto">
 		{#each navItems as item}
 			{@const isActive = activeTab === item.id}
@@ -168,15 +143,4 @@
 			<span class="truncate max-w-full">{item.label.split(' ')[0]}</span>
 		</button>
 	{/each}
-	<button
-		type="button"
-		onclick={onOpenCommandPalette}
-		aria-label="Open quick search"
-		class="flex-1 min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-[10px] font-medium text-ink-muted hover:text-ink transition-colors"
-	>
-		<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-			<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-		</svg>
-		<span>Search</span>
-	</button>
 </nav>

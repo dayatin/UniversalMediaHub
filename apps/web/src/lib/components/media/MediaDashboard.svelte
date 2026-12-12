@@ -192,22 +192,71 @@
 			</button>
 		</div>
 
-		<!-- Search, Multi-Facet Filters & Scanner Button -->
+		<!-- Contextual Filter Pills, Multi-Facet Controls & Scanner Button -->
 		<div class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full 2xl:w-auto 2xl:justify-end">
-			<!-- Search Input -->
-			<div class="relative flex-1 min-w-[140px] sm:w-48">
-				<input
-					type="text"
-					aria-label="Search catalog"
-					bind:value={mediaStore.searchQuery}
-					oninput={() => { void mediaStore.runUnifiedSearch(); }}
-					placeholder="Search title, cast, tag..."
-					class="w-full pl-8 pr-3 py-1.5 bg-surface-elevated border border-edge rounded-xl text-xs text-ink placeholder-ink-muted focus:outline-none focus:border-accent"
-				/>
-				<svg class="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+			<!-- Unified Ctrl+K Search Pill Trigger (Replaces redundant inline search bar) -->
+			<button
+				type="button"
+				onclick={() => {
+					if (typeof window !== 'undefined') {
+						window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+					}
+				}}
+				aria-label="Search library via unified Ctrl+K bar"
+				data-testid="media-ctrl-k-pill"
+				class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-edge bg-surface-elevated hover:border-edge-strong text-xs font-medium text-ink-secondary hover:text-ink transition-colors whitespace-nowrap"
+			>
+				<svg class="w-3.5 h-3.5 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 				</svg>
-			</div>
+				<span>Search</span>
+				<kbd class="px-1 py-0.5 rounded bg-surface border border-edge font-mono text-[10px] text-ink-muted">Ctrl+K</kbd>
+			</button>
+
+			{#if mediaStore.searchQuery.trim()}
+				<button
+					type="button"
+					onclick={() => {
+						mediaStore.searchQuery = '';
+						void mediaStore.runUnifiedSearch();
+					}}
+					aria-label="Clear search query filter"
+					class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-accent/15 border border-accent/40 text-xs font-semibold text-accent hover:bg-accent/25 transition-colors whitespace-nowrap"
+				>
+					<span>Query: &ldquo;{mediaStore.searchQuery.trim()}&rdquo;</span>
+					<span aria-hidden="true">×</span>
+				</button>
+			{/if}
+
+			{#if mediaStore.activeDomain === 'all' || mediaStore.activeDomain === 'movies' || mediaStore.activeDomain === 'series' || mediaStore.activeDomain === 'episodes'}
+				<button
+					type="button"
+					aria-pressed={mediaStore.selectedResolution === '4K UHD'}
+					onclick={() => {
+						mediaStore.selectedResolution = mediaStore.selectedResolution === '4K UHD' ? '' : '4K UHD';
+						void mediaStore.runUnifiedSearch();
+					}}
+					class="px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap {mediaStore.selectedResolution === '4K UHD'
+						? 'bg-accent text-accent-ink border-accent'
+						: 'bg-surface-elevated border-edge text-ink-muted hover:text-ink'}"
+				>
+					4K UHD
+				</button>
+
+				<button
+					type="button"
+					aria-pressed={mediaStore.selectedCodec === 'hevc'}
+					onclick={() => {
+						mediaStore.selectedCodec = mediaStore.selectedCodec === 'hevc' ? '' : 'hevc';
+						void mediaStore.runUnifiedSearch();
+					}}
+					class="px-2.5 py-1.5 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap {mediaStore.selectedCodec === 'hevc'
+						? 'bg-accent text-accent-ink border-accent'
+						: 'bg-surface-elevated border-edge text-ink-muted hover:text-ink'}"
+				>
+					HEVC
+				</button>
+			{/if}
 
 			<!-- Facet Dropdowns (Genre, Year, Resolution, Codec, Custom Tag) -->
 			{#if mediaStore.activeDomain === 'all' || mediaStore.activeDomain === 'movies' || mediaStore.activeDomain === 'series' || mediaStore.activeDomain === 'episodes'}

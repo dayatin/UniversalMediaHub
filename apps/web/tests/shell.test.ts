@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import headerRaw from '../src/lib/components/Header.svelte?raw';
 import sidebarRaw from '../src/lib/components/Sidebar.svelte?raw';
 import shellRaw from '../src/lib/components/Shell.svelte?raw';
+import mediaDashboardRaw from '../src/lib/components/media/MediaDashboard.svelte?raw';
+import commandPaletteRaw from '../src/lib/components/CommandPalette.svelte?raw';
 import pageRaw from '../src/routes/+page.svelte?raw';
+import appHtmlRaw from '../src/app.html?raw';
 import platformHubRaw from '../src/lib/components/platform/PlatformHub.svelte?raw';
 import { toast } from '../src/lib/stores/toast.svelte';
 import { auth } from '../src/lib/stores/auth.svelte';
@@ -321,5 +324,72 @@ describe('Subphase 2.2.1 Design Tokens, Modal Focus Traps & WCAG 2.1 AA Contrast
 			expect(content, `${file} missing focusTrap`).toContain('use:focusTrap');
 			expect(content, `${file} missing aria-modal`).toContain('aria-modal="true"');
 		}
+	});
+});
+
+describe('Subphase 4.1.1 Midnight Default Theme, Single Ctrl+K Search & Connect View', () => {
+	it('defaults ThemeStore and app.html to Midnight dark cinema mode when no theme is saved', () => {
+		const origWin = globalThis.window;
+		const origDoc = globalThis.document;
+		const attrs: Record<string, string> = {};
+		const classes = new Set<string>();
+
+		vi.stubGlobal('window', {
+			localStorage: {
+				getItem: () => null,
+				setItem: vi.fn()
+			},
+			matchMedia: () => ({
+				matches: false,
+				addEventListener: vi.fn()
+			})
+		});
+		vi.stubGlobal('document', {
+			documentElement: {
+				dataset: attrs,
+				style: { colorScheme: '' },
+				classList: {
+					toggle: (cls: string, force: boolean) => {
+						if (force) classes.add(cls);
+						else classes.delete(cls);
+					}
+				}
+			}
+		});
+
+		themeStore.init();
+		expect(themeStore.current).toBe('midnight');
+		expect(themeStore.resolvedTheme).toBe('midnight');
+		expect(themeStore.isDark).toBe(true);
+		expect(attrs.resolvedTheme).toBe('midnight');
+		expect(classes.has('dark')).toBe(true);
+
+		expect(appHtmlRaw).toContain('data-theme="midnight"');
+		expect(appHtmlRaw).toContain('data-resolved-theme="midnight"');
+
+		vi.stubGlobal('window', origWin);
+		vi.stubGlobal('document', origDoc);
+	});
+
+	it('eliminates redundant sidebar and inline catalog search bars in favor of unified Ctrl+K + contextual pills', () => {
+		expect(headerRaw).toContain('Open global search and command palette');
+		expect(headerRaw).toContain('Ctrl+K');
+		expect(sidebarRaw).not.toContain('Search or jump to...');
+		expect(sidebarRaw).not.toContain('Open quick search');
+
+		expect(mediaDashboardRaw).not.toContain('aria-label="Search catalog"');
+		expect(mediaDashboardRaw).toContain('data-testid="media-ctrl-k-pill"');
+		expect(mediaDashboardRaw).toContain('4K UHD');
+		expect(mediaDashboardRaw).toContain('HEVC');
+
+		expect(commandPaletteRaw).toContain('Search Media Library for');
+		expect(commandPaletteRaw).toContain('mediaStore.runUnifiedSearch');
+	});
+
+	it('renders a clean full-screen Connect & Sign-In view when unauthenticated', () => {
+		expect(pageRaw).toContain('{#if auth.isAuthenticated}');
+		expect(pageRaw).toContain('data-testid="unauthenticated-connect-view"');
+		expect(pageRaw).toContain('<LoginForm');
+		expect(pageRaw).toContain('<HubTrustModal />');
 	});
 });

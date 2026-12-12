@@ -6,6 +6,7 @@
 	import { pairingStore } from '$lib/stores/pairing.svelte';
 	import { castStore } from '$lib/stores/casting.svelte';
 	import { themeStore, THEME_OPTIONS, type ThemeId } from '$lib/stores/theme.svelte';
+	import { mediaStore } from '$lib/stores/media.svelte';
 	import { wsClient } from '$lib/api/ws';
 	import { getPackageVersionTag } from '$lib/utils/runtime';
 	import type { WsConnectionStatus } from '$lib/types/events';
@@ -78,7 +79,13 @@
 					<svg class="w-4 h-4 shrink-0 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
 					</svg>
-					<span class="truncate">Search media, files, or commands...</span>
+					<span class="truncate">
+						{#if mediaStore.searchQuery.trim()}
+							Search: "{mediaStore.searchQuery.trim()}"
+						{:else}
+							Search media, files, or commands...
+						{/if}
+					</span>
 				</span>
 				<kbd class="shrink-0 px-1.5 py-0.5 rounded bg-surface border border-edge text-[10px] font-mono text-ink-secondary">
 					Ctrl+K

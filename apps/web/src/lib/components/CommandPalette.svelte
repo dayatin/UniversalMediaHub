@@ -2,6 +2,7 @@
 	import { auth } from '$lib/stores/auth.svelte';
 	import { toast } from '$lib/stores/toast.svelte';
 	import { storage } from '$lib/stores/storage.svelte';
+	import { mediaStore } from '$lib/stores/media.svelte';
 	import { pairingStore } from '$lib/stores/pairing.svelte';
 	import { themeStore } from '$lib/stores/theme.svelte';
 	import Badge from '$lib/components/Badge.svelte';
@@ -10,7 +11,7 @@
 	interface CommandAction {
 		id: string;
 		title: string;
-		category: 'Navigation' | 'Actions' | 'Admin' | 'Account';
+		category: 'Navigation' | 'Actions' | 'Admin' | 'Account' | 'Search';
 		icon: string;
 		shortcut?: string;
 		adminOnly?: boolean;
@@ -184,15 +185,85 @@
 		}
 	];
 
-	let filteredActions = $derived(
-		actions.filter((action) => {
+	let filteredActions = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		const dynamicSearch: CommandAction[] = [];
+
+		if (q) {
+			const clean = searchQuery.trim();
+			dynamicSearch.push({
+				id: 'search-media-unified',
+				title: `Search Media Library for "${clean}"`,
+				category: 'Search',
+				shortcut: '↵',
+				icon: 'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z',
+				perform: () => {
+					mediaStore.searchQuery = clean;
+					void mediaStore.runUnifiedSearch();
+					onNavigate?.('media');
+					onClose();
+				}
+			});
+
+			const matchedMovies = mediaStore.movies
+				.filter((m) => m.title.toLowerCase().includes(q))
+				.slice(0, 4);
+			for (const movie of matchedMovies) {
+				dynamicSearch.push({
+					id: `media-mov-${movie.id}`,
+					title: `${movie.title}${movie.release_year ? ` (${movie.release_year})` : ''}`,
+					category: 'Search',
+					icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4',
+					perform: () => {
+						mediaStore.searchQuery = movie.title;
+						void mediaStore.runUnifiedSearch();
+						onNavigate?.('media');
+						onClose();
+					}
+				});
+			}
+
+			const matchedTracks = mediaStore.tracks
+				.filter((t) => t.title.toLowerCase().includes(q))
+				.slice(0, 3);
+			for (const track of matchedTracks) {
+				dynamicSearch.push({
+					id: `media-trk-${track.id}`,
+					title: `${track.title} (Music)`,
+					category: 'Search',
+					icon: 'M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z',
+					perform: () => {
+						mediaStore.activeDomain = 'music';
+						mediaStore.searchQuery = track.title;
+						onNavigate?.('media');
+						onClose();
+					}
+				});
+			}
+		} else if (mediaStore.searchQuery.trim()) {
+			dynamicSearch.push({
+				id: 'search-media-clear',
+				title: `Clear Active Library Filter ("${mediaStore.searchQuery.trim()}")`,
+				category: 'Search',
+				icon: 'M6 18L18 6M6 6l12 12',
+				perform: () => {
+					mediaStore.clearFilters();
+					onClose();
+				}
+			});
+		}
+
+		const matchingBuiltins = actions.filter((action) => {
 			if (action.adminOnly && !auth.isAdmin) return false;
-			if (action.category === 'Account' && !auth.isAuthenticated && action.id !== 'acc-profile') return false;
-			if (!searchQuery.trim()) return true;
-			const q = searchQuery.toLowerCase();
+			if (action.category === 'Account' && !auth.isAuthenticated && action.id !== 'acc-profile') {
+				return false;
+			}
+			if (!q) return true;
 			return action.title.toLowerCase().includes(q) || action.category.toLowerCase().includes(q);
-		})
-	);
+		});
+
+		return [...dynamicSearch, ...matchingBuiltins];
+	});
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!isOpen) return;

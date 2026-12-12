@@ -120,7 +120,6 @@
 			isCollapsed={isSidebarCollapsed}
 			onSelectTab={handleSelectTab}
 			onToggleCollapse={() => (isSidebarCollapsed = !isSidebarCollapsed)}
-			onOpenCommandPalette={() => (isCommandPaletteOpen = true)}
 		/>
 
 		<!-- Main Workspace Content -->
