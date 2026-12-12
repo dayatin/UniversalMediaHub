@@ -79,7 +79,7 @@ mime_guess = "2.0"
 
 # Cryptography & Security Dependencies
 blake3 = "1.5"
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+ed25519-dalek = { version = "3.0", features = ["rand_core"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets"] }
 rand = "0.8"
 zeroize = { version = "1.8", features = ["derive"] }
