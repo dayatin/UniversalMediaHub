@@ -24,8 +24,8 @@
 | Phase 2.1 | Zero-Knowledge Hub Discovery Worker (Cloudflare Workers + KV) | — | — | — | `✅ DONE` | `2.1.1`–`2.1.2` complete | `24a1d3e` |
 | `2.1.1` | Scaffold `apps/cf-discovery` Worker & Wrangler Config | `cloudflare-edge-agent` | 50 mins | 70k (L) | `✅ DONE` | `apps/cf-discovery`: `npm run check` (`tsc --noEmit`), `npm run test` (3/3 Ed25519 + KV tests passed), `npx wrangler deploy --dry-run` (15.31 KiB / gzip 4.08 KiB) ok | `1b5a037` |
 | `2.1.2` | Integrate Host Auto-Registration & Client Resolution | `rust-systems-agent` + `cloudflare-edge-agent` | 55 mins | 75k (L) | `✅ DONE` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p umh-networking -p umh-host` (69/69 ok); `apps/web`: `npm run check`, `npm run test` (123/123 ok), `npm run build` ok (`packages/client_core` outside 2.1.2 Allowed Paths noted) | `24a1d3e` |
-| Phase 2.2 | Cloudflare R2 Free-Tier Offload (10 GB / $0 Egress) | — | — | — | `⬜ NOT STARTED` | — | — |
-| `2.2.1` | R2 Thumbnail, Poster & Trickplay Cache Offload | `cloudflare-edge-agent` + `rust-systems-agent` | 60 mins | 80k (L) | `⬜ NOT STARTED` | — | — |
+| Phase 2.2 | Cloudflare R2 Free-Tier Offload (10 GB / $0 Egress) | — | — | — | `🔄 IN PROGRESS` | — | — |
+| `2.2.1` | R2 Thumbnail, Poster & Trickplay Cache Offload | `cloudflare-edge-agent` + `rust-systems-agent` | 60 mins | 80k (L) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 574 passed, 0 failed, 0 ignored (incl. 3 `umh-media::r2_cache` SigV4/quota tests & 2 `umh-api::routes::media` R2 CDN/redirect tests) | `c4df558` |
 | `2.2.2` | Automated Encrypted `UMHENCB1` Backup Push to R2 | `rust-systems-agent` | 45 mins | 65k (M) | `⬜ NOT STARTED` | — | — |
 | **Stage 3** | **Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)** | — | — | — | `⬜ NOT STARTED` | — | — |
 | Phase 3.1 | Lightweight `umh-agent` Storage Node Mode | — | — | — | `⬜ NOT STARTED` | — | — |
