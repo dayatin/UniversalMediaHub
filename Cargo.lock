@@ -3024,6 +3024,8 @@ dependencies = [
  "umh-api",
  "umh-core",
  "umh-crypto",
+ "umh-federation",
+ "umh-identity",
  "umh-networking",
  "umh-storage",
 ]

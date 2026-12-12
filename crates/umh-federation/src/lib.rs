@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod agent_sync;
 pub mod audit;
 pub mod catalog;
 pub mod error;
@@ -15,6 +16,11 @@ pub mod transfer;
 
 use serde::{Deserialize, Serialize};
 
+pub use agent_sync::{
+    compute_agent_index_digest, unix_now_secs, AgentHeartbeatMessage, AgentHubIndexMirror,
+    AgentIndexDiffBatch, AgentIndexDiffEntry, AgentIndexDiffKind, AgentLocalIndexTracker,
+    AgentStorageFileEntry, AgentWatchedRoot,
+};
 pub use audit::{FederationAuditEntry, FederationAuditEventType, FederationAuditLedger};
 pub use catalog::{
     CatalogSyncEngine, FederatedCatalogSnapshot, FederatedFileEntry, FederatedLibraryMetadata,

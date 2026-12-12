@@ -17,6 +17,8 @@ umh-crypto = { workspace = true }
 umh-api = { workspace = true }
 umh-storage = { workspace = true }
 umh-networking = { workspace = true }
+umh-federation = { workspace = true }
+umh-identity = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

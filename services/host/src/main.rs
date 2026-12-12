@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod agent;
+
 use std::env;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -17,6 +19,7 @@ use umh_core::logging::{init_tracing_with_otlp, LoggingConfig, OtlpConfig};
 use umh_crypto::{
     identity::DeviceIdentityKeypair, BackupKdfParams, R2BackupClient, R2BackupPushReport,
 };
+use umh_federation::AgentWatchedRoot;
 use umh_storage::db::SqliteDb;
 
 /// Parsed CLI configuration options.
@@ -24,6 +27,12 @@ use umh_storage::db::SqliteDb;
 struct CliOptions {
     bind_addr: String,
     node_role: NodeRole,
+    agent_mode: bool,
+    agent_hub_url: Option<String>,
+    agent_pair_code: Option<String>,
+    agent_watch_dirs: Vec<String>,
+    agent_heartbeat_secs: u64,
+    agent_tailscale_mtls: bool,
     node_name: Option<String>,
     advertise_url: Option<String>,
     pair_token: Option<String>,
@@ -79,15 +88,47 @@ impl CliOptions {
             .or_else(|_| env::var("UMH_HTTP_PORT").map(|p| format!("0.0.0.0:{p}")))
             .unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
-        let mut node_role = env::var("UMH_ROLE")
-            .ok()
-            .and_then(|r| match r.to_lowercase().as_str() {
-                "storagenode" | "storage" | "node" => Some(NodeRole::StorageNode),
+        let raw_role_env = env::var("UMH_ROLE").ok();
+        let mut agent_mode = raw_role_env.as_deref().is_some_and(|r| {
+            matches!(
+                r.trim().to_ascii_lowercase().as_str(),
+                "storageagent" | "storage_agent" | "storage-agent" | "agent"
+            )
+        });
+        let mut node_role = raw_role_env
+            .as_deref()
+            .and_then(|r| match r.trim().to_ascii_lowercase().as_str() {
+                "storagenode" | "storage" | "node" | "storageagent" | "storage_agent"
+                | "storage-agent" | "agent" => Some(NodeRole::StorageNode),
                 "hybrid" => Some(NodeRole::Hybrid),
                 "primaryhub" | "primary" | "hub" => Some(NodeRole::PrimaryHub),
                 _ => None,
             })
             .unwrap_or(NodeRole::PrimaryHub);
+        let mut agent_hub_url = env::var("UMH_HUB_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut agent_pair_code = env::var("UMH_AGENT_PAIR_CODE")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let mut agent_watch_dirs: Vec<String> = env::var("UMH_AGENT_WATCH_DIRS")
+            .ok()
+            .map(|raw| {
+                raw.split([';', ','])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut agent_heartbeat_secs = env::var("UMH_AGENT_HEARTBEAT_SECS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(15)
+            .max(5);
+        let mut agent_tailscale_mtls = env::var("UMH_AGENT_TAILSCALE_MTLS").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
 
         let mut node_name = env::var("UMH_NODE_NAME")
             .ok()
@@ -129,7 +170,12 @@ impl CliOptions {
                     println!("OPTIONS:");
                     println!("    -b, --bind <ADDR>       Bind address and port (default: 127.0.0.1:8080)");
                     println!("    -p, --port <PORT>       Port shortcut for 127.0.0.1:<PORT>");
-                    println!("    -r, --role <ROLE>       Operating role: PrimaryHub, StorageNode, Hybrid");
+                    println!("    -r, --role <ROLE>       Operating role: PrimaryHub, StorageNode, StorageAgent, Hybrid");
+                    println!("        --hub <URL>         Primary Hub URL for --role StorageAgent");
+                    println!("        --pair-code <CODE>  XXXX-XXXX onboarding code for --role StorageAgent");
+                    println!("        --watch <DIR>       Local directory watched by StorageAgent (repeatable)");
+                    println!("        --heartbeat-secs N  Agent heartbeat & diff interval in seconds (default: 15)");
+                    println!("        --tailscale-mtls    Prefer Tailscale mTLS identity over Noise/X25519");
                     println!("        --name <NAME>       Friendly node display name in federation cluster");
                     println!("        --endpoint <URL>    Public/LAN URL advertised for federation pairing");
                     println!("        --pair-token <TOK>  Static federation pairing secret for StorageNodes");
@@ -155,12 +201,46 @@ impl CliOptions {
                     i += 1;
                 }
                 "-r" | "--role" if i + 1 < args.len() => {
-                    node_role = match args[i + 1].to_lowercase().as_str() {
-                        "storagenode" | "storage" | "node" => NodeRole::StorageNode,
-                        "hybrid" => NodeRole::Hybrid,
-                        _ => NodeRole::PrimaryHub,
-                    };
+                    match args[i + 1].trim().to_ascii_lowercase().as_str() {
+                        "storageagent" | "storage_agent" | "storage-agent" | "agent" => {
+                            agent_mode = true;
+                            node_role = NodeRole::StorageNode;
+                        }
+                        "storagenode" | "storage" | "node" => {
+                            agent_mode = false;
+                            node_role = NodeRole::StorageNode;
+                        }
+                        "hybrid" => {
+                            agent_mode = false;
+                            node_role = NodeRole::Hybrid;
+                        }
+                        _ => {
+                            agent_mode = false;
+                            node_role = NodeRole::PrimaryHub;
+                        }
+                    }
                     i += 1;
+                }
+                "--hub" if i + 1 < args.len() => {
+                    agent_hub_url = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--pair-code" if i + 1 < args.len() => {
+                    agent_pair_code = Some(args[i + 1].clone());
+                    i += 1;
+                }
+                "--watch" if i + 1 < args.len() => {
+                    agent_watch_dirs.push(args[i + 1].clone());
+                    i += 1;
+                }
+                "--heartbeat-secs" if i + 1 < args.len() => {
+                    if let Ok(secs) = args[i + 1].trim().parse::<u64>() {
+                        agent_heartbeat_secs = secs.max(5);
+                    }
+                    i += 1;
+                }
+                "--tailscale-mtls" => {
+                    agent_tailscale_mtls = true;
                 }
                 "--name" if i + 1 < args.len() => {
                     node_name = Some(args[i + 1].clone());
@@ -211,6 +291,12 @@ impl CliOptions {
         Self {
             bind_addr,
             node_role,
+            agent_mode,
+            agent_hub_url,
+            agent_pair_code,
+            agent_watch_dirs,
+            agent_heartbeat_secs,
+            agent_tailscale_mtls,
             node_name,
             advertise_url,
             pair_token,
@@ -477,7 +563,11 @@ async fn main() {
         BackupScheduleConfig::from_env(data_host_dir),
         R2BackupClient::from_env(),
     );
-    state.configure_federation(cli.node_name, cli.advertise_url, cli.pair_token);
+    state.configure_federation(
+        cli.node_name.clone(),
+        cli.advertise_url.clone(),
+        cli.pair_token.clone(),
+    );
 
     if let Some(ref relay_url_val) = cli.relay_url {
         match umh_networking::relay::resolve_relay_addrs(
@@ -689,6 +779,56 @@ async fn main() {
                 worker_url = %raw_worker_url,
                 "Ignoring invalid UMH_DISCOVERY_WORKER_URL (expected http:// or https://)"
             );
+        }
+    }
+
+    if cli.agent_mode {
+        if let Some(hub_url) = cli.agent_hub_url.clone() {
+            let watched_roots: Vec<AgentWatchedRoot> = if cli.agent_watch_dirs.is_empty() {
+                state
+                    .storage_manager
+                    .list_roots()
+                    .into_iter()
+                    .map(|r| AgentWatchedRoot {
+                        root_id: r.root_id,
+                        root_name: r.name,
+                        local_path: std::path::PathBuf::from(r.canonical_host_path),
+                    })
+                    .collect()
+            } else {
+                cli.agent_watch_dirs
+                    .iter()
+                    .map(AgentWatchedRoot::from_path)
+                    .collect()
+            };
+
+            let tailscale_node = if cli.agent_tailscale_mtls {
+                let ra = umh_api::routes::remote_access::collect_remote_access_status(&state).await;
+                ra.tailscale.dns_name
+            } else {
+                None
+            };
+
+            let agent_name = cli
+                .node_name
+                .clone()
+                .unwrap_or_else(|| format!("umh-agent-{}", env::consts::OS));
+            let agent_cfg = agent::StorageAgentConfig {
+                hub_url,
+                pair_code: cli.agent_pair_code.clone(),
+                agent_name,
+                advertise_endpoint: cli.advertise_url.clone(),
+                tailscale_node,
+                watched_roots,
+                heartbeat_interval_secs: cli.agent_heartbeat_secs,
+            };
+            agent::spawn_storage_agent_supervisor(
+                agent_cfg,
+                std::sync::Arc::clone(&state.device_keypair),
+                data_host_dir.to_path_buf(),
+            );
+        } else {
+            warn!("umh-host started with --role StorageAgent without --hub <URL> or UMH_HUB_URL; passive StorageNode API active only");
         }
     }
 

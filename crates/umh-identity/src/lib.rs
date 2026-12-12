@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod account;
+pub mod agent;
 pub mod bootstrap;
 pub mod device;
 pub mod error;
@@ -17,6 +18,12 @@ pub mod session;
 // Re-exports of key types
 pub use account::{
     Account, AccountPublicView, AccountRole, AccountStatus, Profile, ProfilePublicView,
+};
+pub use agent::{
+    derive_agent_session_key_from_dh, generate_agent_pair_code, normalize_agent_pair_code,
+    session_key_fingerprint, AgentEnrollmentCoordinator, AgentEnrollmentReceipt,
+    AgentEnrollmentRecord, AgentEnrollmentRequest, AgentPairingTicket, AgentTransportMode,
+    AgentWatchedRootSummary, AGENT_PAIRING_CODE_TTL_SECS, MAX_AGENT_AUTH_SKEW_SECS,
 };
 pub use bootstrap::{BootstrapManager, BootstrapState};
 pub use device::{EnrolledDevice, EnrolledDeviceManager};
