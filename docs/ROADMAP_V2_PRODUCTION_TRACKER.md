@@ -13,10 +13,10 @@
 | ID | Stage / Phase / Subphase | Assigned Skill | Est. Time | Token Budget | Status | Verification Proof | Commit SHA |
 | :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- |
 | **Stage 1** | **CI Green, Security Hardening & Release Hygiene** | — | — | — | `🔄 IN PROGRESS` | — | — |
-| Phase 1.1 | CI Pipeline & Supply Chain Recovery | — | — | — | `🔄 IN PROGRESS` | — | — |
+| Phase 1.1 | CI Pipeline & Supply Chain Recovery | — | — | — | `✅ DONE` | `1.1.1`–`1.1.3` complete | `904e0f6` |
 | `1.1.1` | Fix Clean-Runner Workspace Tests | `rust-systems-agent` | 40 mins | 55k (M) | `✅ DONE` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --all-targets`: 565 passed, 0 failed (81 suites) on Windows & Linux (`rust:1-bookworm`) | `207f287` |
 | `1.1.2` | Fix Security Audit, `cargo deny` & SBOM Generation | `security-auditor-agent` | 35 mins | 45k (M) | `✅ DONE` | `cargo deny check` (advisories/bans/licenses/sources ok, 0 yanked), `cargo audit --deny warnings --ignore RUSTSEC-2026-0620 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071` ok, `cargo clippy` ok, 11/11 security/ACL drills ok, CycloneDX 1.5 JSON SBOMs + Linux secret-scan verified in Podman | `9ec5a16` |
-| `1.1.3` | Version & Deployment Mode Hygiene | `cinema-ui-agent` | 15 mins | 20k (S) | `⬜ NOT STARTED` | — | — |
+| `1.1.3` | Version & Deployment Mode Hygiene | `cinema-ui-agent` | 15 mins | 20k (S) | `✅ DONE` | `apps/web`: `npm run check` (0 errors, 0 warnings), `npm run test` (13 files, 119 passed), `npm run build` ok; Rust: `cargo fmt --check`, `cargo clippy -- -D warnings`, `api_server_tests` (7/7), `developer_ecosystem_drills` (5/5), `web_assets_tests` (5/5) | `904e0f6` |
 | Phase 1.2 | Split-Origin CORS/PNA & Hub-Binding Security | — | — | — | `⬜ NOT STARTED` | — | — |
 | `1.2.1` | Eliminate Wildcard `*.pages.dev` CORS + PNA | `security-auditor-agent` | 35 mins | 45k (M) | `⬜ NOT STARTED` | — | — |
 | `1.2.2` | Anti-Phishing `?hub=` Confirmation & Token Hardening | `cinema-ui-agent` + `security-auditor-agent` | 35 mins | 45k (M) | `⬜ NOT STARTED` | — | — |
