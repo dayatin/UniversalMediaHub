@@ -21,9 +21,9 @@
 | `1.2.1` | Eliminate Wildcard `*.pages.dev` CORS + PNA | `security-auditor-agent` | 35 mins | 45k (M) | `✅ DONE` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p umh-api`: 142 passed, 0 failed (28 suites) incl. `evil_pages_dev_preflight_is_rejected_without_cors_or_pna_headers` and `automation_onboarding_tests` | `a4404ce` |
 | `1.2.2` | Anti-Phishing `?hub=` Confirmation & Token Hardening | `cinema-ui-agent` + `security-auditor-agent` | 35 mins | 45k (M) | `✅ DONE` | `apps/web`: `npm run check` (0 errors, 0 warnings), `npm run test` (13 files, 121 passed incl. 4 tests in `client.test.ts`), `npm run build` ok; `cargo fmt --check` ok | `4a59e80` |
 | **Stage 2** | **Cloudflare Free-Tier Control Plane & R2 Offload** | — | — | — | `🔄 IN PROGRESS` | — | — |
-| Phase 2.1 | Zero-Knowledge Hub Discovery Worker (Cloudflare Workers + KV) | — | — | — | `🔄 IN PROGRESS` | — | — |
+| Phase 2.1 | Zero-Knowledge Hub Discovery Worker (Cloudflare Workers + KV) | — | — | — | `✅ DONE` | `2.1.1`–`2.1.2` complete | `24a1d3e` |
 | `2.1.1` | Scaffold `apps/cf-discovery` Worker & Wrangler Config | `cloudflare-edge-agent` | 50 mins | 70k (L) | `✅ DONE` | `apps/cf-discovery`: `npm run check` (`tsc --noEmit`), `npm run test` (3/3 Ed25519 + KV tests passed), `npx wrangler deploy --dry-run` (15.31 KiB / gzip 4.08 KiB) ok | `1b5a037` |
-| `2.1.2` | Integrate Host Auto-Registration & Client Resolution | `rust-systems-agent` + `cloudflare-edge-agent` | 55 mins | 75k (L) | `⬜ NOT STARTED` | — | — |
+| `2.1.2` | Integrate Host Auto-Registration & Client Resolution | `rust-systems-agent` + `cloudflare-edge-agent` | 55 mins | 75k (L) | `✅ DONE` | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p umh-networking -p umh-host` (69/69 ok); `apps/web`: `npm run check`, `npm run test` (123/123 ok), `npm run build` ok (`packages/client_core` outside 2.1.2 Allowed Paths noted) | `24a1d3e` |
 | Phase 2.2 | Cloudflare R2 Free-Tier Offload (10 GB / $0 Egress) | — | — | — | `⬜ NOT STARTED` | — | — |
 | `2.2.1` | R2 Thumbnail, Poster & Trickplay Cache Offload | `cloudflare-edge-agent` + `rust-systems-agent` | 60 mins | 80k (L) | `⬜ NOT STARTED` | — | — |
 | `2.2.2` | Automated Encrypted `UMHENCB1` Backup Push to R2 | `rust-systems-agent` | 45 mins | 65k (M) | `⬜ NOT STARTED` | — | — |
