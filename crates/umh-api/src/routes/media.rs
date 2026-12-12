@@ -10,7 +10,10 @@ use std::{
 use axum::{
     body::Body,
     extract::{Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{
+        header::{self, HeaderName, HeaderValue},
+        HeaderMap, StatusCode,
+    },
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
@@ -27,6 +30,7 @@ use umh_media::{
     },
     nfo::parse_nfo,
     probe::MediaProber,
+    r2_cache::{R2AssetKind, R2AssetMirror},
     scanner::{QuarantineEntry, ScannerPhase},
     sidecar::scan_sidecars_from_entries,
     taxonomy::{
@@ -1845,6 +1849,13 @@ pub struct PhotoThumbnailQuery {
     pub size: Option<u32>,
 }
 
+/// Optional CDN offload flag (`?cdn=true`) for thumbnails and artwork (`Subphase 2.2.1`).
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct R2CdnQuery {
+    /// When `true` and the asset has been mirrored to Cloudflare R2, returns a `307` redirect.
+    pub cdn: Option<bool>,
+}
+
 /// Chronological day/month grouping bucket in [`PhotoTimelineResponse`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhotoTimelineBucket {
@@ -2129,7 +2140,25 @@ async fn serve_photo_thumbnail_response(
     file_path: &str,
     requested_size: u32,
 ) -> Result<Response, ApiErrorResponse> {
+    serve_photo_thumbnail_response_with_cdn(state, photo_id, file_path, requested_size, false).await
+}
+
+async fn serve_photo_thumbnail_response_with_cdn(
+    state: &AppState,
+    photo_id: &str,
+    file_path: &str,
+    requested_size: u32,
+    cdn_redirect: bool,
+) -> Result<Response, ApiErrorResponse> {
     let bucket_size = if requested_size >= 720 { 1080 } else { 320 };
+    let r2_asset = R2AssetKind::PhotoThumb {
+        photo_id: photo_id.to_string(),
+        size_px: bucket_size,
+    };
+    if let Some(redirect) = try_r2_cdn_redirect(R2AssetMirror::global(), &r2_asset, cdn_redirect) {
+        return Ok(redirect);
+    }
+
     let thumbs_dir = state.artwork_dir().join("thumbs");
     tokio::fs::create_dir_all(&thumbs_dir)
         .await
@@ -2165,16 +2194,13 @@ async fn serve_photo_thumbnail_response(
     if cache_is_fresh {
         if let Ok(bytes) = tokio::fs::read(&webp_path).await {
             if !bytes.is_empty() {
-                return Ok((
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "image/webp"),
-                        (header::CACHE_CONTROL, "private, max-age=86400"),
-                        (header::HeaderName::from_static("x-umh-thumb-cache"), "HIT"),
-                    ],
-                    Body::from(bytes),
-                )
-                    .into_response());
+                return Ok(build_cached_asset_response_with_r2(
+                    r2_asset,
+                    bytes,
+                    "image/webp",
+                    Some("HIT"),
+                    cdn_redirect,
+                ));
             }
         }
     }
@@ -2195,32 +2221,26 @@ async fn serve_photo_thumbnail_response(
     {
         if let Ok(bytes) = tokio::fs::read(&webp_path).await {
             if !bytes.is_empty() {
-                return Ok((
-                    StatusCode::OK,
-                    [
-                        (header::CONTENT_TYPE, "image/webp"),
-                        (header::CACHE_CONTROL, "private, max-age=86400"),
-                        (header::HeaderName::from_static("x-umh-thumb-cache"), "HIT"),
-                    ],
-                    Body::from(bytes),
-                )
-                    .into_response());
+                return Ok(build_cached_asset_response_with_r2(
+                    r2_asset,
+                    bytes,
+                    "image/webp",
+                    Some("HIT"),
+                    cdn_redirect,
+                ));
             }
         }
     }
 
     if transcode_photo_webp_thumbnail(file_path, bucket_size, &webp_path).await {
         if let Ok(bytes) = tokio::fs::read(&webp_path).await {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "image/webp"),
-                    (header::CACHE_CONTROL, "private, max-age=86400"),
-                    (header::HeaderName::from_static("x-umh-thumb-cache"), "MISS"),
-                ],
-                Body::from(bytes),
-            )
-                .into_response());
+            return Ok(build_cached_asset_response_with_r2(
+                r2_asset,
+                bytes,
+                "image/webp",
+                Some("MISS"),
+                cdn_redirect,
+            ));
         }
     }
 
@@ -2229,19 +2249,13 @@ async fn serve_photo_thumbnail_response(
         ApiErrorResponse::not_found(format!("Photo thumbnail for '{photo_id}' unavailable"))
     })?;
     let mime = infer_photo_mime(FsPath::new(file_path));
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, mime),
-            (header::CACHE_CONTROL, "private, max-age=86400"),
-            (
-                header::HeaderName::from_static("x-umh-thumb-cache"),
-                "RAW-FALLBACK",
-            ),
-        ],
-        Body::from(raw),
-    )
-        .into_response())
+    Ok(build_cached_asset_response_with_r2(
+        r2_asset,
+        raw,
+        mime,
+        Some("RAW-FALLBACK"),
+        cdn_redirect,
+    ))
 }
 
 /// Internal photo thumbnail export for verified federation Hubs (`Subphase 5.2.1`).
@@ -2282,6 +2296,7 @@ pub async fn get_photo_thumbnail(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<PhotoThumbnailQuery>,
+    Query(cdn_q): Query<R2CdnQuery>,
     Path(photo_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
@@ -2322,7 +2337,14 @@ pub async fn get_photo_thumbnail(
         ));
     }
 
-    serve_photo_thumbnail_response(&state, &photo_id, &file_path, query.size.unwrap_or(320)).await
+    serve_photo_thumbnail_response_with_cdn(
+        &state,
+        &photo_id,
+        &file_path,
+        query.size.unwrap_or(320),
+        cdn_q.cdn.unwrap_or(false),
+    )
+    .await
 }
 
 /// Internal photo file export for verified federation Hubs (`Subphase 5.2.1`).
@@ -2531,6 +2553,7 @@ pub async fn get_media_thumbnail(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
+    Query(cdn_q): Query<R2CdnQuery>,
     Path(media_id): Path<String>,
 ) -> Result<Response, ApiErrorResponse> {
     let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
@@ -2565,7 +2588,15 @@ pub async fn get_media_thumbnail(
         ));
     }
 
-    serve_media_thumbnail_inner(&state, &media_id, &source_path, duration_secs, is_photo).await
+    serve_media_thumbnail_inner_with_cdn(
+        &state,
+        &media_id,
+        &source_path,
+        duration_secs,
+        is_photo,
+        cdn_q.cdn.unwrap_or(false),
+    )
+    .await
 }
 
 async fn serve_media_thumbnail_inner(
@@ -2575,8 +2606,43 @@ async fn serve_media_thumbnail_inner(
     duration_secs: u32,
     is_photo: bool,
 ) -> Result<Response, ApiErrorResponse> {
+    serve_media_thumbnail_inner_with_cdn(
+        state,
+        media_id,
+        source_path,
+        duration_secs,
+        is_photo,
+        false,
+    )
+    .await
+}
+
+async fn serve_media_thumbnail_inner_with_cdn(
+    state: &AppState,
+    media_id: &str,
+    source_path: &str,
+    duration_secs: u32,
+    is_photo: bool,
+    cdn_redirect: bool,
+) -> Result<Response, ApiErrorResponse> {
     if is_photo {
-        return serve_photo_thumbnail_response(state, media_id, source_path, 320).await;
+        return serve_photo_thumbnail_response_with_cdn(
+            state,
+            media_id,
+            source_path,
+            320,
+            cdn_redirect,
+        )
+        .await;
+    }
+
+    let r2_media_thumb = R2AssetKind::MediaThumb {
+        media_id: media_id.to_string(),
+    };
+    if let Some(redirect) =
+        try_r2_cdn_redirect(R2AssetMirror::global(), &r2_media_thumb, cdn_redirect)
+    {
+        return Ok(redirect);
     }
 
     let poster_hint: Option<String> = state.media_catalog.read().ok().and_then(|c| {
@@ -2604,15 +2670,18 @@ async fn serve_media_thumbnail_inner(
     )
     .await
     {
-        return Ok((
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, art_mime),
-                (header::CACHE_CONTROL, "private, max-age=86400"),
-            ],
-            Body::from(art_bytes),
-        )
-            .into_response());
+        let r2_poster = R2AssetKind::Poster {
+            media_id: media_id.to_string(),
+            kind: "poster".to_string(),
+            ext: extension_for_mime(art_mime).to_string(),
+        };
+        return Ok(build_cached_asset_response_with_r2(
+            r2_poster,
+            art_bytes,
+            art_mime,
+            None,
+            cdn_redirect,
+        ));
     }
 
     let safe_id: String = media_id
@@ -2631,15 +2700,13 @@ async fn serve_media_thumbnail_inner(
 
     if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
         if bytes.len() > 256 {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "image/jpeg"),
-                    (header::CACHE_CONTROL, "private, max-age=86400"),
-                ],
-                Body::from(bytes),
-            )
-                .into_response());
+            return Ok(build_cached_asset_response_with_r2(
+                r2_media_thumb,
+                bytes,
+                "image/jpeg",
+                None,
+                cdn_redirect,
+            ));
         }
     }
 
@@ -2654,15 +2721,13 @@ async fn serve_media_thumbnail_inner(
 
     if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
         if bytes.len() > 256 {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "image/jpeg"),
-                    (header::CACHE_CONTROL, "private, max-age=86400"),
-                ],
-                Body::from(bytes),
-            )
-                .into_response());
+            return Ok(build_cached_asset_response_with_r2(
+                r2_media_thumb,
+                bytes,
+                "image/jpeg",
+                None,
+                cdn_redirect,
+            ));
         }
     }
 
@@ -2679,15 +2744,13 @@ async fn serve_media_thumbnail_inner(
 
     if extracted {
         if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
-            return Ok((
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "image/jpeg"),
-                    (header::CACHE_CONTROL, "private, max-age=86400"),
-                ],
-                Body::from(bytes),
-            )
-                .into_response());
+            return Ok(build_cached_asset_response_with_r2(
+                r2_media_thumb,
+                bytes,
+                "image/jpeg",
+                None,
+                cdn_redirect,
+            ));
         }
     }
 
@@ -2888,11 +2951,13 @@ pub async fn get_media_artwork(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<StreamAuthQuery>,
+    Query(cdn_q): Query<R2CdnQuery>,
     Path((media_id, kind)): Path<(String, String)>,
 ) -> Result<Response, ApiErrorResponse> {
     let claims = authenticate_stream_request(&state, &headers, query.token.as_deref())?;
     let want_backdrop = kind.eq_ignore_ascii_case("backdrop");
     let kind_norm = if want_backdrop { "backdrop" } else { "poster" };
+    let cdn_redirect = cdn_q.cdn.unwrap_or(false);
 
     if state.root_acls.is_enforced()
         && !can_read_media_id(&state, &claims.account_id, claims.role, &media_id)
@@ -2962,15 +3027,18 @@ pub async fn get_media_artwork(
     )
     .await
     {
-        return Ok((
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CACHE_CONTROL, "private, max-age=86400"),
-            ],
-            Body::from(bytes),
-        )
-            .into_response());
+        let r2_asset = R2AssetKind::Poster {
+            media_id: media_id.clone(),
+            kind: kind_norm.to_string(),
+            ext: extension_for_mime(mime).to_string(),
+        };
+        return Ok(build_cached_asset_response_with_r2(
+            r2_asset,
+            bytes,
+            mime,
+            None,
+            cdn_redirect,
+        ));
     }
 
     Err(ApiErrorResponse::not_found(format!(
@@ -3193,10 +3261,320 @@ pub async fn remove_item_tag(
         .into_response())
 }
 
+/// Maps a static image MIME type to a canonical file extension for R2 keys.
+fn extension_for_mime(mime: &str) -> &'static str {
+    if mime.eq_ignore_ascii_case("image/png") {
+        "png"
+    } else if mime.eq_ignore_ascii_case("image/webp") {
+        "webp"
+    } else {
+        "jpg"
+    }
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn try_r2_cdn_redirect(
+    mirror: Option<&R2AssetMirror>,
+    asset: &R2AssetKind,
+    cdn_redirect: bool,
+) -> Option<Response> {
+    if !cdn_redirect {
+        return None;
+    }
+    let m = mirror?;
+    let object_key = asset.object_key();
+    if !m.is_mirrored(&object_key) {
+        return None;
+    }
+    let cdn_url = m.resolve_asset_url(&object_key, current_unix_secs()).ok()?;
+    let location = HeaderValue::from_str(&cdn_url).ok()?;
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::TEMPORARY_REDIRECT;
+    resp.headers_mut()
+        .insert(header::LOCATION, location.clone());
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=300"),
+    );
+    resp.headers_mut()
+        .insert(HeaderName::from_static("x-umh-r2-cdn-url"), location);
+    Some(resp)
+}
+
+fn build_cached_asset_response_with_r2(
+    asset: R2AssetKind,
+    bytes: Vec<u8>,
+    mime: &'static str,
+    thumb_cache_header: Option<&'static str>,
+    cdn_redirect: bool,
+) -> Response {
+    build_cached_asset_response_with_mirror(
+        R2AssetMirror::global(),
+        asset,
+        bytes,
+        mime,
+        thumb_cache_header,
+        cdn_redirect,
+        true,
+    )
+}
+
+fn build_cached_asset_response_with_mirror(
+    mirror: Option<&R2AssetMirror>,
+    asset: R2AssetKind,
+    bytes: Vec<u8>,
+    mime: &'static str,
+    thumb_cache_header: Option<&'static str>,
+    cdn_redirect: bool,
+    spawn_background_mirror: bool,
+) -> Response {
+    if let Some(redirect) = try_r2_cdn_redirect(mirror, &asset, cdn_redirect) {
+        return redirect;
+    }
+
+    let mut mirrored_cdn_header: Option<HeaderValue> = None;
+    if let Some(m) = mirror {
+        let key = asset.object_key();
+        if m.is_mirrored(&key) {
+            if let Ok(url) = m.resolve_asset_url(&key, current_unix_secs()) {
+                mirrored_cdn_header = HeaderValue::from_str(&url).ok();
+            }
+        } else if spawn_background_mirror && !bytes.is_empty() {
+            let mirror_owned = m.clone();
+            let payload_owned = bytes.clone();
+            tokio::spawn(async move {
+                if let Err(err) = mirror_owned
+                    .mirror_bytes(&asset, &payload_owned, mime)
+                    .await
+                {
+                    tracing::debug!(error = %err, "Background R2 asset mirror skipped/failed");
+                }
+            });
+        }
+    }
+
+    let mut resp = (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        Body::from(bytes),
+    )
+        .into_response();
+
+    if let Some(cache_tag) = thumb_cache_header {
+        resp.headers_mut().insert(
+            HeaderName::from_static("x-umh-thumb-cache"),
+            HeaderValue::from_static(cache_tag),
+        );
+    }
+    if let Some(cdn_hdr) = mirrored_cdn_header {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-umh-r2-cdn-url"), cdn_hdr);
+    }
+    resp
+}
+
+/// Resolved Cloudflare R2 CDN or SigV4 presigned URLs for a media item (`Subphase 2.2.1`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaCdnUrlsResponse {
+    /// Target media catalog identifier.
+    pub media_id: String,
+    /// Whether Cloudflare R2 asset mirroring is configured on this Hub.
+    pub r2_enabled: bool,
+    /// Optional poster artwork URL (if mirrored or requested via R2 CDN).
+    pub poster_url: Option<String>,
+    /// Optional backdrop artwork URL (if mirrored or requested via R2 CDN).
+    pub backdrop_url: Option<String>,
+    /// Optional video thumbnail URL (if mirrored or requested via R2 CDN).
+    pub thumbnail_url: Option<String>,
+    /// Optional 320px photo thumbnail URL (if mirrored).
+    pub photo_thumb_320_url: Option<String>,
+    /// Optional 1080px photo thumbnail URL (if mirrored).
+    pub photo_thumb_1080_url: Option<String>,
+    /// Optional WebVTT trickplay cues URL (if mirrored).
+    pub trickplay_cues_url: Option<String>,
+    /// Sample mirrored trickplay frame URLs (`bucket_secs` ascending).
+    pub trickplay_frame_urls: Vec<String>,
+}
+
+fn build_media_cdn_urls_with_mirror(
+    mirror: Option<&R2AssetMirror>,
+    catalog: &MediaCatalog,
+    media_id: &str,
+    unix_secs: u64,
+) -> MediaCdnUrlsResponse {
+    let Some(m) = mirror else {
+        return MediaCdnUrlsResponse {
+            media_id: media_id.to_string(),
+            r2_enabled: false,
+            poster_url: None,
+            backdrop_url: None,
+            thumbnail_url: None,
+            photo_thumb_320_url: None,
+            photo_thumb_1080_url: None,
+            trickplay_cues_url: None,
+            trickplay_frame_urls: Vec::new(),
+        };
+    };
+
+    let resolve_if_mirrored = |asset: R2AssetKind| -> Option<String> {
+        let key = asset.object_key();
+        if m.is_mirrored(&key) {
+            m.resolve_asset_url(&key, unix_secs).ok()
+        } else {
+            None
+        }
+    };
+
+    let poster_url = ["jpg", "png", "webp"].into_iter().find_map(|ext| {
+        resolve_if_mirrored(R2AssetKind::Poster {
+            media_id: media_id.to_string(),
+            kind: "poster".to_string(),
+            ext: ext.to_string(),
+        })
+    });
+    let backdrop_url = ["jpg", "png", "webp"].into_iter().find_map(|ext| {
+        resolve_if_mirrored(R2AssetKind::Poster {
+            media_id: media_id.to_string(),
+            kind: "backdrop".to_string(),
+            ext: ext.to_string(),
+        })
+    });
+    let thumbnail_url = resolve_if_mirrored(R2AssetKind::MediaThumb {
+        media_id: media_id.to_string(),
+    });
+    let photo_thumb_320_url = resolve_if_mirrored(R2AssetKind::PhotoThumb {
+        photo_id: media_id.to_string(),
+        size_px: 320,
+    });
+    let photo_thumb_1080_url = resolve_if_mirrored(R2AssetKind::PhotoThumb {
+        photo_id: media_id.to_string(),
+        size_px: 1080,
+    });
+    let trickplay_cues_url = resolve_if_mirrored(R2AssetKind::TrickplayCues {
+        media_id: media_id.to_string(),
+    });
+
+    let duration_secs = resolve_thumbnail_source(catalog, media_id)
+        .map(|(_, d, _)| u64::from(d))
+        .unwrap_or(0);
+    let max_bucket = duration_secs.clamp(0, 14_400);
+    let mut trickplay_frame_urls = Vec::new();
+    let mut bucket = 0u64;
+    while bucket <= max_bucket && trickplay_frame_urls.len() < 240 {
+        if let Some(url) = resolve_if_mirrored(R2AssetKind::TrickplayFrame {
+            media_id: media_id.to_string(),
+            bucket_secs: bucket,
+        }) {
+            trickplay_frame_urls.push(url);
+        }
+        bucket = bucket.saturating_add(10);
+    }
+
+    MediaCdnUrlsResponse {
+        media_id: media_id.to_string(),
+        r2_enabled: true,
+        poster_url,
+        backdrop_url,
+        thumbnail_url,
+        photo_thumb_320_url,
+        photo_thumb_1080_url,
+        trickplay_cues_url,
+        trickplay_frame_urls,
+    }
+}
+
+/// Returns Cloudflare R2 mirror configuration telemetry & quota consumption (`RequireAdmin`).
+///
+/// `GET /api/v1/media/r2/status`
+pub async fn get_r2_status(RequireAdmin(_): RequireAdmin) -> Response {
+    if let Some(mirror) = R2AssetMirror::global() {
+        (StatusCode::OK, Json(json!(mirror.status()))).into_response()
+    } else {
+        (
+            StatusCode::OK,
+            Json(json!({
+                "enabled": false,
+                "bucket": serde_json::Value::Null,
+                "public_base_url": serde_json::Value::Null,
+                "used_bytes": 0,
+                "max_total_bytes": umh_media::r2_cache::DEFAULT_R2_MAX_TOTAL_BYTES,
+                "mirrored_objects": 0,
+            })),
+        )
+            .into_response()
+    }
+}
+
+/// Resolves signed or public Cloudflare R2 CDN URLs for mirrored item artwork/thumbnails/trickplay.
+///
+/// `GET /api/v1/media/items/{media_id}/cdn-urls`
+pub async fn get_media_cdn_urls(
+    State(state): State<AppState>,
+    session: AuthenticatedSession,
+    Path(media_id): Path<String>,
+) -> Result<Response, ApiErrorResponse> {
+    if state.root_acls.is_enforced()
+        && !can_read_media_id(&state, session.account_id(), session.role(), &media_id)
+    {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access CDN URLs for '{media_id}'"),
+        ));
+    }
+
+    let source_path = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        resolve_thumbnail_source(&catalog, &media_id)
+            .map(|(p, _, _)| p)
+            .or_else(|| {
+                catalog.get_series(&media_id).and_then(|s| {
+                    s.seasons
+                        .first()
+                        .and_then(|sec| sec.episodes.first())
+                        .and_then(|e| e.versions.first().map(|v| v.file_id.clone()))
+                })
+            })
+            .ok_or_else(|| ApiErrorResponse::not_found(format!("Media '{media_id}' not found")))?
+    };
+
+    if !can_read_file_path(&state, session.account_id(), session.role(), &source_path) {
+        return Err(ApiErrorResponse::forbidden(
+            "MEDIA_ACL_DENIED",
+            format!("You do not have permission to access CDN URLs for '{media_id}'"),
+        ));
+    }
+
+    let payload = {
+        let catalog = state
+            .media_catalog
+            .read()
+            .map_err(|e| ApiErrorResponse::internal_error(e.to_string()))?;
+        build_media_cdn_urls_with_mirror(
+            R2AssetMirror::global(),
+            &catalog,
+            &media_id,
+            current_unix_secs(),
+        )
+    };
+    Ok((StatusCode::OK, Json(payload)).into_response())
+}
+
 /// Builds and returns the media library and watch history sub-router.
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/search", get(search_media))
+        .route("/media/r2/status", get(get_r2_status))
         .route("/media/movies", get(list_movies))
         .route("/media/movies/{id}", get(get_movie))
         .route("/media/series", get(list_series))
@@ -3218,6 +3596,7 @@ pub fn router() -> Router<AppState> {
             "/media/items/{media_id}/artwork/{kind}",
             get(get_media_artwork),
         )
+        .route("/media/items/{media_id}/cdn-urls", get(get_media_cdn_urls))
         .route("/media/items/{media_id}/enrich", post(enrich_media_item))
         .route("/media/tags", get(list_user_tags))
         .route(
@@ -3254,4 +3633,190 @@ pub fn router() -> Router<AppState> {
             "/favorites/{media_id}",
             post(add_favorite).delete(remove_favorite),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    use umh_media::r2_cache::{
+        R2CacheConfig, DEFAULT_R2_MAX_ASSET_BYTES, DEFAULT_R2_MAX_TOTAL_BYTES,
+    };
+
+    async fn mock_r2_mirror() -> R2AssetMirror {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock R2 listener");
+        let addr = listener.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept().await {
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ = stream.read(&mut buf).await;
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    });
+                }
+            }
+        });
+
+        R2AssetMirror::new(R2CacheConfig {
+            endpoint: format!("http://{addr}"),
+            bucket: "umh-media-cache".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".to_string(),
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
+            public_base_url: Some("https://cdn.example.com".to_string()),
+            presign_ttl_secs: 3600,
+            max_total_bytes: DEFAULT_R2_MAX_TOTAL_BYTES,
+            max_asset_bytes: DEFAULT_R2_MAX_ASSET_BYTES,
+        })
+    }
+
+    #[tokio::test]
+    async fn cached_asset_response_attaches_cdn_header_and_redirects_when_mirrored() {
+        let mirror = mock_r2_mirror().await;
+        let asset = R2AssetKind::Poster {
+            media_id: "mov-123".to_string(),
+            kind: "poster".to_string(),
+            ext: "jpg".to_string(),
+        };
+        let url = mirror
+            .mirror_bytes(&asset, b"fake-jpeg-payload", "image/jpeg")
+            .await
+            .expect("mirror bytes to local mock");
+        assert_eq!(url, "https://cdn.example.com/posters/mov-123/poster.jpg");
+
+        let direct = build_cached_asset_response_with_mirror(
+            Some(&mirror),
+            asset.clone(),
+            b"fake-jpeg-payload".to_vec(),
+            "image/jpeg",
+            Some("HIT"),
+            false,
+            false,
+        );
+        assert_eq!(direct.status(), StatusCode::OK);
+        assert_eq!(
+            direct
+                .headers()
+                .get("x-umh-r2-cdn-url")
+                .and_then(|v| v.to_str().ok()),
+            Some("https://cdn.example.com/posters/mov-123/poster.jpg")
+        );
+        assert_eq!(
+            direct
+                .headers()
+                .get("x-umh-thumb-cache")
+                .and_then(|v| v.to_str().ok()),
+            Some("HIT")
+        );
+
+        let redirect = build_cached_asset_response_with_mirror(
+            Some(&mirror),
+            asset,
+            b"fake-jpeg-payload".to_vec(),
+            "image/jpeg",
+            None,
+            true,
+            false,
+        );
+        assert_eq!(redirect.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            redirect
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://cdn.example.com/posters/mov-123/poster.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn media_cdn_urls_resolves_mirrored_poster_thumb_and_trickplay() {
+        let mirror = mock_r2_mirror().await;
+        let poster = R2AssetKind::Poster {
+            media_id: "mov-999".to_string(),
+            kind: "poster".to_string(),
+            ext: "jpg".to_string(),
+        };
+        let cues = R2AssetKind::TrickplayCues {
+            media_id: "mov-999".to_string(),
+        };
+        let frame = R2AssetKind::TrickplayFrame {
+            media_id: "mov-999".to_string(),
+            bucket_secs: 10,
+        };
+        mirror
+            .mirror_bytes(&poster, b"poster", "image/jpeg")
+            .await
+            .expect("mirror poster");
+        mirror
+            .mirror_bytes(&cues, b"WEBVTT\n", "text/vtt")
+            .await
+            .expect("mirror cues");
+        mirror
+            .mirror_bytes(&frame, b"frame", "image/jpeg")
+            .await
+            .expect("mirror frame");
+
+        let mut catalog = MediaCatalog::default();
+        catalog.insert_movie(Movie {
+            id: "mov-999".to_string(),
+            file_id: "G:/Media/test.mkv".to_string(),
+            title: "Test Movie".to_string(),
+            sort_title: "test movie".to_string(),
+            original_title: None,
+            release_year: Some(2025),
+            duration_secs: 120,
+            overview: None,
+            tagline: None,
+            content_rating: ContentRating::NotRated,
+            genres: Vec::new(),
+            studio: None,
+            directors: Vec::new(),
+            writers: Vec::new(),
+            cast: Vec::new(),
+            poster_path: None,
+            backdrop_path: None,
+            community_rating: None,
+            versions: vec![MediaVersion {
+                version_id: "v1".to_string(),
+                file_id: "G:/Media/test.mkv".to_string(),
+                host_id: "local".to_string(),
+                resolution: ResolutionLabel::Res1080p,
+                width: 1920,
+                height: 1080,
+                video_codec: "h264".to_string(),
+                bitrate_kbps: 5000,
+                hdr: HdrFormat::Sdr,
+                frame_rate: 24.0,
+                audio_streams: Vec::new(),
+                subtitle_streams: Vec::new(),
+                edition: None,
+            }],
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        });
+
+        let resolved =
+            build_media_cdn_urls_with_mirror(Some(&mirror), &catalog, "mov-999", 1_700_000_000);
+        assert!(resolved.r2_enabled);
+        assert_eq!(
+            resolved.poster_url.as_deref(),
+            Some("https://cdn.example.com/posters/mov-999/poster.jpg")
+        );
+        assert_eq!(
+            resolved.trickplay_cues_url.as_deref(),
+            Some("https://cdn.example.com/trickplay/mov-999/cues.vtt")
+        );
+        assert_eq!(
+            resolved.trickplay_frame_urls,
+            vec!["https://cdn.example.com/trickplay/mov-999/10.jpg".to_string()]
+        );
+    }
 }

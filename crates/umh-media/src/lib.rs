@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod models;
 pub mod nfo;
 pub mod probe;
+pub mod r2_cache;
 pub mod scanner;
 pub mod sidecar;
 pub mod stream_info;
@@ -36,6 +37,10 @@ pub use nfo::{parse_nfo, NfoDocument, NfoEpisode, NfoMovie, NfoSeries};
 pub use probe::{
     MediaProbeConfig, MediaProber, MockProbeRunner, ProbeCommandRunner, ProcessProbeRunner,
     DEFAULT_MAX_PROBE_OUTPUT_BYTES, DEFAULT_PROBE_TIMEOUT_SECS,
+};
+pub use r2_cache::{
+    R2AssetKind, R2AssetMirror, R2CacheConfig, R2MirrorStatus, DEFAULT_R2_MAX_ASSET_BYTES,
+    DEFAULT_R2_MAX_TOTAL_BYTES, DEFAULT_R2_PRESIGN_TTL_SECS,
 };
 pub use scanner::{
     DiscoveredCandidate, FileFingerprint, MediaScanner, QuarantineEntry, ScannerConfig,
