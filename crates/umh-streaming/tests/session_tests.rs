@@ -502,3 +502,35 @@ fn test_session_manager_idle_pruning() {
     assert_eq!(pruned_late[0].session_id, session.session_id);
     assert_eq!(mgr.active_session_count(), 0);
 }
+
+#[test]
+fn test_webcodecs_probed_chrome_direct_streams_hevc_and_av1_mkv_without_transcode() {
+    let mut client = ClientDeviceProfile::web_chrome();
+    // Simulate client WebCodecs / MediaCapabilities probe detecting HEVC & AV1 over CMAF fMP4
+    client.supported_video_codecs.insert("hevc".into());
+    client.supported_video_codecs.insert("av1".into());
+    client.max_resolution = ResolutionLabel::Res2160p_4K;
+
+    for codec in ["hevc", "av1"] {
+        let ver = make_test_version(
+            &format!("sample_{codec}.mkv"),
+            codec,
+            ResolutionLabel::Res2160p_4K,
+            HdrFormat::Sdr,
+            24_000,
+            AudioCodec::Aac,
+            AudioChannels::Stereo,
+            None,
+        );
+        let decision = evaluate_playback_decision(
+            &client,
+            &ver,
+            Some("mkv"),
+            &PlaybackRequestOptions::default(),
+        );
+        assert!(
+            matches!(decision, StreamingDecision::DirectStream { .. }),
+            "Expected lossless DirectStream for {codec} MKV when WebCodecs reports support, got {decision:?}"
+        );
+    }
+}

@@ -5,9 +5,11 @@
 use std::path::PathBuf;
 use umh_media::taxonomy::ResolutionLabel;
 use umh_streaming::{
-    build_hls_transcode_args, generate_master_playlist, generate_media_playlist, AbrLadder,
-    AbrTier, HlsSegment, HlsStreamSession, HlsTranscodeOptions, ScratchConfig, ScratchManager,
-    DEFAULT_HLS_SEGMENT_DURATION_SECS, DEFAULT_MAX_TOTAL_SCRATCH_BYTES,
+    build_hls_direct_stream_cmaf_args, build_hls_transcode_args, generate_cmaf_media_playlist,
+    generate_master_playlist, generate_media_playlist, AbrLadder, AbrTier,
+    HlsDirectStreamCmafOptions, HlsSegment, HlsStreamSession, HlsTranscodeOptions, ScratchConfig,
+    ScratchManager, DEFAULT_CMAF_INIT_FILENAME, DEFAULT_HLS_SEGMENT_DURATION_SECS,
+    DEFAULT_MAX_TOTAL_SCRATCH_BYTES,
 };
 
 #[test]
@@ -341,4 +343,63 @@ fn test_scratch_manager_sliding_window_eviction() {
     assert_eq!(remaining_count, 3);
 
     let _ = std::fs::remove_dir_all(&test_root);
+}
+
+#[test]
+fn test_cmaf_fmp4_playlist_headers_and_direct_stream_hevc_av1_args() {
+    let segments = vec![HlsSegment {
+        sequence: 0,
+        filename: "segment_000.m4s".into(),
+        duration_secs: 4.0,
+        size_bytes: 1024,
+        timestamp_secs: 1732876000,
+    }];
+    let cmaf_pl =
+        generate_cmaf_media_playlist(&segments, 4, false, 0, Some(DEFAULT_CMAF_INIT_FILENAME));
+    assert!(cmaf_pl.contains("#EXT-X-VERSION:7"));
+    assert!(cmaf_pl.contains("#EXT-X-INDEPENDENT-SEGMENTS"));
+    assert!(cmaf_pl.contains("#EXT-X-MAP:URI=\"init.mp4\""));
+    assert!(cmaf_pl.contains("segment_000.m4s"));
+
+    // HEVC MKV -> lossless CMAF fMP4 DirectStream with -tag:v hvc1
+    let hevc_opts = HlsDirectStreamCmafOptions::new(
+        PathBuf::from("/media/hevc_4k.mkv"),
+        "sess_cmaf_hevc",
+        "hevc",
+        PathBuf::from("/scratch/sess_cmaf_hevc"),
+    );
+    let hevc_args: Vec<String> = build_hls_direct_stream_cmaf_args(&hevc_opts)
+        .expect("hevc cmaf args")
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(hevc_args.windows(2).any(|w| w == ["-c:v", "copy"]));
+    assert!(hevc_args.windows(2).any(|w| w == ["-tag:v", "hvc1"]));
+    assert!(hevc_args
+        .windows(2)
+        .any(|w| w == ["-hls_segment_type", "fmp4"]));
+    assert!(hevc_args
+        .windows(2)
+        .any(|w| w == ["-hls_fmp4_init_filename", "init.mp4"]));
+    assert!(hevc_args.iter().any(|a| a.ends_with("segment_%03d.m4s")));
+
+    // AV1 MKV + incompatible audio -> lossless video copy + AAC transcode into CMAF fMP4
+    let av1_opts = HlsDirectStreamCmafOptions::new(
+        PathBuf::from("/media/av1_movie.mkv"),
+        "sess_cmaf_av1",
+        "av1",
+        PathBuf::from("/scratch/sess_cmaf_av1"),
+    )
+    .with_audio_transcode(192);
+    let av1_args: Vec<String> = build_hls_direct_stream_cmaf_args(&av1_opts)
+        .expect("av1 cmaf args")
+        .into_iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    assert!(av1_args.windows(2).any(|w| w == ["-c:v", "copy"]));
+    assert!(av1_args.windows(2).any(|w| w == ["-c:a", "aac"]));
+    assert!(!av1_args.iter().any(|a| a == "hvc1"));
+    assert!(av1_args
+        .windows(2)
+        .any(|w| w == ["-hls_segment_type", "fmp4"]));
 }

@@ -9,9 +9,10 @@
 
 use crate::abr::{
     generate_master_playlist, generate_media_playlist, AbrLadder, AbrTier, HlsSegment,
-    DEFAULT_HLS_TARGET_DURATION_SECS,
+    DEFAULT_CMAF_INIT_FILENAME, DEFAULT_HLS_TARGET_DURATION_SECS,
 };
 use crate::error::{Result, StreamingError};
+use crate::matrix::normalize_video_codec;
 use crate::supervisor::sanitize_arg;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -258,7 +259,7 @@ pub fn build_hls_transcode_args(options: &HlsTranscodeOptions) -> Result<Vec<OsS
     args.push(sanitize_arg("-force_key_frames")?);
     args.push(sanitize_arg("expr:gte(t,n_forced*4)")?);
 
-    // HLS segmenting flags
+    // HLS CMAF (fMP4) segmenting flags
     args.push(sanitize_arg("-f")?);
     args.push(sanitize_arg("hls")?);
     args.push(sanitize_arg("-hls_time")?);
@@ -267,6 +268,10 @@ pub fn build_hls_transcode_args(options: &HlsTranscodeOptions) -> Result<Vec<OsS
     args.push(sanitize_arg("event")?);
     args.push(sanitize_arg("-hls_segment_type")?);
     args.push(sanitize_arg("fmp4")?);
+    args.push(sanitize_arg("-hls_fmp4_init_filename")?);
+    args.push(sanitize_arg(DEFAULT_CMAF_INIT_FILENAME)?);
+    args.push(sanitize_arg("-hls_flags")?);
+    args.push(sanitize_arg("independent_segments")?);
 
     let segment_pattern = options
         .output_dir
@@ -279,6 +284,138 @@ pub fn build_hls_transcode_args(options: &HlsTranscodeOptions) -> Result<Vec<OsS
         .output_dir
         .join(format!("stream_{}", options.tier_index))
         .join("index.m3u8");
+    args.push(OsString::from(&playlist_file));
+
+    Ok(args)
+}
+
+/// Options for lossless CMAF (`fMP4`) HLS DirectStream remuxing (`Subphase 4.2.1`).
+///
+/// Copies native HEVC, AV1, VP9, or H.264 video bitstreams cleanly into `.m4s` + `init.mp4`
+/// segments so WebCodecs/MSE browsers avoid video re-encoding across MKV/MOV sources.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HlsDirectStreamCmafOptions {
+    /// Path to input media file.
+    pub input_path: PathBuf,
+    /// Streaming session identifier.
+    pub session_id: String,
+    /// Normalized source video codec (`"hevc"`, `"av1"`, `"h264"`, etc.).
+    pub source_video_codec: String,
+    /// Root scratch directory where `stream_0/index.m3u8`, `init.mp4`, and `.m4s` segments are written.
+    pub output_dir: PathBuf,
+    /// Optional fast seek offset in seconds.
+    pub start_offset_secs: Option<f64>,
+    /// Video stream index (default `0`).
+    pub video_stream_index: Option<u32>,
+    /// Audio stream index (default `0`).
+    pub audio_stream_index: Option<u32>,
+    /// Copy source audio stream losslessly (`true`) or transcode incompatible audio to AAC stereo (`false`).
+    pub copy_audio: bool,
+    /// Audio bitrate in kbps when `copy_audio == false`.
+    pub audio_bitrate_kbps: u32,
+}
+
+impl HlsDirectStreamCmafOptions {
+    /// Constructs lossless CMAF DirectStream remux options for `stream_0`.
+    pub fn new(
+        input_path: impl Into<PathBuf>,
+        session_id: impl Into<String>,
+        source_video_codec: impl Into<String>,
+        output_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            input_path: input_path.into(),
+            session_id: session_id.into(),
+            source_video_codec: source_video_codec.into(),
+            output_dir: output_dir.into(),
+            start_offset_secs: None,
+            video_stream_index: None,
+            audio_stream_index: None,
+            copy_audio: true,
+            audio_bitrate_kbps: 192,
+        }
+    }
+
+    /// Transcodes incompatible audio streams to stereo AAC while preserving lossless video copy.
+    pub fn with_audio_transcode(mut self, bitrate_kbps: u32) -> Self {
+        self.copy_audio = false;
+        self.audio_bitrate_kbps = bitrate_kbps.max(64);
+        self
+    }
+}
+
+/// Builds sanitized FFmpeg arguments for CMAF (`fMP4`) DirectStream HLS packaging (`HEVC`/`AV1`/`H.264`).
+pub fn build_hls_direct_stream_cmaf_args(
+    options: &HlsDirectStreamCmafOptions,
+) -> Result<Vec<OsString>> {
+    let mut args = vec![
+        sanitize_arg("-nostdin")?,
+        sanitize_arg("-hide_banner")?,
+        sanitize_arg("-loglevel")?,
+        sanitize_arg("warning")?,
+    ];
+
+    if let Some(offset) = options.start_offset_secs {
+        if offset > 0.0 {
+            args.push(sanitize_arg("-ss")?);
+            args.push(sanitize_arg(&format!("{offset:.3}"))?);
+        }
+    }
+
+    args.push(sanitize_arg("-i")?);
+    args.push(OsString::from(&options.input_path));
+
+    let v_idx = options.video_stream_index.unwrap_or(0);
+    args.push(sanitize_arg("-map")?);
+    args.push(sanitize_arg(&format!("0:v:{v_idx}"))?);
+
+    let a_idx = options.audio_stream_index.unwrap_or(0);
+    args.push(sanitize_arg("-map")?);
+    args.push(sanitize_arg(&format!("0:a:{a_idx}?"))?);
+
+    // Lossless video copy (zero video transcode)
+    args.push(sanitize_arg("-c:v")?);
+    args.push(sanitize_arg("copy")?);
+
+    // Ensure HEVC streams use the Apple/MSE-compatible `hvc1` sample entry tag inside CMAF fMP4
+    if normalize_video_codec(&options.source_video_codec) == "hevc" {
+        args.push(sanitize_arg("-tag:v")?);
+        args.push(sanitize_arg("hvc1")?);
+    }
+
+    if options.copy_audio {
+        args.push(sanitize_arg("-c:a")?);
+        args.push(sanitize_arg("copy")?);
+    } else {
+        args.push(sanitize_arg("-c:a")?);
+        args.push(sanitize_arg("aac")?);
+        args.push(sanitize_arg("-ac")?);
+        args.push(sanitize_arg("2")?);
+        args.push(sanitize_arg("-b:a")?);
+        args.push(sanitize_arg(&format!("{}k", options.audio_bitrate_kbps))?);
+    }
+
+    args.push(sanitize_arg("-movflags")?);
+    args.push(sanitize_arg("+frag_keyframe+empty_moov+default_base_moof")?);
+    args.push(sanitize_arg("-f")?);
+    args.push(sanitize_arg("hls")?);
+    args.push(sanitize_arg("-hls_time")?);
+    args.push(sanitize_arg("4")?);
+    args.push(sanitize_arg("-hls_playlist_type")?);
+    args.push(sanitize_arg("event")?);
+    args.push(sanitize_arg("-hls_segment_type")?);
+    args.push(sanitize_arg("fmp4")?);
+    args.push(sanitize_arg("-hls_fmp4_init_filename")?);
+    args.push(sanitize_arg(DEFAULT_CMAF_INIT_FILENAME)?);
+    args.push(sanitize_arg("-hls_flags")?);
+    args.push(sanitize_arg("independent_segments")?);
+
+    let stream_dir = options.output_dir.join("stream_0");
+    let segment_pattern = stream_dir.join("segment_%03d.m4s");
+    args.push(sanitize_arg("-hls_segment_filename")?);
+    args.push(OsString::from(&segment_pattern));
+
+    let playlist_file = stream_dir.join("index.m3u8");
     args.push(OsString::from(&playlist_file));
 
     Ok(args)

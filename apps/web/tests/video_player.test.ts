@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { playerStore } from '../src/lib/stores/player.svelte';
 import { audioStore, resolveTrackSourceTarget } from '../src/lib/stores/audio.svelte';
+import {
+	probeBrowserMediaCapabilities,
+	resetBrowserMediaProbeCacheForTest
+} from '../src/lib/components/player/webCodecsProbe';
 import pageRaw from '../src/routes/+page.svelte?raw';
 import audioMiniRaw from '../src/lib/components/player/AudioMiniPlayer.svelte?raw';
 import { streamingApi } from '../src/lib/api/streaming';
@@ -601,5 +605,48 @@ describe('Subphase 4.1.2 Persistent Audio Mini-Player & Queue Store', () => {
 		expect(mountIdx).toBeGreaterThan(shellCloseIdx);
 		expect(audioMiniRaw).toContain('data-testid="audio-mini-player"');
 		expect(audioMiniRaw).toContain('<audio');
+	});
+});
+
+describe('Subphase 4.2.1 Client WebCodecs & MediaCapabilities CMAF Probe', () => {
+	beforeEach(() => {
+		resetBrowserMediaProbeCacheForTest();
+	});
+
+	it('detects HEVC and AV1 via MediaCapabilities & WebCodecs VideoDecoder without Safari-only lockdown', async () => {
+		const origNav = globalThis.navigator;
+		const origVd = (globalThis as any).VideoDecoder;
+
+		vi.stubGlobal('navigator', {
+			mediaCapabilities: {
+				decodingInfo: vi.fn(async ({ video }: any) => ({
+					supported:
+						typeof video?.contentType === 'string' &&
+						(video.contentType.includes('hvc1') || video.contentType.includes('avc1'))
+				}))
+			}
+		});
+		vi.stubGlobal('VideoDecoder', {
+			isConfigSupported: vi.fn(async ({ codec }: { codec: string }) => ({
+				supported: codec.startsWith('av01') || codec.startsWith('vp09')
+			}))
+		});
+
+		const probed = await probeBrowserMediaCapabilities(true);
+		expect(probed.probedViaMediaCapabilities).toBe(true);
+		expect(probed.probedViaWebCodecs).toBe(true);
+		expect(probed.supportsH264).toBe(true);
+		expect(probed.supportsHevc).toBe(true);
+		expect(probed.supportsAv1).toBe(true);
+		expect(probed.supportsVp9).toBe(true);
+
+		const profile = playerStore.detectClientProfile();
+		expect(profile.supports_hevc).toBe(true);
+		expect(profile.supports_av1).toBe(true);
+		expect(profile.supports_vp9).toBe(true);
+
+		vi.stubGlobal('navigator', origNav);
+		vi.stubGlobal('VideoDecoder', origVd);
+		resetBrowserMediaProbeCacheForTest();
 	});
 });

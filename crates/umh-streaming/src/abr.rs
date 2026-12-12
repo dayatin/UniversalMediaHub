@@ -18,6 +18,19 @@ pub const DEFAULT_HLS_SEGMENT_DURATION_SECS: f64 = 4.0;
 /// Target HLS segment integer duration ceiling (#EXT-X-TARGETDURATION).
 pub const DEFAULT_HLS_TARGET_DURATION_SECS: u32 = 4;
 
+/// Default CMAF fMP4 initialization segment filename (`#EXT-X-MAP`).
+pub const DEFAULT_CMAF_INIT_FILENAME: &str = "init.mp4";
+
+/// Maps normalized video codecs onto RFC 6381 CMAF codec identifiers for `#EXT-X-STREAM-INF`.
+pub fn cmaf_rfc6381_video_codec(normalized_codec: &str) -> &'static str {
+    match normalized_codec.trim().to_ascii_lowercase().as_str() {
+        "hevc" | "h265" | "hvc1" | "hev1" => "hvc1.1.6.L120.B0",
+        "av1" | "av01" => "av01.0.08M.08",
+        "vp9" | "vp09" => "vp09.00.41.08",
+        _ => "avc1.640028",
+    }
+}
+
 /// Single encoding tier within the Adaptive Bitrate ladder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AbrTier {
@@ -233,19 +246,41 @@ pub fn generate_master_playlist(ladder: &AbrLadder, variant_dir_prefix: &str) ->
     out
 }
 
-/// Generates an RFC 8216 compliant HLS Media Variant Playlist (`index.m3u8`).
+/// Generates an RFC 8216 compliant CMAF (`fMP4`) HLS Media Variant Playlist (`index.m3u8`).
 pub fn generate_media_playlist(
     segments: &[HlsSegment],
     target_duration_secs: u32,
     is_complete: bool,
     media_sequence: u64,
 ) -> String {
+    generate_cmaf_media_playlist(
+        segments,
+        target_duration_secs,
+        is_complete,
+        media_sequence,
+        Some(DEFAULT_CMAF_INIT_FILENAME),
+    )
+}
+
+/// Generates an RFC 8216 v7 CMAF/fMP4 Media Variant Playlist with optional `#EXT-X-MAP` init header.
+pub fn generate_cmaf_media_playlist(
+    segments: &[HlsSegment],
+    target_duration_secs: u32,
+    is_complete: bool,
+    media_sequence: u64,
+    init_segment_uri: Option<&str>,
+) -> String {
     let mut out = String::with_capacity(2048);
     out.push_str("#EXTM3U\n");
-    out.push_str("#EXT-X-VERSION:6\n");
+    out.push_str("#EXT-X-VERSION:7\n");
+    out.push_str("#EXT-X-INDEPENDENT-SEGMENTS\n");
     let _ = writeln!(out, "#EXT-X-TARGETDURATION:{target_duration_secs}");
     let _ = writeln!(out, "#EXT-X-MEDIA-SEQUENCE:{media_sequence}");
-    out.push_str("#EXT-X-PLAYLIST-TYPE:EVENT\n\n");
+    out.push_str("#EXT-X-PLAYLIST-TYPE:EVENT\n");
+    if let Some(init_uri) = init_segment_uri.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = writeln!(out, "#EXT-X-MAP:URI=\"{init_uri}\"");
+    }
+    out.push('\n');
 
     for seg in segments {
         let _ = writeln!(out, "#EXTINF:{:.6},", seg.duration_secs);

@@ -4,6 +4,7 @@
 
 import { streamingApi } from '../api/streaming';
 import { mediaApi } from '../api/media';
+import { buildClientDeviceProfile, warmBrowserMediaProbe } from '../components/player/webCodecsProbe';
 import { toast } from './toast.svelte';
 import type {
 	StreamingSession,
@@ -175,42 +176,11 @@ export class PlayerStore {
 	}
 
 	/**
-	 * Detects browser client capabilities into a ClientDeviceProfile.
+	 * Detects browser client capabilities into a ClientDeviceProfile using
+	 * WebCodecs, MediaCapabilities, and MSE/HTMLMediaElement CMAF probing.
 	 */
 	detectClientProfile(): ClientDeviceProfile {
-		let supportsHevc = false;
-		let supportsAv1 = false;
-		let supportsVp9 = false;
-		let supportsH264 = true;
-
-		if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-			const v = document.createElement('video');
-			supportsH264 = !!v.canPlayType('video/mp4; codecs="avc1.640028"');
-			// Chromium/Edge MSE via hls.js cannot reliably play 10-bit/8-bit HEVC inside MPEG-TS
-			// segments; restrict advertised HEVC direct-stream support to native Apple HLS players.
-			const isNativeAppleHls =
-				!!v.canPlayType('application/vnd.apple.mpegurl') && !('MediaSource' in window);
-			supportsHevc =
-				isNativeAppleHls &&
-				(!!v.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-					!!v.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'));
-			supportsAv1 = !!v.canPlayType('video/mp4; codecs="av01.0.08M.08"');
-			supportsVp9 = !!v.canPlayType('video/webm; codecs="vp09.00.10.08"');
-		}
-
-		return {
-			supports_hevc: supportsHevc,
-			supports_av1: supportsAv1,
-			supports_vp9: supportsVp9,
-			supports_h264: supportsH264,
-			max_resolution: 'Uhd4k',
-			audio_codecs: ['Aac', 'Opus', 'Mp3', 'Flac'],
-			display_width: typeof window !== 'undefined' ? window.innerWidth : 1920,
-			display_height: typeof window !== 'undefined' ? window.innerHeight : 1080,
-			is_hdr_capable: typeof window !== 'undefined' && window.matchMedia
-				? window.matchMedia('(dynamic-range: high)').matches
-				: false
-		};
+		return buildClientDeviceProfile();
 	}
 
 	/**
@@ -263,6 +233,7 @@ export class PlayerStore {
 				// No prior watch history; start from 0
 			}
 
+			await warmBrowserMediaProbe().catch(() => {});
 			const clientProfile = this.detectClientProfile();
 			const hasOptions =
 				savedAudioStream !== undefined ||

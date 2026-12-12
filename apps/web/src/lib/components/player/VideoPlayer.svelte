@@ -9,6 +9,7 @@
 	import { castStore } from '../../stores/casting.svelte';
 	import { formatCastTime } from '../../types/casting';
 	import { mediaApi } from '../../api/media';
+	import { warmBrowserMediaProbe } from './webCodecsProbe';
 	import { focusTrap } from '../../actions/focusTrap';
 	import Button from '../Button.svelte';
 
@@ -130,6 +131,7 @@
 
 	onMount(() => {
 		playerStore.initPreferences();
+		void warmBrowserMediaProbe();
 		window.addEventListener('keydown', handleKeydown);
 		window.addEventListener('pagehide', handlePageUnload);
 	});

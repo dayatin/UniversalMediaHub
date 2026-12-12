@@ -19,7 +19,8 @@ pub mod supervisor;
 pub mod transcode;
 
 pub use abr::{
-    generate_master_playlist, generate_media_playlist, AbrLadder, AbrTier, HlsSegment,
+    cmaf_rfc6381_video_codec, generate_cmaf_media_playlist, generate_master_playlist,
+    generate_media_playlist, AbrLadder, AbrTier, HlsSegment, DEFAULT_CMAF_INIT_FILENAME,
     DEFAULT_HLS_SEGMENT_DURATION_SECS, DEFAULT_HLS_TARGET_DURATION_SECS,
 };
 pub use audio::{
@@ -32,7 +33,10 @@ pub use cache::{
     MAX_TRANSCODE_CACHE_MB,
 };
 pub use error::{Result, StreamingError};
-pub use hls::{build_hls_transcode_args, HlsStreamSession, HlsTranscodeOptions};
+pub use hls::{
+    build_hls_direct_stream_cmaf_args, build_hls_transcode_args, HlsDirectStreamCmafOptions,
+    HlsStreamSession, HlsTranscodeOptions,
+};
 pub use hwaccel::{
     HwAccelCapabilities, HwAccelDetector, HwAccelProbeRunner, HwAccelType, MockHwAccelProbeRunner,
     ProcessHwAccelProbeRunner,
