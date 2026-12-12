@@ -10,10 +10,13 @@ use std::process;
 use std::time::Duration;
 use tracing::{error, info, warn};
 use umh_api::{
-    default_shutdown_signal, ApiServer, ApiServerConfig, AppState, BackupScheduleConfig, NodeRole,
+    default_shutdown_signal, ApiServer, ApiServerConfig, AppState, BackupScheduleConfig,
+    EncryptedBackupResult, NodeRole,
 };
 use umh_core::logging::{init_tracing_with_otlp, LoggingConfig, OtlpConfig};
-use umh_crypto::{identity::DeviceIdentityKeypair, BackupKdfParams};
+use umh_crypto::{
+    identity::DeviceIdentityKeypair, BackupKdfParams, R2BackupClient, R2BackupPushReport,
+};
 use umh_storage::db::SqliteDb;
 
 /// Parsed CLI configuration options.
@@ -335,21 +338,32 @@ async fn main() {
             .as_deref()
             .map(Path::new)
             .unwrap_or(&cfg.backup_dir);
-        match umh_api::create_encrypted_host_backup(
+        match run_backup_snapshot_with_r2(
             &state,
             passphrase,
-            Some(out_dir),
-            BackupKdfParams::default(),
+            out_dir,
             cfg.retention_count,
+            R2BackupClient::from_env().as_ref(),
         )
         .await
         {
-            Ok(res) => {
+            Ok((res, Some(r2_report))) => {
+                let combined = serde_json::json!({
+                    "local": res,
+                    "r2": r2_report,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&combined).unwrap_or_default()
+                );
+                process::exit(0);
+            }
+            Ok((res, None)) => {
                 println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                 process::exit(0);
             }
             Err(e) => {
-                eprintln!("Encrypted backup creation failed: {e}");
+                eprintln!("{e}");
                 process::exit(1);
             }
         }
@@ -458,7 +472,11 @@ async fn main() {
         );
         umh_api::spawn_otlp_exporter(handle, std::sync::Arc::clone(&state.telemetry));
     }
-    umh_api::spawn_backup_scheduler(state.clone(), BackupScheduleConfig::from_env(data_host_dir));
+    spawn_host_backup_scheduler(
+        state.clone(),
+        BackupScheduleConfig::from_env(data_host_dir),
+        R2BackupClient::from_env(),
+    );
     state.configure_federation(cli.node_name, cli.advertise_url, cli.pair_token);
 
     if let Some(ref relay_url_val) = cli.relay_url {
@@ -687,11 +705,136 @@ async fn main() {
     info!("Universal Media Hub Host Service shutdown complete.");
 }
 
+fn backup_filename_from_result(res: &EncryptedBackupResult) -> String {
+    res.archive_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("umh_backup_{}.umh-backup.enc", res.created_at_utc_ms))
+}
+
+async fn run_backup_snapshot_with_r2(
+    state: &AppState,
+    passphrase: &str,
+    backup_dir: &Path,
+    retention_count: usize,
+    r2_client: Option<&R2BackupClient>,
+) -> Result<(EncryptedBackupResult, Option<R2BackupPushReport>), String> {
+    let local = umh_api::create_encrypted_host_backup(
+        state,
+        passphrase,
+        Some(backup_dir),
+        BackupKdfParams::default(),
+        retention_count,
+    )
+    .await
+    .map_err(|e| format!("Encrypted backup creation failed: {e}"))?;
+
+    let r2_report = match r2_client {
+        Some(client) => {
+            let filename = backup_filename_from_result(&local);
+            let pushed = client
+                .upload_encrypted_backup_and_prune(&filename, &local.archive_bytes)
+                .await
+                .map_err(|e| format!("Encrypted backup R2 upload/prune failed: {e}"))?;
+            Some(pushed)
+        }
+        None => None,
+    };
+
+    Ok((local, r2_report))
+}
+
+fn spawn_host_backup_scheduler(
+    state: AppState,
+    config: BackupScheduleConfig,
+    r2_client: Option<R2BackupClient>,
+) {
+    let Some(r2) = r2_client else {
+        umh_api::spawn_backup_scheduler(state, config);
+        return;
+    };
+
+    if !config.enabled {
+        return;
+    }
+
+    let Some(passphrase) = config.passphrase.clone() else {
+        warn!(
+            "UMH_BACKUP_ENABLED=true but neither UMH_BACKUP_PASSPHRASE nor UMH_BACKUP_PASSPHRASE_FILE is configured; refusing unencrypted scheduled backups"
+        );
+        return;
+    };
+
+    let backup_dir = config.backup_dir.clone();
+    let interval_secs = config.interval_secs;
+    let retention = config.retention_count;
+    info!(
+        interval_secs,
+        retention,
+        r2_bucket = %r2.config().bucket,
+        r2_prefix = %r2.config().prefix,
+        r2_retention = r2.config().retention_count,
+        backup_dir = %backup_dir.display(),
+        "Starting encrypted backup scheduler with Cloudflare R2 UMHENCB1 push"
+    );
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+        loop {
+            ticker.tick().await;
+            match run_backup_snapshot_with_r2(
+                &state,
+                &passphrase,
+                &backup_dir,
+                retention,
+                Some(&r2),
+            )
+            .await
+            {
+                Ok((local, Some(pushed))) => {
+                    info!(
+                        bundle_id = %local.bundle_id,
+                        object_key = %pushed.object_key,
+                        uploaded_bytes = pushed.uploaded_bytes,
+                        retained_count = pushed.retained_count,
+                        pruned = ?pushed.pruned_keys,
+                        "Scheduled encrypted UMHENCB1 backup pushed to R2"
+                    );
+                }
+                Ok((local, None)) => {
+                    info!(
+                        bundle_id = %local.bundle_id,
+                        size_bytes = local.size_bytes,
+                        "Scheduled encrypted UMHENCB1 backup created locally"
+                    );
+                }
+                Err(err) => {
+                    error!(error = %err, "Scheduled encrypted R2 backup cycle failed");
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::run_healthcheck;
+    use super::{run_backup_snapshot_with_r2, run_healthcheck};
+    use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener as TokioTcpListener,
+        sync::Mutex,
+    };
+    use umh_api::{ApiServerConfig, AppState};
+    use umh_crypto::{
+        is_encrypted_backup_archive, DeviceIdentityKeypair, R2BackupClient, R2BackupConfig,
+    };
+    use umh_storage::db::SqliteDb;
 
     #[test]
     fn healthcheck_succeeds_on_200_and_fails_on_503_or_closed() {
@@ -712,5 +855,173 @@ mod tests {
         assert!(!run_healthcheck(&addr.to_string()));
         assert!(!run_healthcheck("127.0.0.1:1"));
         handle.join().unwrap();
+    }
+
+    type MockS3Store = Arc<Mutex<BTreeMap<String, (Vec<u8>, String)>>>;
+
+    #[tokio::test]
+    async fn backup_snapshot_with_r2_pushes_encrypted_umhencb1_archive_and_prunes() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock S3");
+        let addr = listener.local_addr().expect("addr");
+        let store: MockS3Store = Arc::new(Mutex::new(BTreeMap::new()));
+        store.lock().await.insert(
+            "backups/umh_backup_0001.umh-backup.enc".to_string(),
+            (
+                b"UMHENCB1_OLD_SNAPSHOT".to_vec(),
+                "2026-12-01T00:00:00.000Z".to_string(),
+            ),
+        );
+        let store_bg = Arc::clone(&store);
+
+        tokio::spawn(async move {
+            let mut seq = 10u64;
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let store_req = Arc::clone(&store_bg);
+                let my_seq = seq;
+                seq += 1;
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                    }
+                    let hdr = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let cl = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                v.trim().parse::<usize>().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + cl {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let req_line = hdr.lines().next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("").split('?').next().unwrap_or("");
+
+                    match method {
+                        "GET" => {
+                            let map = store_req.lock().await;
+                            let mut contents = String::new();
+                            for (k, (b, m)) in map.iter() {
+                                contents.push_str(&format!(
+                                    "<Contents><Key>{k}</Key><LastModified>{m}</LastModified><Size>{}</Size></Contents>",
+                                    b.len()
+                                ));
+                            }
+                            let body = format!("<ListBucketResult>{contents}</ListBucketResult>");
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                        }
+                        "PUT" => {
+                            let key = target.trim_start_matches("/umh-host-backups/").to_string();
+                            let body = buf[header_end..header_end + cl].to_vec();
+                            let modified = format!("2026-12-12T12:00:{my_seq:02}.000Z");
+                            store_req.lock().await.insert(key, (body, modified));
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                        "DELETE" => {
+                            let key = target.trim_start_matches("/umh-host-backups/");
+                            store_req.lock().await.remove(key);
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                        _ => {}
+                    }
+                });
+            }
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "umh_host_r2_backup_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp host dir");
+        let db = SqliteDb::open_file(&temp_dir.join("umh.db"))
+            .await
+            .expect("open sqlite");
+        let state = AppState::new(
+            ApiServerConfig::default(),
+            DeviceIdentityKeypair::generate(),
+            Some(db),
+        )
+        .with_data_dir(&temp_dir);
+        let backup_dir = temp_dir.join("backups");
+
+        let r2_client = R2BackupClient::new(R2BackupConfig {
+            endpoint: format!("http://{addr}"),
+            bucket: "umh-host-backups".to_string(),
+            region: "auto".to_string(),
+            access_key_id: "AKIAEXAMPLE".to_string(),
+            secret_access_key: "SECRETEXAMPLE".to_string(),
+            prefix: "backups/".to_string(),
+            retention_count: 1,
+            max_total_bytes: 10_000_000,
+        });
+
+        let (local, r2_opt) = run_backup_snapshot_with_r2(
+            &state,
+            "strong-recovery-passphrase",
+            &backup_dir,
+            2,
+            Some(&r2_client),
+        )
+        .await
+        .expect("backup + R2 push succeeds");
+
+        assert!(local.verified);
+        let r2 = r2_opt.expect("R2 report present");
+        assert_eq!(r2.retained_count, 1);
+        assert_eq!(
+            r2.pruned_keys,
+            vec!["backups/umh_backup_0001.umh-backup.enc".to_string()]
+        );
+
+        let guard = store.lock().await;
+        assert_eq!(guard.len(), 1);
+        let uploaded = &guard[&r2.object_key].0;
+        assert!(is_encrypted_backup_archive(uploaded));
+
+        drop(guard);
+        drop(state);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

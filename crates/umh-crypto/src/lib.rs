@@ -15,6 +15,7 @@ pub mod hash;
 pub mod identity;
 pub mod keystore;
 pub mod pairing;
+pub mod r2_backup;
 pub mod tunnel;
 
 // Clean re-exports of primary types and functions
@@ -36,5 +37,10 @@ pub use pairing::{
     DeviceRole, EnrollmentTicket, PairingApproval, PairingChallenge, PairingChallengeInfo,
     PairingRequest, PairingSessionManager, PairingState, MAX_PAIRING_FAILED_ATTEMPTS,
     PAIRING_CHALLENGE_TTL_SECS,
+};
+pub use r2_backup::{
+    parse_list_objects_v2_backups, R2BackupClient, R2BackupConfig, R2BackupObject,
+    R2BackupPushReport, DEFAULT_R2_BACKUP_MAX_TOTAL_BYTES, DEFAULT_R2_BACKUP_PREFIX,
+    DEFAULT_R2_BACKUP_RETENTION, MAX_R2_FREE_TIER_BYTES,
 };
 pub use tunnel::{EncryptedTunnelStream, TunnelPeerIdentity};
