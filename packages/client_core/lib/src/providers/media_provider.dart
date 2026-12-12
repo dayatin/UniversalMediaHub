@@ -7,6 +7,9 @@ import 'providers.dart';
 class MediaState {
   final List<Movie> movies;
   final List<Series> series;
+  final List<AudioTrack> tracks;
+  final List<Photo> photos;
+  final PhotoTimeline? photoTimeline;
   final List<ContinueWatchingItem> continueWatching;
   final List<NextUpItem> nextUp;
   final MediaDomain selectedDomain;
@@ -19,6 +22,9 @@ class MediaState {
   const MediaState({
     this.movies = const [],
     this.series = const [],
+    this.tracks = const [],
+    this.photos = const [],
+    this.photoTimeline,
     this.continueWatching = const [],
     this.nextUp = const [],
     this.selectedDomain = MediaDomain.movies,
@@ -32,6 +38,9 @@ class MediaState {
   MediaState copyWith({
     List<Movie>? movies,
     List<Series>? series,
+    List<AudioTrack>? tracks,
+    List<Photo>? photos,
+    PhotoTimeline? photoTimeline,
     List<ContinueWatchingItem>? continueWatching,
     List<NextUpItem>? nextUp,
     MediaDomain? selectedDomain,
@@ -46,6 +55,9 @@ class MediaState {
     return MediaState(
       movies: movies ?? this.movies,
       series: series ?? this.series,
+      tracks: tracks ?? this.tracks,
+      photos: photos ?? this.photos,
+      photoTimeline: photoTimeline ?? this.photoTimeline,
       continueWatching: continueWatching ?? this.continueWatching,
       nextUp: nextUp ?? this.nextUp,
       selectedDomain: selectedDomain ?? this.selectedDomain,
@@ -80,6 +92,16 @@ class MediaNotifier extends Notifier<MediaState> {
       );
       final continueWatching = await apiClient.getContinueWatching();
       final nextUp = await apiClient.getNextUp();
+      final tracks = await apiClient
+          .getTracks(search: state.searchQuery.isNotEmpty ? state.searchQuery : null)
+          .catchError((_) => <AudioTrack>[]);
+      final timeline = await apiClient
+          .getPhotoTimeline()
+          .then<PhotoTimeline?>((t) => t)
+          .catchError((_) => null);
+      final photos = timeline != null
+          ? timeline.photos
+          : await apiClient.getPhotos().catchError((_) => <Photo>[]);
 
       await cacheRepository.cacheMovies(movies);
       await cacheRepository.cacheSeries(series);
@@ -87,6 +109,9 @@ class MediaNotifier extends Notifier<MediaState> {
       state = state.copyWith(
         movies: movies,
         series: series,
+        tracks: tracks,
+        photos: photos,
+        photoTimeline: timeline,
         continueWatching: continueWatching,
         nextUp: nextUp,
         isLoading: false,

@@ -63,7 +63,8 @@ class MediaScreen extends ConsumerWidget {
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
-                      child: Row(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
                             'Library',
@@ -73,32 +74,66 @@ class MediaScreen extends ConsumerWidget {
                               color: AppTheme.textPrimary,
                             ),
                           ),
-                          const Spacer(),
-                          _DomainChip(
-                            label: 'Movies',
-                            isSelected: mediaState.selectedDomain == MediaDomain.movies,
-                            onTap: () => ref
-                                .read(mediaNotifierProvider.notifier)
-                                .selectDomain(MediaDomain.movies),
-                          ),
-                          const SizedBox(width: 8),
-                          _DomainChip(
-                            label: 'Series',
-                            isSelected: mediaState.selectedDomain == MediaDomain.series,
-                            onTap: () => ref
-                                .read(mediaNotifierProvider.notifier)
-                                .selectDomain(MediaDomain.series),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              _DomainChip(
+                                label: 'Movies',
+                                isSelected: mediaState.selectedDomain == MediaDomain.movies,
+                                onTap: () => ref
+                                    .read(mediaNotifierProvider.notifier)
+                                    .selectDomain(MediaDomain.movies),
+                              ),
+                              _DomainChip(
+                                label: 'Series',
+                                isSelected: mediaState.selectedDomain == MediaDomain.series,
+                                onTap: () => ref
+                                    .read(mediaNotifierProvider.notifier)
+                                    .selectDomain(MediaDomain.series),
+                              ),
+                              _DomainChip(
+                                label: 'Music',
+                                isSelected: mediaState.selectedDomain == MediaDomain.music,
+                                onTap: () => ref
+                                    .read(mediaNotifierProvider.notifier)
+                                    .selectDomain(MediaDomain.music),
+                              ),
+                              _DomainChip(
+                                label: 'Photos',
+                                isSelected: mediaState.selectedDomain == MediaDomain.photos,
+                                onTap: () => ref
+                                    .read(mediaNotifierProvider.notifier)
+                                    .selectDomain(MediaDomain.photos),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
                   ),
 
-                  // Media Grid
+                  // Media Grid / Music / Photos
                   if (mediaState.selectedDomain == MediaDomain.movies)
                     _MovieGrid(movies: mediaState.movies)
+                  else if (mediaState.selectedDomain == MediaDomain.series)
+                    _SeriesGrid(seriesList: mediaState.series)
+                  else if (mediaState.selectedDomain == MediaDomain.music)
+                    UmhMusicTracksSliver(
+                      tracks: mediaState.tracks,
+                      accentColor: AppTheme.accent,
+                      surfaceColor: AppTheme.surface,
+                      mutedTextColor: AppTheme.textMuted,
+                    )
                   else
-                    _SeriesGrid(seriesList: mediaState.series),
+                    UmhPhotoTimelineSliver(
+                      photos: mediaState.photos,
+                      timeline: mediaState.photoTimeline,
+                      accentColor: AppTheme.accent,
+                      surfaceColor: AppTheme.surface,
+                      mutedTextColor: AppTheme.textMuted,
+                    ),
                 ],
               ),
             ),

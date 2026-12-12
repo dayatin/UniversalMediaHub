@@ -265,4 +265,59 @@ void main() {
 
     expect(find.textContaining('Offline Mode'), findsOneWidget);
   });
+
+  testWidgets('Desktop exposes Photos, Music Audio Mini-Player, and File Transfers/Shares parity',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(_FakeStreamingApiClient()),
+          playbackBridgeFactoryProvider.overrideWithValue(() => SimulatedPlaybackBridge()),
+        ],
+        child: const UmhDesktopApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Music'), findsOneWidget);
+    expect(find.text('Photos'), findsOneWidget);
+
+    await tester.tap(find.text('Music'));
+    await tester.pumpAndSettle();
+    expect(find.text('No music tracks found in library'), findsOneWidget);
+
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    expect(find.text('No photos indexed yet'), findsOneWidget);
+
+    // Start playing a track through audioPlayerProvider -> persistent mini-player bar visible even on Files view
+    final elem = tester.element(find.byType(DesktopShell));
+    final container = ProviderScope.containerOf(elem);
+    container.read(audioPlayerProvider.notifier).playTrack(
+          const AudioTrack(
+            id: 'trk-desk',
+            title: 'Desktop Synth',
+            artist: 'UMH Band',
+            album: 'Parity',
+            trackNumber: 1,
+            durationSeconds: 180,
+          ),
+        );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Desktop Synth'), findsOneWidget);
+
+    await tester.tap(find.text('Remote Files'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byTooltip('Active Share Links'), findsOneWidget);
+    expect(find.text('Desktop Synth'), findsOneWidget);
+
+    container.read(audioPlayerProvider.notifier).stop();
+    await tester.pump(const Duration(milliseconds: 100));
+  });
 }

@@ -13,6 +13,7 @@ import 'storage_provider.dart';
 import 'media_provider.dart';
 import 'files_provider.dart';
 import 'player_provider.dart';
+import 'audio_player_provider.dart';
 import 'server_connection_provider.dart';
 
 typedef PlaybackBridgeFactory = NativePlaybackBridge Function();
@@ -63,6 +64,9 @@ final mediaNotifierProvider = NotifierProvider<MediaNotifier, MediaState>(MediaN
 final filesNotifierProvider = NotifierProvider<FilesNotifier, FilesState>(FilesNotifier.new);
 
 final playerNotifierProvider = NotifierProvider<PlayerNotifier, PlayerState>(PlayerNotifier.new);
+
+final audioPlayerProvider =
+    NotifierProvider<AudioPlayerNotifier, AudioPlayerState>(AudioPlayerNotifier.new);
 
 final desktopWindowTrayBridgeProvider = Provider<DesktopWindowTrayBridge>((ref) {
   return MethodChannelDesktopWindowTrayBridge();

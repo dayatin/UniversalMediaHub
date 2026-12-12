@@ -320,6 +320,60 @@ class ApiClient {
     return list.map((s) => Series.fromJson(s as Map<String, dynamic>)).toList();
   }
 
+  Future<List<AudioTrack>> getTracks({String? artist, String? search}) async {
+    final query = <String, dynamic>{};
+    if (artist != null && artist.isNotEmpty) query['artist'] = artist;
+    final res = await get('/api/v1/media/tracks', queryParams: query.isEmpty ? null : query);
+    final list = res as List<dynamic>? ?? [];
+    final tracks = list.map((t) => AudioTrack.fromJson(t as Map<String, dynamic>)).toList();
+    if (search != null && search.trim().isNotEmpty) {
+      final q = search.trim().toLowerCase();
+      return tracks
+          .where((t) =>
+              t.title.toLowerCase().contains(q) ||
+              t.artist.toLowerCase().contains(q) ||
+              t.album.toLowerCase().contains(q))
+          .toList();
+    }
+    return tracks;
+  }
+
+  Future<List<Photo>> getPhotos() async {
+    final res = await get('/api/v1/media/photos');
+    final list = res as List<dynamic>? ?? [];
+    return list.map((p) => Photo.fromJson(p as Map<String, dynamic>)).toList();
+  }
+
+  Future<PhotoTimeline> getPhotoTimeline() async {
+    final res = await get('/api/v1/media/photos/timeline');
+    return PhotoTimeline.fromJson(res as Map<String, dynamic>);
+  }
+
+  String getPhotoThumbnailUrl(String photoId, {bool includeTokenQuery = true}) {
+    return resolvePlaybackUri(
+      '/api/v1/media/photos/${Uri.encodeComponent(photoId)}/thumbnail',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
+  String getPhotoFileUrl(String photoId, {bool includeTokenQuery = true}) {
+    return resolvePlaybackUri(
+      '/api/v1/media/photos/${Uri.encodeComponent(photoId)}/file',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
+  String getAudioStreamUrl(
+    String trackId, {
+    String versionId = 'default',
+    bool includeTokenQuery = true,
+  }) {
+    return resolvePlaybackUri(
+      '/api/v1/streaming/direct/${Uri.encodeComponent(trackId)}/${Uri.encodeComponent(versionId)}',
+      includeTokenQuery: includeTokenQuery,
+    );
+  }
+
   Future<List<ContinueWatchingItem>> getContinueWatching() async {
     final res = await get('/api/v1/media/continue-watching');
     final list = res as List<dynamic>? ?? [];
@@ -489,6 +543,98 @@ class ApiClient {
       'source_path': sourcePath,
       'destination_path': destinationPath,
     });
+  }
+
+  String getFileDownloadUrl(String rootId, String path, {bool inline = false, bool includeTokenQuery = true}) {
+    final baseUri = Uri.parse('$baseUrl/api/v1/files/download').replace(
+      queryParameters: {
+        'root_id': rootId,
+        'path': path,
+        if (inline) 'inline': 'true',
+      },
+    );
+    return resolvePlaybackUri(baseUri.toString(), includeTokenQuery: includeTokenQuery);
+  }
+
+  Future<ResumableDownloadChunk> downloadFileRange({
+    required String rootId,
+    required String path,
+    required int startByte,
+    int? endByte,
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/v1/files/download').replace(
+      queryParameters: {'root_id': rootId, 'path': path},
+    );
+    final headers = _buildHeaders(contentType: null);
+    headers['Range'] = endByte != null ? 'bytes=$startByte-$endByte' : 'bytes=$startByte-';
+
+    final response = await _httpClient.get(uri, headers: headers);
+    if (response.statusCode != 200 && response.statusCode != 206) {
+      throw ApiException(
+        statusCode: response.statusCode,
+        errorCode: 'DOWNLOAD_FAILED',
+        message: 'Range download failed with status ${response.statusCode}',
+      );
+    }
+
+    int totalBytes = startByte + response.bodyBytes.length;
+    final contentRange = response.headers['content-range'];
+    if (contentRange != null) {
+      final slashIdx = contentRange.lastIndexOf('/');
+      if (slashIdx != -1) {
+        final parsedTotal = int.tryParse(contentRange.substring(slashIdx + 1).trim());
+        if (parsedTotal != null) {
+          totalBytes = parsedTotal;
+        }
+      }
+    } else if (response.statusCode == 200) {
+      final contentLen = int.tryParse(response.headers['content-length'] ?? '');
+      if (contentLen != null) {
+        totalBytes = contentLen;
+      }
+    }
+
+    final downloadedSoFar = startByte + response.bodyBytes.length;
+    final isComplete = response.statusCode == 200 || downloadedSoFar >= totalBytes || response.bodyBytes.isEmpty;
+
+    return ResumableDownloadChunk(
+      bytes: response.bodyBytes,
+      startByte: startByte,
+      totalBytes: totalBytes,
+      isComplete: isComplete,
+    );
+  }
+
+  Future<ServerShareLink> createServerShareLink({
+    required String rootId,
+    required String path,
+    String? password,
+    int? expiresInHours,
+    int? maxDownloads,
+    String? label,
+  }) async {
+    final res = await post('/api/v1/shares', body: {
+      'root_id': rootId,
+      'path': path,
+      if (password != null && password.isNotEmpty) 'password': password,
+      'expires_in_hours': ?expiresInHours,
+      'max_downloads': ?maxDownloads,
+      if (label != null && label.isNotEmpty) 'label': label,
+    });
+    return ServerShareLink.fromJson(res as Map<String, dynamic>);
+  }
+
+  Future<List<ServerShareLink>> listServerShareLinks({String? rootId, String? path}) async {
+    final query = <String, dynamic>{};
+    if (rootId != null) query['root_id'] = rootId;
+    if (path != null) query['path'] = path;
+    final res = await get('/api/v1/shares', queryParams: query.isEmpty ? null : query);
+    final list = res as List<dynamic>? ?? [];
+    return list.map((e) => ServerShareLink.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<void> revokeServerShareLink(String shareId) async {
+    await delete('/api/v1/shares/${Uri.encodeComponent(shareId)}');
   }
 
   // --- Streaming Endpoints ---

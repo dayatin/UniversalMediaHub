@@ -258,63 +258,199 @@ class Series {
 
 class AudioTrack {
   final String id;
+  final String? fileId;
   final String title;
   final String artist;
+  final String? albumArtist;
   final String album;
   final int trackNumber;
+  final int discNumber;
   final int durationSeconds;
+  final int? releaseYear;
+  final List<String> genres;
   final String? coverArtPath;
+  final int? bitrateKbps;
+  final int? sampleRateHz;
 
   const AudioTrack({
     required this.id,
+    this.fileId,
     required this.title,
     required this.artist,
+    this.albumArtist,
     required this.album,
     required this.trackNumber,
+    this.discNumber = 1,
     required this.durationSeconds,
+    this.releaseYear,
+    this.genres = const [],
     this.coverArtPath,
+    this.bitrateKbps,
+    this.sampleRateHz,
   });
 
   factory AudioTrack.fromJson(Map<String, dynamic> json) {
     return AudioTrack(
       id: json['id'] as String,
-      title: json['title'] as String,
-      artist: json['artist'] as String,
-      album: json['album'] as String,
-      trackNumber: (json['track_number'] ?? json['trackNumber'] ?? 1) as int,
-      durationSeconds: (json['duration_seconds'] ?? json['durationSeconds'] ?? 0) as int,
-      coverArtPath: json['cover_art_path'] as String? ?? json['coverArtPath'] as String?,
+      fileId: json['file_id'] as String? ?? json['fileId'] as String?,
+      title: json['title'] as String? ?? 'Unknown Track',
+      artist: json['artist'] as String? ?? 'Unknown Artist',
+      albumArtist: json['album_artist'] as String? ?? json['albumArtist'] as String?,
+      album: json['album'] as String? ?? 'Unknown Album',
+      trackNumber: ((json['track_number'] ?? json['trackNumber'] ?? 1) as num).toInt(),
+      discNumber: ((json['disc_number'] ?? json['discNumber'] ?? 1) as num).toInt(),
+      durationSeconds: ((json['duration_secs'] ?? json['duration_seconds'] ?? json['durationSeconds'] ?? 0) as num).toInt(),
+      releaseYear: (json['release_year'] as num?)?.toInt() ?? (json['releaseYear'] as num?)?.toInt(),
+      genres: (json['genres'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
+      coverArtPath: json['cover_path'] as String? ?? json['cover_art_path'] as String? ?? json['coverArtPath'] as String?,
+      bitrateKbps: (json['bitrate_kbps'] as num?)?.toInt() ?? (json['bitrateKbps'] as num?)?.toInt(),
+      sampleRateHz: (json['sample_rate_hz'] as num?)?.toInt() ?? (json['sampleRateHz'] as num?)?.toInt(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'file_id': fileId,
+        'title': title,
+        'artist': artist,
+        'album_artist': albumArtist,
+        'album': album,
+        'track_number': trackNumber,
+        'disc_number': discNumber,
+        'duration_secs': durationSeconds,
+        'release_year': releaseYear,
+        'genres': genres,
+        'cover_path': coverArtPath,
+        'bitrate_kbps': bitrateKbps,
+        'sample_rate_hz': sampleRateHz,
+      };
 }
 
 class Photo {
   final String id;
+  final String? fileId;
   final String filename;
   final int width;
   final int height;
+  final String? cameraMake;
+  final String? cameraModel;
+  final bool hasGps;
+  final double? gpsLatitude;
+  final double? gpsLongitude;
   final String? thumbnailPath;
   final DateTime takenAt;
 
   const Photo({
     required this.id,
+    this.fileId,
     required this.filename,
     required this.width,
     required this.height,
+    this.cameraMake,
+    this.cameraModel,
+    this.hasGps = false,
+    this.gpsLatitude,
+    this.gpsLongitude,
     this.thumbnailPath,
     required this.takenAt,
   });
 
   factory Photo.fromJson(Map<String, dynamic> json) {
+    final rawDate = json['date_taken'] as String? ?? json['taken_at'] as String?;
     return Photo(
       id: json['id'] as String,
-      filename: json['filename'] as String,
-      width: (json['width'] ?? 0) as int,
-      height: (json['height'] ?? 0) as int,
+      fileId: json['file_id'] as String? ?? json['fileId'] as String?,
+      filename: (json['filename'] as String?) ?? (json['title'] as String?) ?? 'photo.jpg',
+      width: ((json['width'] ?? 0) as num).toInt(),
+      height: ((json['height'] ?? 0) as num).toInt(),
+      cameraMake: json['camera_make'] as String? ?? json['cameraMake'] as String?,
+      cameraModel: json['camera_model'] as String? ?? json['cameraModel'] as String?,
+      hasGps: json['has_gps'] as bool? ?? json['hasGps'] as bool? ?? false,
+      gpsLatitude: (json['gps_latitude'] as num?)?.toDouble(),
+      gpsLongitude: (json['gps_longitude'] as num?)?.toDouble(),
       thumbnailPath: json['thumbnail_path'] as String? ?? json['thumbnailPath'] as String?,
-      takenAt: json['taken_at'] != null
-          ? DateTime.parse(json['taken_at'] as String)
+      takenAt: rawDate != null && rawDate.isNotEmpty
+          ? (DateTime.tryParse(rawDate.replaceAll(':', '-').length >= 10 && rawDate.contains(' ')
+                  ? rawDate.replaceFirst(':', '-').replaceFirst(':', '-')
+                  : rawDate) ??
+              DateTime.now())
           : DateTime.now(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'file_id': fileId,
+        'title': filename,
+        'filename': filename,
+        'width': width,
+        'height': height,
+        'camera_make': cameraMake,
+        'camera_model': cameraModel,
+        'has_gps': hasGps,
+        'gps_latitude': gpsLatitude,
+        'gps_longitude': gpsLongitude,
+        'thumbnail_path': thumbnailPath,
+        'date_taken': takenAt.toIso8601String(),
+      };
+}
+
+class PhotoTimelineBucket {
+  final String key;
+  final int year;
+  final int month;
+  final int day;
+  final String label;
+  final String monthKey;
+  final int count;
+  final int startIndex;
+
+  const PhotoTimelineBucket({
+    required this.key,
+    required this.year,
+    required this.month,
+    required this.day,
+    required this.label,
+    required this.monthKey,
+    required this.count,
+    required this.startIndex,
+  });
+
+  factory PhotoTimelineBucket.fromJson(Map<String, dynamic> json) {
+    return PhotoTimelineBucket(
+      key: json['key'] as String? ?? '',
+      year: ((json['year'] ?? 1970) as num).toInt(),
+      month: ((json['month'] ?? 1) as num).toInt(),
+      day: ((json['day'] ?? 1) as num).toInt(),
+      label: json['label'] as String? ?? '',
+      monthKey: json['month_key'] as String? ?? json['monthKey'] as String? ?? '',
+      count: ((json['count'] ?? 0) as num).toInt(),
+      startIndex: ((json['start_index'] ?? json['startIndex'] ?? 0) as num).toInt(),
+    );
+  }
+}
+
+class PhotoTimeline {
+  final int total;
+  final int gpsCount;
+  final List<PhotoTimelineBucket> buckets;
+  final List<Photo> photos;
+
+  const PhotoTimeline({
+    required this.total,
+    required this.gpsCount,
+    required this.buckets,
+    required this.photos,
+  });
+
+  factory PhotoTimeline.fromJson(Map<String, dynamic> json) {
+    final rawBuckets = json['buckets'] as List<dynamic>? ?? [];
+    final rawPhotos = json['photos'] as List<dynamic>? ?? [];
+    return PhotoTimeline(
+      total: ((json['total'] ?? rawPhotos.length) as num).toInt(),
+      gpsCount: ((json['gps_count'] ?? json['gpsCount'] ?? 0) as num).toInt(),
+      buckets: rawBuckets.map((b) => PhotoTimelineBucket.fromJson(b as Map<String, dynamic>)).toList(),
+      photos: rawPhotos.map((p) => Photo.fromJson(p as Map<String, dynamic>)).toList(),
     );
   }
 }

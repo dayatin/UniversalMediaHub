@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum FileNodeType {
   file,
   directory;
@@ -197,6 +199,86 @@ class UploadCommitResponse {
       sizeBytes: ((json['size_bytes'] ?? json['sizeBytes'] ?? 0) as num).toInt(),
       blake3Hex: json['blake3_hex'] as String? ?? json['blake3Hex'] as String?,
       modifiedEpochSecs: ((json['modified_epoch_secs'] ?? json['modifiedEpochSecs'] ?? 0) as num).toInt(),
+    );
+  }
+}
+
+class ResumableDownloadChunk {
+  final Uint8List bytes;
+  final int startByte;
+  final int totalBytes;
+  final bool isComplete;
+
+  const ResumableDownloadChunk({
+    required this.bytes,
+    required this.startByte,
+    required this.totalBytes,
+    required this.isComplete,
+  });
+}
+
+class ServerShareLink {
+  final String shareId;
+  final String token;
+  final String shareUrl;
+  final String rootId;
+  final String vfsPath;
+  final String entryKind;
+  final String targetName;
+  final String? label;
+  final bool hasPassword;
+  final int? maxDownloads;
+  final int downloadCount;
+  final int? remainingDownloads;
+  final int createdAtEpochSecs;
+  final int? expiresAtEpochSecs;
+  final int? revokedAtEpochSecs;
+  final String status;
+
+  const ServerShareLink({
+    required this.shareId,
+    required this.token,
+    required this.shareUrl,
+    required this.rootId,
+    required this.vfsPath,
+    required this.entryKind,
+    required this.targetName,
+    this.label,
+    required this.hasPassword,
+    this.maxDownloads,
+    required this.downloadCount,
+    this.remainingDownloads,
+    required this.createdAtEpochSecs,
+    this.expiresAtEpochSecs,
+    this.revokedAtEpochSecs,
+    required this.status,
+  });
+
+  bool get isActive => status == 'active';
+
+  DateTime? get expiresAt => expiresAtEpochSecs != null
+      ? DateTime.fromMillisecondsSinceEpoch(expiresAtEpochSecs! * 1000, isUtc: true)
+      : null;
+
+  factory ServerShareLink.fromJson(Map<String, dynamic> json) {
+    return ServerShareLink(
+      shareId: (json['share_id'] ?? json['shareId'] ?? '') as String,
+      token: (json['token'] ?? '') as String,
+      shareUrl: (json['share_url'] ?? json['shareUrl'] ?? '') as String,
+      rootId: (json['root_id'] ?? json['rootId'] ?? '') as String,
+      vfsPath: (json['vfs_path'] ?? json['vfsPath'] ?? '') as String,
+      entryKind: (json['entry_kind'] ?? json['entryKind'] ?? 'file') as String,
+      targetName: (json['target_name'] ?? json['targetName'] ?? '') as String,
+      label: json['label'] as String?,
+      hasPassword: json['has_password'] as bool? ?? json['hasPassword'] as bool? ?? false,
+      maxDownloads: (json['max_downloads'] as num?)?.toInt() ?? (json['maxDownloads'] as num?)?.toInt(),
+      downloadCount: ((json['download_count'] ?? json['downloadCount'] ?? 0) as num).toInt(),
+      remainingDownloads:
+          (json['remaining_downloads'] as num?)?.toInt() ?? (json['remainingDownloads'] as num?)?.toInt(),
+      createdAtEpochSecs: ((json['created_at_epoch_secs'] ?? 0) as num).toInt(),
+      expiresAtEpochSecs: (json['expires_at_epoch_secs'] as num?)?.toInt(),
+      revokedAtEpochSecs: (json['revoked_at_epoch_secs'] as num?)?.toInt(),
+      status: (json['status'] ?? 'active') as String,
     );
   }
 }

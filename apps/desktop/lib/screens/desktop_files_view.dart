@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
@@ -6,16 +8,79 @@ import '../theme/desktop_theme.dart';
 class DesktopFilesView extends ConsumerWidget {
   const DesktopFilesView({super.key});
 
+  Future<void> _showDesktopUploadDialog(
+    BuildContext context,
+    WidgetRef ref,
+    String rootId,
+  ) async {
+    final nameCtrl = TextEditingController(text: 'desktop-upload.txt');
+    final contentCtrl = TextEditingController(text: 'Chunked upload from UMH Desktop');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: DesktopTheme.surface,
+        title: const Text('Chunked Upload', style: TextStyle(color: DesktopTheme.textPrimary)),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                style: const TextStyle(color: DesktopTheme.textPrimary),
+                decoration: const InputDecoration(
+                  labelText: 'Target Filename',
+                  labelStyle: TextStyle(color: DesktopTheme.textSecondary),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: contentCtrl,
+                maxLines: 3,
+                style: const TextStyle(color: DesktopTheme.textPrimary),
+                decoration: const InputDecoration(
+                  labelText: 'Payload Content',
+                  labelStyle: TextStyle(color: DesktopTheme.textSecondary),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final bytes = Uint8List.fromList(utf8.encode(contentCtrl.text));
+              Navigator.of(ctx).pop();
+              ref.read(filesNotifierProvider.notifier).uploadBytes(
+                    fileName: nameCtrl.text,
+                    bytes: bytes,
+                    rootIdOverride: rootId,
+                  );
+            },
+            child: const Text('Start Upload'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    contentCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final filesState = ref.watch(filesNotifierProvider);
     final storageState = ref.watch(storageNotifierProvider);
+    final effectiveRootId = filesState.activeRootId ??
+        (storageState.roots.isNotEmpty ? storageState.roots.first.id : null);
 
     return Scaffold(
       backgroundColor: DesktopTheme.background,
       body: Column(
         children: [
-          // Toolbar
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
             color: DesktopTheme.surface,
@@ -30,7 +95,6 @@ class DesktopFilesView extends ConsumerWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                // Root Dropdown
                 if (storageState.roots.isNotEmpty)
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 160),
@@ -43,7 +107,7 @@ class DesktopFilesView extends ConsumerWidget {
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
                           isExpanded: true,
-                          value: filesState.activeRootId ?? storageState.roots.first.id,
+                          value: effectiveRootId,
                           dropdownColor: DesktopTheme.surface,
                           items: storageState.roots.map((root) {
                             return DropdownMenuItem<String>(
@@ -65,7 +129,6 @@ class DesktopFilesView extends ConsumerWidget {
                     ),
                   ),
                 const SizedBox(width: 8),
-                // Up button
                 IconButton(
                   icon: const Icon(Icons.arrow_upward, size: 18),
                   tooltip: 'Go to parent directory',
@@ -93,7 +156,19 @@ class DesktopFilesView extends ConsumerWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 8),
+                if (effectiveRootId != null)
+                  IconButton(
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 20),
+                    tooltip: 'Upload File',
+                    onPressed: () => _showDesktopUploadDialog(context, ref, effectiveRootId),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.link, size: 20),
+                  tooltip: 'Active Share Links',
+                  onPressed: () =>
+                      showUmhShareLinksDialog(context, ref, accentColor: DesktopTheme.accent),
+                ),
                 IconButton(
                   icon: const Icon(Icons.refresh, size: 20),
                   onPressed: () => ref.read(filesNotifierProvider.notifier).refresh(),
@@ -102,8 +177,6 @@ class DesktopFilesView extends ConsumerWidget {
               ],
             ),
           ),
-
-          // File Table
           Expanded(
             child: filesState.isLoading
                 ? const Center(child: CircularProgressIndicator(color: DesktopTheme.accent))
@@ -146,9 +219,40 @@ class DesktopFilesView extends ConsumerWidget {
                                     ),
                                   )
                                 : null,
-                            trailing: Text(
-                              node.isDirectory ? 'DIR' : _formatFileSize(node.sizeBytes),
-                              style: const TextStyle(fontSize: 12, color: DesktopTheme.textSecondary),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  node.isDirectory ? 'DIR' : _formatFileSize(node.sizeBytes),
+                                  style: const TextStyle(
+                                      fontSize: 12, color: DesktopTheme.textSecondary),
+                                ),
+                                if (!node.isDirectory) ...[
+                                  const SizedBox(width: 8),
+                                  IconButton(
+                                    icon: const Icon(Icons.download_outlined,
+                                        size: 18, color: DesktopTheme.accent),
+                                    tooltip: 'Download (Resumable)',
+                                    onPressed: () => ref
+                                        .read(filesNotifierProvider.notifier)
+                                        .downloadFile(node: node),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.share_outlined,
+                                        size: 18, color: DesktopTheme.textSecondary),
+                                    tooltip: 'Create Expiring Share Link',
+                                    onPressed: () => showUmhCreateShareLinkDialog(
+                                      context,
+                                      ref,
+                                      rootId: node.rootId.isNotEmpty
+                                          ? node.rootId
+                                          : (effectiveRootId ?? ''),
+                                      path: node.path,
+                                      accentColor: DesktopTheme.accent,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             onTap: () {
                               if (node.isDirectory) {
@@ -158,6 +262,10 @@ class DesktopFilesView extends ConsumerWidget {
                           );
                         },
                       ),
+          ),
+          const UmhTransferQueuePanel(
+            accentColor: DesktopTheme.accent,
+            backgroundColor: DesktopTheme.surface,
           ),
         ],
       ),

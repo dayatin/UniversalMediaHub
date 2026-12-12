@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
@@ -6,24 +8,92 @@ import '../theme/app_theme.dart';
 class FilesScreen extends ConsumerWidget {
   const FilesScreen({super.key});
 
+  Future<void> _showQuickUploadDialog(BuildContext context, WidgetRef ref, String rootId) async {
+    final nameCtrl = TextEditingController(text: 'notes.txt');
+    final contentCtrl = TextEditingController(text: 'Uploaded from UMH Mobile');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.surface,
+        title: const Text('Upload File Chunked', style: TextStyle(color: AppTheme.textPrimary)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtrl,
+              style: const TextStyle(color: AppTheme.textPrimary),
+              decoration: const InputDecoration(
+                labelText: 'Filename',
+                labelStyle: TextStyle(color: AppTheme.textSecondary),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: contentCtrl,
+              maxLines: 3,
+              style: const TextStyle(color: AppTheme.textPrimary),
+              decoration: const InputDecoration(
+                labelText: 'File Content / Payload',
+                labelStyle: TextStyle(color: AppTheme.textSecondary),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final bytes = Uint8List.fromList(utf8.encode(contentCtrl.text));
+              Navigator.of(ctx).pop();
+              ref.read(filesNotifierProvider.notifier).uploadBytes(
+                    fileName: nameCtrl.text,
+                    bytes: bytes,
+                    rootIdOverride: rootId,
+                  );
+            },
+            child: const Text('Upload'),
+          ),
+        ],
+      ),
+    );
+    nameCtrl.dispose();
+    contentCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final filesState = ref.watch(filesNotifierProvider);
     final storageState = ref.watch(storageNotifierProvider);
+    final effectiveRootId = filesState.activeRootId ??
+        (storageState.roots.isNotEmpty ? storageState.roots.first.id : null);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Remote Files'),
         actions: [
+          if (effectiveRootId != null)
+            IconButton(
+              icon: const Icon(Icons.cloud_upload_outlined),
+              tooltip: 'Upload file',
+              onPressed: () => _showQuickUploadDialog(context, ref, effectiveRootId),
+            ),
+          IconButton(
+            icon: const Icon(Icons.link),
+            tooltip: 'Active Share Links',
+            onPressed: () => showUmhShareLinksDialog(context, ref, accentColor: AppTheme.accent),
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
+            tooltip: 'Refresh directory',
             onPressed: () => ref.read(filesNotifierProvider.notifier).refresh(),
           ),
         ],
       ),
       body: Column(
         children: [
-          // Storage Root Selector
           if (storageState.roots.isNotEmpty)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -36,7 +106,7 @@ class FilesScreen extends ConsumerWidget {
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
                         isExpanded: true,
-                        value: filesState.activeRootId ?? storageState.roots.first.id,
+                        value: effectiveRootId,
                         dropdownColor: AppTheme.surface,
                         items: storageState.roots.map((root) {
                           return DropdownMenuItem<String>(
@@ -58,8 +128,6 @@ class FilesScreen extends ConsumerWidget {
                 ],
               ),
             ),
-
-          // Breadcrumbs
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             color: AppTheme.surfaceLight.withAlpha(100),
@@ -88,8 +156,6 @@ class FilesScreen extends ConsumerWidget {
               ],
             ),
           ),
-
-          // File List
           Expanded(
             child: filesState.isLoading
                 ? const Center(child: CircularProgressIndicator(color: AppTheme.accent))
@@ -128,7 +194,33 @@ class FilesScreen extends ConsumerWidget {
                               ),
                               trailing: node.isDirectory
                                   ? const Icon(Icons.chevron_right, color: AppTheme.textMuted)
-                                  : null,
+                                  : Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          icon: const Icon(Icons.download_outlined,
+                                              size: 20, color: AppTheme.accent),
+                                          tooltip: 'Download (Resumable)',
+                                          onPressed: () => ref
+                                              .read(filesNotifierProvider.notifier)
+                                              .downloadFile(node: node),
+                                        ),
+                                        IconButton(
+                                          icon: const Icon(Icons.share_outlined,
+                                              size: 20, color: AppTheme.textSecondary),
+                                          tooltip: 'Create Expiring Share Link',
+                                          onPressed: () => showUmhCreateShareLinkDialog(
+                                            context,
+                                            ref,
+                                            rootId: node.rootId.isNotEmpty
+                                                ? node.rootId
+                                                : (effectiveRootId ?? ''),
+                                            path: node.path,
+                                            accentColor: AppTheme.accent,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                               onTap: () {
                                 if (node.isDirectory) {
                                   ref.read(filesNotifierProvider.notifier).navigateTo(node.path);
@@ -138,6 +230,10 @@ class FilesScreen extends ConsumerWidget {
                           },
                         ),
                       ),
+          ),
+          const UmhTransferQueuePanel(
+            accentColor: AppTheme.accent,
+            backgroundColor: AppTheme.surface,
           ),
         ],
       ),

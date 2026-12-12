@@ -7,6 +7,7 @@ import '../screens/desktop_files_view.dart';
 import '../screens/desktop_storage_view.dart';
 import '../screens/desktop_hub_view.dart';
 import '../screens/desktop_settings_view.dart';
+import '../theme/desktop_theme.dart';
 import 'custom_titlebar.dart';
 import 'desktop_sidebar.dart';
 
@@ -158,9 +159,19 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                               const VerticalDivider(
                                   width: 1, thickness: 1, color: Color(0xFF1F2937)),
                               Expanded(
-                                child: IndexedStack(
-                                  index: _selectedIndex,
-                                  children: _views,
+                                child: Column(
+                                  children: [
+                                    Expanded(
+                                      child: IndexedStack(
+                                        index: _selectedIndex,
+                                        children: _views,
+                                      ),
+                                    ),
+                                    const UmhAudioMiniPlayerBar(
+                                      accentColor: DesktopTheme.accent,
+                                      backgroundColor: DesktopTheme.surface,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],

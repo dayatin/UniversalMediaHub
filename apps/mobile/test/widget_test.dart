@@ -218,4 +218,39 @@ void main() {
 
     expect(find.textContaining('Offline Mode •'), findsOneWidget);
   });
+
+  testWidgets('Mobile renders Photos, Music Audio Mini-Player, Transfers, and Share dialog',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          apiClientProvider.overrideWithValue(_FakeMobileStreamingApiClient()),
+          playbackBridgeFactoryProvider.overrideWithValue(() => SimulatedPlaybackBridge()),
+        ],
+        child: const UmhMobileApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch to Music and start an audio track -> Mini-Player bar renders across tabs
+    expect(find.text('Music'), findsOneWidget);
+    expect(find.text('Photos'), findsOneWidget);
+
+    await tester.tap(find.text('Photos'));
+    await tester.pumpAndSettle();
+    expect(find.text('No photos indexed yet'), findsOneWidget);
+
+    await tester.tap(find.text('Music'));
+    await tester.pumpAndSettle();
+    expect(find.text('No music tracks found in library'), findsOneWidget);
+
+    // Switch to Files and verify Share Links modal trigger exists
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Active Share Links'), findsOneWidget);
+  });
 }

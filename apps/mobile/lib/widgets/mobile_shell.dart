@@ -156,6 +156,10 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                               children: _screens,
                             ),
                           ),
+                          const UmhAudioMiniPlayerBar(
+                            accentColor: AppTheme.accent,
+                            backgroundColor: AppTheme.surface,
+                          ),
                         ],
                       ),
                     ),
@@ -178,6 +182,10 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                     index: _currentIndex,
                     children: _screens,
                   ),
+                ),
+                const UmhAudioMiniPlayerBar(
+                  accentColor: AppTheme.accent,
+                  backgroundColor: AppTheme.surface,
                 ),
               ],
             ),

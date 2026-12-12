@@ -59,6 +59,20 @@ class DesktopMediaView extends ConsumerWidget {
                               .read(mediaNotifierProvider.notifier)
                               .selectDomain(MediaDomain.series),
                         ),
+                        _TabButton(
+                          label: 'Music',
+                          isSelected: mediaState.selectedDomain == MediaDomain.music,
+                          onTap: () => ref
+                              .read(mediaNotifierProvider.notifier)
+                              .selectDomain(MediaDomain.music),
+                        ),
+                        _TabButton(
+                          label: 'Photos',
+                          isSelected: mediaState.selectedDomain == MediaDomain.photos,
+                          onTap: () => ref
+                              .read(mediaNotifierProvider.notifier)
+                              .selectDomain(MediaDomain.photos),
+                        ),
                       ],
                     ),
                     Row(
@@ -141,11 +155,26 @@ class DesktopMediaView extends ConsumerWidget {
                           const SliverToBoxAdapter(child: SizedBox(height: 24)),
                         ],
 
-                        // Grid
+                        // Grid / Music / Photos
                         if (mediaState.selectedDomain == MediaDomain.movies)
                           _DesktopMovieGrid(movies: mediaState.movies)
+                        else if (mediaState.selectedDomain == MediaDomain.series)
+                          _DesktopSeriesGrid(seriesList: mediaState.series)
+                        else if (mediaState.selectedDomain == MediaDomain.music)
+                          UmhMusicTracksSliver(
+                            tracks: mediaState.tracks,
+                            accentColor: DesktopTheme.accent,
+                            surfaceColor: DesktopTheme.surface,
+                            mutedTextColor: DesktopTheme.textMuted,
+                          )
                         else
-                          _DesktopSeriesGrid(seriesList: mediaState.series),
+                          UmhPhotoTimelineSliver(
+                            photos: mediaState.photos,
+                            timeline: mediaState.photoTimeline,
+                            accentColor: DesktopTheme.accent,
+                            surfaceColor: DesktopTheme.surface,
+                            mutedTextColor: DesktopTheme.textMuted,
+                          ),
                       ],
                     ),
                   ),
