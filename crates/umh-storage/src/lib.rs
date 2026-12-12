@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod backend;
 pub mod containment;
 pub mod db;
 pub mod governance;
@@ -42,6 +43,9 @@ pub enum StorageRootStatus {
 }
 
 // Re-export primary types for clean downstream consumption
+pub use backend::{
+    LocalFsBackend, OpenDalBackend, OpenDalProviderConfig, StorageBackend, StorageBackendKind,
+};
 pub use containment::{
     clean_canonicalize, is_forbidden_system_path, is_windows_reserved_device_name,
     paths_match_prefix, probe_hardware_write_protection, resolve_confined_path,
