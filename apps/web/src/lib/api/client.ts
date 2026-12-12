@@ -7,21 +7,69 @@ import type { ApiErrorResponse, TokenPair } from '$lib/types/auth';
 import { wsClient } from './ws';
 
 const HUB_URL_STORAGE_KEY = 'umh_hub_api_url';
+const ACCESS_TOKEN_STORAGE_KEY = 'umh_access_token';
+const REFRESH_TOKEN_STORAGE_KEY = 'umh_refresh_token';
+
+export interface PendingHubOverride {
+	targetUrl: string;
+	pingReachable: boolean;
+	visualFingerprint: string | null;
+	nodeRole: string | null;
+	version: string | null;
+	probeError: string | null;
+	isProbing: boolean;
+}
+
+export interface HubProbeResult {
+	targetUrl: string;
+	pingReachable: boolean;
+	visualFingerprint: string | null;
+	nodeRole: string | null;
+	version: string | null;
+	probeError: string | null;
+}
+
+type PendingHubListener = (pending: PendingHubOverride | null) => void;
 
 export function normalizeHubApiUrl(raw: string): string {
 	const trimmed = raw.trim().replace(/\/+$/, '');
-	if (!trimmed) return '';
+	if (!trimmed || /\s/.test(trimmed)) return '';
+
+	let withScheme = trimmed;
 	if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-		return trimmed;
+		if (!/^https?:\/\//i.test(trimmed)) {
+			return '';
+		}
+	} else {
+		const colonIdx = trimmed.indexOf(':');
+		if (colonIdx !== -1) {
+			const afterColon = trimmed.slice(colonIdx + 1).split('/')[0];
+			if (!/^\d+$/.test(afterColon)) {
+				return '';
+			}
+		}
+		const hostOnly = trimmed.split('/')[0].split(':')[0].toLowerCase();
+		const isLocal =
+			hostOnly === 'localhost' ||
+			hostOnly.startsWith('127.') ||
+			hostOnly.startsWith('192.168.') ||
+			hostOnly.startsWith('10.') ||
+			hostOnly.endsWith('.local');
+		withScheme = `${isLocal ? 'http' : 'https'}://${trimmed}`;
 	}
-	const hostOnly = trimmed.split('/')[0].split(':')[0].toLowerCase();
-	const isLocal =
-		hostOnly === 'localhost' ||
-		hostOnly.startsWith('127.') ||
-		hostOnly.startsWith('192.168.') ||
-		hostOnly.startsWith('10.') ||
-		hostOnly.endsWith('.local');
-	return `${isLocal ? 'http' : 'https'}://${trimmed}`;
+
+	try {
+		const parsed = new URL(withScheme);
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			return '';
+		}
+		if (parsed.username || parsed.password || !parsed.hostname) {
+			return '';
+		}
+		return parsed.origin;
+	} catch {
+		return '';
+	}
 }
 
 export class ApiClientError extends Error {
@@ -47,24 +95,197 @@ class ApiClient {
 	private isRefreshing = false;
 	private refreshQueue: Array<(token: string | null) => void> = [];
 	private tokenListeners: TokenRefreshListener[] = [];
+	private pendingHubListeners: PendingHubListener[] = [];
+	private pendingHubConfirmation: PendingHubOverride | null = null;
 	private discoveryPromise: Promise<string> | null = null;
 
 	constructor(baseUrl = '') {
-		this.baseUrl = baseUrl.replace(/\/$/, '');
+		this.baseUrl = normalizeHubApiUrl(baseUrl);
+	}
+
+	private clearSessionTokensOnHubSwitch() {
+		const hadTokens = Boolean(this.accessToken || this.refreshToken);
+		this.accessToken = null;
+		this.refreshToken = null;
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.removeItem?.(ACCESS_TOKEN_STORAGE_KEY);
+			window.localStorage.removeItem?.(REFRESH_TOKEN_STORAGE_KEY);
+		}
+		wsClient.setToken(null);
+		if (hadTokens) {
+			this.notifyTokenListeners(null);
+		}
+	}
+
+	private notifyPendingHubListeners() {
+		const snapshot = this.pendingHubConfirmation ? { ...this.pendingHubConfirmation } : null;
+		for (const listener of this.pendingHubListeners) {
+			listener(snapshot);
+		}
+	}
+
+	public getPendingHubConfirmation(): PendingHubOverride | null {
+		return this.pendingHubConfirmation ? { ...this.pendingHubConfirmation } : null;
+	}
+
+	public onPendingHubChange(listener: PendingHubListener): () => void {
+		this.pendingHubListeners.push(listener);
+		listener(this.getPendingHubConfirmation());
+		return () => {
+			this.pendingHubListeners = this.pendingHubListeners.filter((l) => l !== listener);
+		};
+	}
+
+	private stripHubQueryParam() {
+		if (typeof window === 'undefined' || !window.location) return;
+		try {
+			const url = new URL(window.location.href);
+			if (url.searchParams.has('hub')) {
+				url.searchParams.delete('hub');
+				window.history?.replaceState?.(null, '', url.toString());
+			}
+		} catch {
+			// Ignore read-only test window.location stubs
+		}
 	}
 
 	/**
-	 * Sets the target Hub API base URL at runtime (e.g. from Cloudflare Pages UI to a remote/Tailscale Hub)
-	 * and updates WebSocket transport simultaneously.
+	 * Probes a candidate Hub URL via `/api/v1/system/ping` (and `/health` when fingerprint
+	 * is not embedded in ping) to retrieve the host's cryptographic `UMH-DEV-...` identity.
+	 */
+	public async probeHubEndpoint(rawUrl: string): Promise<HubProbeResult> {
+		const targetUrl = normalizeHubApiUrl(rawUrl);
+		if (!targetUrl) {
+			return {
+				targetUrl: '',
+				pingReachable: false,
+				visualFingerprint: null,
+				nodeRole: null,
+				version: null,
+				probeError: 'Invalid Hub URL. Only http:// and https:// endpoints are permitted.'
+			};
+		}
+
+		let pingReachable = false;
+		let visualFingerprint: string | null = null;
+		let nodeRole: string | null = null;
+		let version: string | null = null;
+		let probeError: string | null = null;
+
+		try {
+			const pingRes = await fetch(`${targetUrl}/api/v1/system/ping`, {
+				headers: { Accept: 'application/json' }
+			});
+			const pingCt = pingRes.headers?.get?.('content-type') || '';
+			if (pingRes.ok && (!pingCt || pingCt.includes('application/json'))) {
+				const pingJson = (await pingRes.json()) as {
+					pong?: boolean;
+					visual_fingerprint?: string;
+					node_role?: string;
+					version?: string;
+				};
+				pingReachable = pingJson.pong !== false;
+				if (typeof pingJson.visual_fingerprint === 'string' && pingJson.visual_fingerprint.trim()) {
+					visualFingerprint = pingJson.visual_fingerprint.trim();
+				}
+				if (typeof pingJson.node_role === 'string' && pingJson.node_role.trim()) {
+					nodeRole = pingJson.node_role.trim();
+				}
+				if (typeof pingJson.version === 'string' && pingJson.version.trim()) {
+					version = pingJson.version.trim();
+				}
+			} else {
+				probeError = `Ping returned HTTP ${pingRes.status}`;
+			}
+		} catch (err: any) {
+			probeError = err?.message || 'Unable to reach /api/v1/system/ping on target Hub';
+		}
+
+		if (pingReachable && !visualFingerprint) {
+			try {
+				const healthRes = await fetch(`${targetUrl}/health`, {
+					headers: { Accept: 'application/json' }
+				});
+				if (healthRes.ok) {
+					const healthJson = (await healthRes.json()) as {
+						visual_fingerprint?: string;
+						node_role?: string;
+						version?: string;
+					};
+					if (typeof healthJson.visual_fingerprint === 'string' && healthJson.visual_fingerprint.trim()) {
+						visualFingerprint = healthJson.visual_fingerprint.trim();
+					}
+					if (!nodeRole && typeof healthJson.node_role === 'string' && healthJson.node_role.trim()) {
+						nodeRole = healthJson.node_role.trim();
+					}
+					if (!version && typeof healthJson.version === 'string' && healthJson.version.trim()) {
+						version = healthJson.version.trim();
+					}
+				}
+			} catch {
+				// Optional fingerprint enrichment if /health is unreachable
+			}
+		}
+
+		return {
+			targetUrl,
+			pingReachable,
+			visualFingerprint,
+			nodeRole,
+			version,
+			probeError
+		};
+	}
+
+	/**
+	 * Confirms the pending `?hub=` override, persists it to `localStorage`,
+	 * and rotates/clears any session tokens from the previous Hub endpoint.
+	 */
+	public confirmPendingHub(): string {
+		const pending = this.pendingHubConfirmation;
+		if (!pending) return this.baseUrl;
+		this.pendingHubConfirmation = null;
+		this.setBaseUrl(pending.targetUrl, true);
+		this.stripHubQueryParam();
+		this.notifyPendingHubListeners();
+		return this.baseUrl;
+	}
+
+	/**
+	 * Rejects the pending `?hub=` override without modifying `localStorage` or `baseUrl`.
+	 */
+	public async rejectPendingHub(): Promise<string> {
+		this.pendingHubConfirmation = null;
+		this.stripHubQueryParam();
+		this.notifyPendingHubListeners();
+		this.discoveryPromise = null;
+		return this.initializeHubConnection(true);
+	}
+
+	/**
+	 * Sets the target Hub API base URL at runtime (e.g. from Cloudflare Pages UI to a remote/Tailscale Hub),
+	 * hardening token state when switching Hub origins and updating WebSocket transport simultaneously.
 	 */
 	public setBaseUrl(rawUrl: string, persist = true) {
+		const previous = this.baseUrl;
 		const normalized = normalizeHubApiUrl(rawUrl);
+		if (previous && normalized !== previous) {
+			this.clearSessionTokensOnHubSwitch();
+		} else if (!previous && normalized && persist) {
+			const currentOrigin =
+				typeof window !== 'undefined' && window.location?.origin
+					? normalizeHubApiUrl(window.location.origin)
+					: '';
+			if (!currentOrigin || normalized !== currentOrigin) {
+				this.clearSessionTokensOnHubSwitch();
+			}
+		}
 		this.baseUrl = normalized;
-		if (persist && typeof window !== 'undefined') {
+		if (persist && typeof window !== 'undefined' && window.localStorage) {
 			if (normalized) {
 				window.localStorage.setItem(HUB_URL_STORAGE_KEY, normalized);
 			} else {
-				window.localStorage.removeItem(HUB_URL_STORAGE_KEY);
+				window.localStorage.removeItem?.(HUB_URL_STORAGE_KEY);
 			}
 		}
 		wsClient.setApiBaseUrl(normalized);
@@ -74,9 +295,12 @@ class ApiClient {
 	 * Clears any local override and re-runs discovery from `/umh-config.json` / same-origin.
 	 */
 	public async resetToDefaultOrigin(): Promise<string> {
-		if (typeof window !== 'undefined') {
-			window.localStorage.removeItem(HUB_URL_STORAGE_KEY);
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.removeItem?.(HUB_URL_STORAGE_KEY);
 		}
+		this.pendingHubConfirmation = null;
+		this.notifyPendingHubListeners();
+		this.clearSessionTokensOnHubSwitch();
 		this.baseUrl = '';
 		this.discoveryPromise = null;
 		wsClient.setApiBaseUrl('');
@@ -85,28 +309,73 @@ class ApiClient {
 
 	/**
 	 * Auto-discovers the active Hub API endpoint when loaded from a static host (Cloudflare Pages)
-	 * vs directly from `umh-host`, honoring `?hub=...` query overrides and saved `localStorage`.
+	 * vs directly from `umh-host`. Unconfirmed `?hub=...` overrides are intercepted and probed via
+	 * `/api/v1/system/ping` + fingerprint lookup, requiring explicit user approval before saving to `localStorage`.
 	 */
-	public async initializeHubConnection(): Promise<string> {
+	public async initializeHubConnection(ignoreQueryOverride = false): Promise<string> {
 		if (typeof window === 'undefined') return this.baseUrl;
 		if (this.discoveryPromise) return this.discoveryPromise;
 
 		this.discoveryPromise = (async () => {
-			// 1. Explicit URL query override (?hub=https://...)
-			try {
-				const params = new URLSearchParams(window.location.search);
-				const queryHub = params.get('hub');
-				if (queryHub && queryHub.trim()) {
-					this.setBaseUrl(queryHub, true);
-					return this.baseUrl;
+			const savedRaw = window.localStorage?.getItem?.(HUB_URL_STORAGE_KEY) || '';
+			const saved = normalizeHubApiUrl(savedRaw);
+			const currentOrigin = normalizeHubApiUrl(window.location?.origin || '');
+
+			// 1. Intercept URL query override (?hub=https://...) without auto-persisting untrusted endpoints
+			if (!ignoreQueryOverride) {
+				try {
+					const params = new URLSearchParams(window.location?.search || '');
+					const queryHub = params.get('hub');
+					if (queryHub && queryHub.trim()) {
+						const candidate = normalizeHubApiUrl(queryHub);
+						if (candidate && ((saved && candidate === saved) || (currentOrigin && candidate === currentOrigin))) {
+							this.setBaseUrl(candidate === currentOrigin ? '' : candidate, false);
+							return this.baseUrl;
+						}
+						if (candidate) {
+							this.pendingHubConfirmation = {
+								targetUrl: candidate,
+								pingReachable: false,
+								visualFingerprint: null,
+								nodeRole: null,
+								version: null,
+								probeError: null,
+								isProbing: true
+							};
+							this.notifyPendingHubListeners();
+							const probe = await this.probeHubEndpoint(candidate);
+							if (this.pendingHubConfirmation?.targetUrl === candidate) {
+								this.pendingHubConfirmation = {
+									targetUrl: candidate,
+									pingReachable: probe.pingReachable,
+									visualFingerprint: probe.visualFingerprint,
+									nodeRole: probe.nodeRole,
+									version: probe.version,
+									probeError: probe.probeError,
+									isProbing: false
+								};
+								this.notifyPendingHubListeners();
+							}
+						} else {
+							this.pendingHubConfirmation = {
+								targetUrl: queryHub.trim(),
+								pingReachable: false,
+								visualFingerprint: null,
+								nodeRole: null,
+								version: null,
+								probeError: 'Rejected invalid ?hub= URL scheme (only http:// and https:// are allowed).',
+								isProbing: false
+							};
+							this.notifyPendingHubListeners();
+						}
+					}
+				} catch {
+					// Ignore malformed URL query
 				}
-			} catch {
-				// Ignore malformed URL query
 			}
 
 			// 2. Saved browser override in localStorage
-			const saved = window.localStorage.getItem(HUB_URL_STORAGE_KEY);
-			if (saved && saved.trim()) {
+			if (saved) {
 				this.setBaseUrl(saved, false);
 				return this.baseUrl;
 			}
@@ -116,7 +385,7 @@ class ApiClient {
 				const res = await fetch('/api/v1/system/ping', {
 					headers: { Accept: 'application/json' }
 				});
-				const ct = res.headers.get('content-type') || '';
+				const ct = res.headers?.get?.('content-type') || '';
 				if (res.ok && ct.includes('application/json')) {
 					this.setBaseUrl('', false);
 					return '';

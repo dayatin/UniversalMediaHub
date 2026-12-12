@@ -34,16 +34,27 @@
 	async function connectToHubUrl(rawUrl: string) {
 		serverStatusNote = null;
 		errorMessage = null;
-		api.setBaseUrl(rawUrl, true);
+		const probe = await api.probeHubEndpoint(rawUrl);
+		if (!probe.targetUrl) {
+			serverStatusNote = probe.probeError || 'Invalid Hub URL';
+			return;
+		}
+		api.setBaseUrl(probe.targetUrl, true);
 		serverUrlInput = api.getBaseUrl();
-		try {
-			const status = await authApi.getBootstrapStatus();
-			auth.bootstrapPending = Boolean(status.bootstrap_pending);
-			serverStatusNote = `Connected to ${api.getBaseUrl() || 'current origin'}`;
+		if (probe.pingReachable) {
+			try {
+				const status = await authApi.getBootstrapStatus();
+				auth.bootstrapPending = Boolean(status.bootstrap_pending);
+			} catch {
+				// Best-effort status check after ping succeeded
+			}
+			const fpNote = probe.visualFingerprint ? ` • Fingerprint ${probe.visualFingerprint}` : '';
+			serverStatusNote = `Connected to ${api.getBaseUrl() || 'current origin'}${fpNote}`;
 			showServerConfig = false;
-		} catch (err: any) {
+		} else {
 			serverStatusNote =
-				err?.message || 'Hub endpoint saved, but probe failed (ensure umh-host is running and CORS/HTTPS allows access)';
+				probe.probeError ||
+				'Hub endpoint saved, but probe failed (ensure umh-host is running and CORS/HTTPS allows access)';
 		}
 	}
 
@@ -53,6 +64,10 @@
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
+		if (api.getPendingHubConfirmation()) {
+			errorMessage = 'Please confirm or reject the pending ?hub= host fingerprint before signing in.';
+			return;
+		}
 		if (!username.trim() || !password) {
 			errorMessage = 'Please enter both username and password';
 			return;

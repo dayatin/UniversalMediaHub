@@ -4,6 +4,7 @@
 	import Badge from '$lib/components/Badge.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import PinModal from './PinModal.svelte';
+	import HubTrustModal from './HubTrustModal.svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import type { Profile } from '$lib/types/auth';
 
@@ -164,3 +165,5 @@
 	onSuccess={handlePinSubmit}
 	onCancel={handlePinCancel}
 />
+
+<HubTrustModal />
