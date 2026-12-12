@@ -27,9 +27,9 @@
 | Phase 2.2 | Cloudflare R2 Free-Tier Offload (10 GB / $0 Egress) | — | — | — | `✅ DONE` | `2.2.1`–`2.2.2` complete | `f16a93e` |
 | `2.2.1` | R2 Thumbnail, Poster & Trickplay Cache Offload | `cloudflare-edge-agent` + `rust-systems-agent` | 60 mins | 80k (L) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 574 passed, 0 failed, 0 ignored (incl. 3 `umh-media::r2_cache` SigV4/quota tests & 2 `umh-api::routes::media` R2 CDN/redirect tests) | `c4df558` |
 | `2.2.2` | Automated Encrypted `UMHENCB1` Backup Push to R2 | `rust-systems-agent` | 45 mins | 65k (M) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 578 passed, 0 failed, 0 ignored (incl. 3 `umh-crypto::r2_backup` SigV4/UMHENCB1/prune tests & 1 `umh-host` backup+R2 push test) | `f16a93e` |
-| **Stage 3** | **Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)** | — | — | — | `⬜ NOT STARTED` | — | — |
-| Phase 3.1 | Lightweight `umh-agent` Storage Node Mode | — | — | — | `⬜ NOT STARTED` | — | — |
-| `3.1.1` | `umh-agent` Enrollment & Mutual-Auth Heartbeat | `rust-systems-agent` | 80 mins | 115k (XL) | `⬜ NOT STARTED` | — | — |
+| **Stage 3** | **Distributed Storage (`umh-agent`) & Native Cloud (OpenDAL)** | — | — | — | `🔄 IN PROGRESS` | — | — |
+| Phase 3.1 | Lightweight `umh-agent` Storage Node Mode | — | — | — | `🔄 IN PROGRESS` | — | — |
+| `3.1.1` | `umh-agent` Enrollment & Mutual-Auth Heartbeat | `rust-systems-agent` | 80 mins | 115k (XL) | `✅ DONE` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`: 583 passed, 0 failed, 0 ignored (incl. 3 `umh-identity::agent` XXXX-XXXX/X25519/mTLS tests, 1 `umh-federation::agent_sync` incremental diff test, & 1 `umh-host::agent` mock-Hub integration test) | `72d9ad7` |
 | `3.1.2` | Direct Peer Byte-Range Streaming & Signed Capability Tokens | `rust-systems-agent` + `security-auditor-agent` | 75 mins | 110k (L) | `⬜ NOT STARTED` | — | — |
 | `3.1.3` | 1-Click Agent Onboarding Wizard & Scripts | `cinema-ui-agent` | 45 mins | 60k (M) | `⬜ NOT STARTED` | — | — |
 | Phase 3.2 | Native Cloud & NAS Storage via Apache OpenDAL | — | — | — | `⬜ NOT STARTED` | — | — |
