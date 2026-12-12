@@ -7,6 +7,7 @@
 #![warn(missing_docs)]
 
 pub mod casting;
+pub mod cf_discovery;
 pub mod discovery;
 pub mod error;
 pub mod framing;
@@ -23,6 +24,11 @@ pub use casting::{
     CastProtocol, CastTarget, DiscoverCastResponse, RegisterCastTargetRequest,
     MDNS_AIRPLAY_SERVICE, MDNS_ANDROID_TV_SERVICE, MDNS_CHROMECAST_SERVICE, MDNS_UMH_SERVICE,
     SSDP_MULTICAST_IPV4, SSDP_PORT, SSDP_ST_ALL, SSDP_ST_DIAL, SSDP_ST_MEDIA_RENDERER,
+};
+pub use cf_discovery::{
+    derive_default_hub_code, normalize_discovery_code, normalize_worker_base_url,
+    register_hub_with_worker, DiscoveryEndpoints, SignedRegisterPayload, SignedRevokePayload,
+    DEFAULT_DISCOVERY_HEARTBEAT_SECS,
 };
 pub use discovery::{
     build_dns_query_packet, build_dns_response_packet, compute_salted_host_id,

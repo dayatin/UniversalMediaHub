@@ -128,10 +128,12 @@ Choose **one** of these remote-access methods on your Primary Hub PC:
    - Open [Tailscale DNS Settings](https://login.tailscale.com/admin/dns), confirm **MagicDNS** is on, and click **Enable HTTPS** under **HTTPS Certificates**.
    - On your Primary Hub PC, open **Apps & Hub → Remote Access & Single-Domain Setup → Enable Tailscale HTTPS** (or run `tailscale serve --bg 8080` in an Administrator terminal).
    - Your constant domain `https://<pc-name>.<tailnet>.ts.net` (port `443`, no `:8080` needed) now routes directly to local `umh-host:8080` on every network while Tailscale is connected.
-2. **Cloudflare Tunnel (Public Domain, Zero Port Forwarding, Best for Smart TVs without VPN):**
-   - Point a Cloudflare Tunnel (`cloudflared`, or `docker-compose.cloudflare.yml --profile cloudflare`) at `http://127.0.0.1:8080` under a custom hostname such as `https://media.yourdomain.com`.
-3. **Caddy / Nginx / Traefik Auto-HTTPS Proxy:**
-   - If you control a public IP/domain with ports `80`/`443` open, use the included [Caddyfile](../packaging/reverse-proxy/Caddyfile) (`docker-compose.cloudflare.yml --profile caddy`).
+2. **WireGuard / Self-Hosted Reverse Proxy or E2EE `umh-relay` (Direct Domain / CGNAT):**
+   - If you control a public IP/domain with ports `80`/`443` open, use the included [Caddyfile](../packaging/reverse-proxy/Caddyfile) (`docker-compose.cloudflare.yml --profile caddy`), or run `umh-relay` for zero-knowledge E2EE forwarding.
+   - *(Optionally pair with the `apps/cf-discovery` Worker + `UMH_DISCOVERY_WORKER_URL` so devices resolve your short Hub code directly to your Tailscale/LAN/Relay endpoints.)*
+
+> [!WARNING]
+> **Do NOT proxy bulk video streams through public Cloudflare Tunnel (`cloudflared`) hostnames:** Streaming high-bitrate movies or TV series over public Cloudflare Tunnel URLs violates Cloudflare's non-HTML/video CDN Terms of Service. Keep video/media streaming traffic on **Tailscale HTTPS (`tailscale serve`)**, **Home Wi-Fi/LAN**, **WireGuard**, or self-hosted **`umh-relay` E2EE** — use Cloudflare Pages/Workers strictly for the static SPA UI and zero-knowledge discovery!
 
 ### Visual Setup & One-Step Quick-Connect (`QR` / `XXXX-XXXX` / `umh://connect`)
 1. Open the Hub Web UI → **Apps & Hub** → **Remote Access & Single-Domain Setup**.

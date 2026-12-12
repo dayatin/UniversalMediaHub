@@ -7,8 +7,41 @@ import type { ApiErrorResponse, TokenPair } from '$lib/types/auth';
 import { wsClient } from './ws';
 
 const HUB_URL_STORAGE_KEY = 'umh_hub_api_url';
+const HUB_CODE_STORAGE_KEY = 'umh_hub_code';
+const DISCOVERY_WORKER_STORAGE_KEY = 'umh_discovery_worker_url';
 const ACCESS_TOKEN_STORAGE_KEY = 'umh_access_token';
 const REFRESH_TOKEN_STORAGE_KEY = 'umh_refresh_token';
+
+export interface StaticDiscoveryConfig {
+	default_api_url?: string;
+	default_hub_code?: string;
+	discovery_worker_url?: string;
+	cloudflare_web_url?: string;
+}
+
+export interface WorkerDiscoveryRecord {
+	code: string;
+	public_key_hex: string;
+	visual_fingerprint: string | null;
+	endpoints: {
+		tailscale?: string;
+		lan?: string;
+		relay?: string;
+		public_url?: string;
+	};
+	resolvedUrl: string;
+}
+
+export function isShortHubCode(raw: string): boolean {
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.includes('.') || trimmed.includes(':') || trimmed.includes('/')) {
+		return false;
+	}
+	if (trimmed.toLowerCase() === 'localhost') {
+		return false;
+	}
+	return /^[A-Za-z0-9-]{4,32}$/.test(trimmed);
+}
 
 export interface PendingHubOverride {
 	targetUrl: string;
@@ -140,12 +173,88 @@ class ApiClient {
 		if (typeof window === 'undefined' || !window.location) return;
 		try {
 			const url = new URL(window.location.href);
-			if (url.searchParams.has('hub')) {
+			if (url.searchParams.has('hub') || url.searchParams.has('code')) {
 				url.searchParams.delete('hub');
+				url.searchParams.delete('code');
 				window.history?.replaceState?.(null, '', url.toString());
 			}
 		} catch {
 			// Ignore read-only test window.location stubs
+		}
+	}
+
+	private async fetchStaticDiscoveryConfig(): Promise<StaticDiscoveryConfig | null> {
+		try {
+			const cfgRes = await fetch('/umh-config.json', {
+				headers: { Accept: 'application/json' }
+			});
+			if (!cfgRes.ok) return null;
+			return (await cfgRes.json()) as StaticDiscoveryConfig;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Resolves a short Hub code (`XXXX-XXXX`) against the zero-knowledge Cloudflare Discovery Worker (`GET /resolve/:code`).
+	 */
+	public async resolveHubCodeViaWorker(
+		rawCode: string,
+		explicitWorkerUrl?: string
+	): Promise<WorkerDiscoveryRecord | null> {
+		if (!isShortHubCode(rawCode)) return null;
+		const normalizedCode = rawCode.trim().toUpperCase();
+
+		let workerCandidate = explicitWorkerUrl?.trim() || '';
+		if (!workerCandidate && typeof window !== 'undefined') {
+			try {
+				const params = new URLSearchParams(window.location?.search || '');
+				workerCandidate =
+					params.get('discovery')?.trim() ||
+					window.localStorage?.getItem?.(DISCOVERY_WORKER_STORAGE_KEY)?.trim() ||
+					'';
+			} catch {
+				// Ignore malformed search params
+			}
+		}
+		if (!workerCandidate) {
+			const staticCfg = await this.fetchStaticDiscoveryConfig();
+			workerCandidate = staticCfg?.discovery_worker_url?.trim() || '';
+		}
+		const cleanWorker = normalizeHubApiUrl(workerCandidate);
+		if (!cleanWorker) return null;
+
+		try {
+			const res = await fetch(`${cleanWorker}/resolve/${encodeURIComponent(normalizedCode)}`, {
+				headers: { Accept: 'application/json' }
+			});
+			if (!res.ok) return null;
+			const data = (await res.json()) as {
+				code?: string;
+				public_key_hex?: string;
+				visual_fingerprint?: string | null;
+				endpoints?: {
+					tailscale?: string;
+					lan?: string;
+					relay?: string;
+					public_url?: string;
+				};
+			};
+			const ep = data.endpoints || {};
+			const preferred =
+				normalizeHubApiUrl(ep.tailscale || '') ||
+				normalizeHubApiUrl(ep.public_url || '') ||
+				normalizeHubApiUrl(ep.lan || '');
+			if (!preferred) return null;
+			return {
+				code: (data.code || normalizedCode).toUpperCase(),
+				public_key_hex: data.public_key_hex || '',
+				visual_fingerprint: data.visual_fingerprint ?? null,
+				endpoints: ep,
+				resolvedUrl: preferred
+			};
+		} catch {
+			return null;
 		}
 	}
 
@@ -309,8 +418,13 @@ class ApiClient {
 
 	/**
 	 * Auto-discovers the active Hub API endpoint when loaded from a static host (Cloudflare Pages)
-	 * vs directly from `umh-host`. Unconfirmed `?hub=...` overrides are intercepted and probed via
-	 * `/api/v1/system/ping` + fingerprint lookup, requiring explicit user approval before saving to `localStorage`.
+	 * vs directly from `umh-host`:
+	 * 1. Intercepts `?hub=` / `?code=` overrides (resolving short hub codes via Discovery Worker first)
+	 *    and probes `/api/v1/system/ping` + `UMH-DEV-...` fingerprint for explicit confirmation.
+	 * 2. Restores saved `localStorage` override.
+	 * 3. Checks same-origin `/api/v1/system/ping` (embedded `umh-host` mode).
+	 * 4. Resolves configured/saved short hub code via Cloudflare Discovery Worker (`GET /resolve/:code`)
+	 *    before falling back to `/umh-config.json`'s `default_api_url`.
 	 */
 	public async initializeHubConnection(ignoreQueryOverride = false): Promise<string> {
 		if (typeof window === 'undefined') return this.baseUrl;
@@ -320,14 +434,37 @@ class ApiClient {
 			const savedRaw = window.localStorage?.getItem?.(HUB_URL_STORAGE_KEY) || '';
 			const saved = normalizeHubApiUrl(savedRaw);
 			const currentOrigin = normalizeHubApiUrl(window.location?.origin || '');
+			let cachedStaticCfg: StaticDiscoveryConfig | null | undefined;
+			const getStaticCfg = async () => {
+				if (cachedStaticCfg === undefined) {
+					cachedStaticCfg = await this.fetchStaticDiscoveryConfig();
+				}
+				return cachedStaticCfg;
+			};
 
-			// 1. Intercept URL query override (?hub=https://...) without auto-persisting untrusted endpoints
+			// 1. Intercept URL query override (?hub=https://... or ?hub=DAYA-7742 / ?code=DAYA-7742)
 			if (!ignoreQueryOverride) {
 				try {
 					const params = new URLSearchParams(window.location?.search || '');
-					const queryHub = params.get('hub');
+					const queryHub = params.get('hub') || params.get('code');
+					const queryWorker = params.get('discovery') || undefined;
 					if (queryHub && queryHub.trim()) {
-						const candidate = normalizeHubApiUrl(queryHub);
+						let candidate = '';
+						let workerFingerprint: string | null = null;
+						let resolutionError: string | null = null;
+
+						if (isShortHubCode(queryHub)) {
+							const workerRecord = await this.resolveHubCodeViaWorker(queryHub, queryWorker);
+							if (workerRecord) {
+								candidate = workerRecord.resolvedUrl;
+								workerFingerprint = workerRecord.visual_fingerprint;
+							} else {
+								resolutionError = `Unable to resolve short hub code "${queryHub.trim().toUpperCase()}" via Discovery Worker.`;
+							}
+						} else {
+							candidate = normalizeHubApiUrl(queryHub);
+						}
+
 						if (candidate && ((saved && candidate === saved) || (currentOrigin && candidate === currentOrigin))) {
 							this.setBaseUrl(candidate === currentOrigin ? '' : candidate, false);
 							return this.baseUrl;
@@ -336,7 +473,7 @@ class ApiClient {
 							this.pendingHubConfirmation = {
 								targetUrl: candidate,
 								pingReachable: false,
-								visualFingerprint: null,
+								visualFingerprint: workerFingerprint,
 								nodeRole: null,
 								version: null,
 								probeError: null,
@@ -348,7 +485,7 @@ class ApiClient {
 								this.pendingHubConfirmation = {
 									targetUrl: candidate,
 									pingReachable: probe.pingReachable,
-									visualFingerprint: probe.visualFingerprint,
+									visualFingerprint: probe.visualFingerprint ?? workerFingerprint,
 									nodeRole: probe.nodeRole,
 									version: probe.version,
 									probeError: probe.probeError,
@@ -363,7 +500,9 @@ class ApiClient {
 								visualFingerprint: null,
 								nodeRole: null,
 								version: null,
-								probeError: 'Rejected invalid ?hub= URL scheme (only http:// and https:// are allowed).',
+								probeError:
+									resolutionError ??
+									'Rejected invalid ?hub= URL scheme (only http:// and https:// are allowed).',
 								isProbing: false
 							};
 							this.notifyPendingHubListeners();
@@ -391,23 +530,29 @@ class ApiClient {
 					return '';
 				}
 			} catch {
-				// Same-origin API unreachable; check static Cloudflare discovery manifest
+				// Same-origin API unreachable; resolve Worker hub code or /umh-config.json fallback
 			}
 
-			// 4. Static Cloudflare Pages discovery manifest (`/umh-config.json`)
-			try {
-				const cfgRes = await fetch('/umh-config.json', {
-					headers: { Accept: 'application/json' }
-				});
-				if (cfgRes.ok) {
-					const cfg = (await cfgRes.json()) as { default_api_url?: string };
-					if (cfg.default_api_url && cfg.default_api_url.trim()) {
-						this.setBaseUrl(cfg.default_api_url, false);
-						return this.baseUrl;
-					}
+			// 4. Resolve short hub code via Cloudflare Discovery Worker before falling back to /umh-config.json
+			const cfg = await getStaticCfg();
+			const savedCode = window.localStorage?.getItem?.(HUB_CODE_STORAGE_KEY)?.trim() || '';
+			const workerUrl =
+				window.localStorage?.getItem?.(DISCOVERY_WORKER_STORAGE_KEY)?.trim() ||
+				cfg?.discovery_worker_url?.trim() ||
+				'';
+			const candidateCode = savedCode || cfg?.default_hub_code?.trim() || '';
+			if (candidateCode && workerUrl) {
+				const resolved = await this.resolveHubCodeViaWorker(candidateCode, workerUrl);
+				if (resolved?.resolvedUrl) {
+					this.setBaseUrl(resolved.resolvedUrl, false);
+					return this.baseUrl;
 				}
-			} catch {
-				// Fallback to relative origin
+			}
+
+			// 5. Fallback to static Cloudflare Pages discovery manifest (`/umh-config.json`)
+			if (cfg?.default_api_url && cfg.default_api_url.trim()) {
+				this.setBaseUrl(cfg.default_api_url, false);
+				return this.baseUrl;
 			}
 
 			return this.baseUrl;

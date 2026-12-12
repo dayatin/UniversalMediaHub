@@ -128,13 +128,19 @@ This resolved canonical URL is embedded automatically inside generated Quick-Con
     --dart-define=UMH_DISCOVERY_CONFIG_URL=https://umh-<owner>.pages.dev/umh-config.json
   ```
 
-### E. GitHub Actions → Cloudflare Free-Tier Deployment (`.github/workflows/deploy_cloudflare.yml`)
-Deploy the UMH Web SPA automatically from GitHub to **Cloudflare Pages Free Tier** (`unlimited bandwidth` / free SSL) paired with **Tailscale HTTPS (`tailscale serve --bg 8080`)** or a free **Cloudflare Tunnel (`cloudflared`)** for your home PC/NAS backend (plus optional **Cloudflare R2 Free 10 GB** cloud storage):
-1. Add GitHub Repository Secrets: `CLOUDFLARE_API_TOKEN` (**Account → Cloudflare Pages → Edit**) and `CLOUDFLARE_ACCOUNT_ID`.
+### E. GitHub Actions → Cloudflare Free-Tier Deployment & Discovery Worker (`.github/workflows/deploy_cloudflare.yml`)
+Deploy the UMH Web SPA automatically from GitHub to **Cloudflare Pages Free Tier** (`unlimited bandwidth` / free SSL) paired with **Tailscale HTTPS (`tailscale serve --bg 8080`)**, LAN Wi-Fi, or self-hosted **`umh-relay` E2EE** for bulk media bytes (plus optional **Cloudflare Workers + KV** zero-knowledge discovery in `apps/cf-discovery` and **Cloudflare R2 Free 10 GB** thumbnails/backups):
+
+> [!WARNING]
+> **Cloudflare Terms of Service & Bulk Video Streaming Warning:**
+> **NEVER** proxy heavy bulk video files or high-bitrate media streaming bytes through public **Cloudflare Tunnel (`cloudflared`)** hostnames (doing so violates Cloudflare's non-HTML/video CDN policy and risks account suspension). Use Cloudflare Free Tier **strictly** for the static Web SPA (`Cloudflare Pages`), lightweight zero-knowledge Hub code resolution (`apps/cf-discovery` Workers + KV), and bounded thumbnails/encrypted DB backups (`Cloudflare R2 <= 10 GB`). Keep all bulk video/audio streaming bytes on **Tailscale HTTPS (`tailscale serve`)**, **Home Wi-Fi/LAN**, **WireGuard**, or self-hosted **`umh-relay` E2EE**.
+
+1. Add GitHub Repository Secrets: `CLOUDFLARE_API_TOKEN` (**Account → Cloudflare Pages → Edit**, plus **Workers KV Storage → Edit** & **Workers Scripts → Edit** if deploying `apps/cf-discovery`) and `CLOUDFLARE_ACCOUNT_ID`.
 2. Add GitHub Repository Variables:
-   - `UMH_DEFAULT_SERVER_URL` (e.g., `https://<node>.<tailnet>.ts.net` or `https://api.yourdomain.com`)
-   - Optional: `CLOUDFLARE_PAGES_PROJECT` (default: `umh-<github_owner>`) and `UMH_DISCOVERY_CONFIG_URL`
-3. Push changes under `apps/web/**` (or run **Actions → Deploy Web UI to Cloudflare Pages (Free Tier) → Run workflow**) — `.github/workflows/deploy_cloudflare.yml` builds `apps/web/build`, writes `/umh-config.json`, and publishes to Cloudflare Pages automatically. On your home Hub backend, `https://*.pages.dev` CORS, Chromium Private Network Access (`Access-Control-Allow-Private-Network: true`), and HTTP `206` Range streaming are enabled by default (disable via `UMH_ALLOW_CLOUDFLARE_PAGES=0` or customize `allowed_web_origins` in **Apps & Hub → Remote Access & Single-Domain Setup**).
+   - `UMH_DEFAULT_SERVER_URL` (e.g., `https://<node>.<tailnet>.ts.net`)
+   - Optional: `CLOUDFLARE_PAGES_PROJECT` (default: `umh-<github_owner>`), `UMH_DISCOVERY_CONFIG_URL`, and `CLOUDFLARE_DISCOVERY_KV_ID` (enables automatic deployment of `apps/cf-discovery`).
+3. **Zero-Knowledge Discovery Worker (`UMH_DISCOVERY_WORKER_URL`):** Set `UMH_DISCOVERY_WORKER_URL=https://umh-discovery.<subdomain>.workers.dev` (plus optional `UMH_DISCOVERY_CODE=XXXX-XXXX` and `UMH_DISCOVERY_HEARTBEAT_SECS=3600`) on `umh-host` so the host periodically publishes its signed Ed25519 public key + Tailscale/LAN/Relay endpoints. Web clients resolve short Hub codes via the Worker (`GET /resolve/:code`) before falling back to `/umh-config.json`.
+4. **Explicit Origin CORS Allowlist (No Wildcards):** On your home Hub backend, wildcard `*.pages.dev` origins are blocked. Explicitly add your exact Pages domain (e.g. `https://umh-dayatin.pages.dev`) via `UMH_ALLOWED_WEB_ORIGINS` or `<UMH_DATA_DIR>/remote_access.json` (**Apps & Hub → Remote Access & Single-Domain Setup**).
 
 ### D. Windows & Tailscale Host Checklist
 - Run [setup-windows.ps1](../packaging/services/windows/setup-windows.ps1) (add `-WaitForTailscale` on first setup to open `https://login.tailscale.com/admin/dns` and wait until HTTPS Certificates are enabled, and optionally `-CloudflarePagesUrl https://umh-<owner>.pages.dev`):

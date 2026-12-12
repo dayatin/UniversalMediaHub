@@ -610,6 +610,70 @@ async fn main() {
         umh_api::routes::remote_access::auto_configure_tailscale_on_boot(&ts_state).await;
     });
 
+    // Opt-in Cloudflare Discovery Worker heartbeat (zero-knowledge signed endpoints only; disabled unless UMH_DISCOVERY_WORKER_URL is set)
+    if let Ok(raw_worker_url) = env::var("UMH_DISCOVERY_WORKER_URL") {
+        if let Some(worker_url) = umh_networking::normalize_worker_base_url(&raw_worker_url) {
+            let hub_code = env::var("UMH_DISCOVERY_CODE")
+                .ok()
+                .and_then(|c| umh_networking::normalize_discovery_code(&c))
+                .unwrap_or_else(|| umh_networking::derive_default_hub_code(&state.device_keypair));
+            let heartbeat_secs = env::var("UMH_DISCOVERY_HEARTBEAT_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v >= 60)
+                .unwrap_or(umh_networking::DEFAULT_DISCOVERY_HEARTBEAT_SECS);
+            let disc_state = state.clone();
+            info!(
+                hub_code = %hub_code,
+                worker_url = %worker_url,
+                heartbeat_secs,
+                "Enabling opt-in Cloudflare Discovery Worker heartbeat"
+            );
+            tokio::spawn(async move {
+                // Allow initial Tailscale auto-configuration 3s to settle before first publish
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                loop {
+                    let remote =
+                        umh_api::routes::remote_access::collect_remote_access_status(&disc_state)
+                            .await;
+                    let canonical = (!remote.canonical_url.contains("127.0.0.1")
+                        && !remote.canonical_url.contains("localhost"))
+                    .then_some(remote.canonical_url.clone());
+                    let endpoints = umh_networking::DiscoveryEndpoints {
+                        tailscale: remote.tailscale.recommended_url,
+                        lan: remote.lan_url,
+                        relay: remote.relay_url,
+                        public_url: canonical,
+                    };
+                    if endpoints.has_any() {
+                        match umh_networking::register_hub_with_worker(
+                            &worker_url,
+                            &disc_state.device_keypair,
+                            &hub_code,
+                            endpoints,
+                            Some(heartbeat_secs.saturating_mul(3).max(3600)),
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                info!(hub_code = %hub_code, "Published signed Hub endpoints to Discovery Worker")
+                            }
+                            Err(e) => {
+                                warn!(hub_code = %hub_code, error = %e, "Discovery Worker registration heartbeat failed")
+                            }
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(heartbeat_secs)).await;
+                }
+            });
+        } else if !raw_worker_url.trim().is_empty() {
+            warn!(
+                worker_url = %raw_worker_url,
+                "Ignoring invalid UMH_DISCOVERY_WORKER_URL (expected http:// or https://)"
+            );
+        }
+    }
+
     let server = ApiServer::new(state);
 
     info!("Starting UMH API Server on {}", cli.bind_addr);

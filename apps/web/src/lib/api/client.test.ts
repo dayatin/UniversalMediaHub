@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { normalizeHubApiUrl, api } from './client';
+import { isShortHubCode, normalizeHubApiUrl, api } from './client';
 
 function createMemoryStorage() {
 	const store = new Map<string, string>();
@@ -189,5 +189,86 @@ describe('Split-Origin Cloudflare & Hub API Client', () => {
 		// Stale tokens wiped on confirmation switch
 		expect(api.getAccessToken()).toBeNull();
 		expect(storage.getItem('umh_access_token')).toBeNull();
+	});
+
+	it('resolves short hub codes via Cloudflare Discovery Worker before falling back to /umh-config.json default_api_url', async () => {
+		const storage = createMemoryStorage();
+		vi.stubGlobal('window', {
+			localStorage: storage,
+			location: {
+				origin: 'https://umh-dayatin.pages.dev',
+				hostname: 'umh-dayatin.pages.dev',
+				protocol: 'https:',
+				host: 'umh-dayatin.pages.dev',
+				href: 'https://umh-dayatin.pages.dev/',
+				search: ''
+			}
+		});
+
+		expect(isShortHubCode('DAYA-7742')).toBe(true);
+		expect(isShortHubCode('daya.tail393c57.ts.net')).toBe(false);
+
+		const callOrder: string[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string) => {
+				callOrder.push(input);
+				if (input === '/umh-config.json') {
+					return mockResponse(true, 200, {
+						discovery_worker_url: 'https://umh-discovery.dayatin.workers.dev',
+						default_hub_code: 'DAYA-7742',
+						default_api_url: 'https://fallback-static.tailnet.ts.net'
+					});
+				}
+				if (input === 'https://umh-discovery.dayatin.workers.dev/resolve/DAYA-7742') {
+					return mockResponse(true, 200, {
+						code: 'DAYA-7742',
+						public_key_hex: 'aa'.repeat(32),
+						visual_fingerprint: 'UMH-DEV-1234-5678-90AB',
+						endpoints: {
+							tailscale: 'https://live-worker.tailnet.ts.net',
+							lan: 'http://192.168.0.111:8080'
+						}
+					});
+				}
+				return mockResponse(false, 404, undefined, 'text/plain');
+			})
+		);
+
+		const resolved = await api.initializeHubConnection();
+		expect(resolved).toBe('https://live-worker.tailnet.ts.net');
+		expect(callOrder).toContain('https://umh-discovery.dayatin.workers.dev/resolve/DAYA-7742');
+	});
+
+	it('falls back cleanly to /umh-config.json default_api_url if Discovery Worker fails', async () => {
+		const storage = createMemoryStorage();
+		vi.stubGlobal('window', {
+			localStorage: storage,
+			location: {
+				origin: 'https://umh-dayatin.pages.dev',
+				hostname: 'umh-dayatin.pages.dev',
+				protocol: 'https:',
+				host: 'umh-dayatin.pages.dev',
+				href: 'https://umh-dayatin.pages.dev/',
+				search: ''
+			}
+		});
+
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (input: string) => {
+				if (input === '/umh-config.json') {
+					return mockResponse(true, 200, {
+						discovery_worker_url: 'https://umh-discovery.dayatin.workers.dev',
+						default_hub_code: 'DAYA-7742',
+						default_api_url: 'https://fallback-static.tailnet.ts.net'
+					});
+				}
+				return mockResponse(false, 503, undefined, 'text/plain');
+			})
+		);
+
+		const resolved = await api.initializeHubConnection();
+		expect(resolved).toBe('https://fallback-static.tailnet.ts.net');
 	});
 });
