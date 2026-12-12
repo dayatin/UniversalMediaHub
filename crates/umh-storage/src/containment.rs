@@ -9,7 +9,7 @@
 //! 4. Non-destructive physical hardware write-protection probing.
 //! 5. `StorageSandbox` container wrapping an enrolled storage root descriptor.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 use tracing::{debug, warn};
@@ -178,11 +178,18 @@ pub fn is_forbidden_system_path(canonical_path: &Path) -> bool {
         }
     }
 
-    // 2. macOS forbidden roots check
-    for &forbidden in MACOS_FORBIDDEN_ROOTS {
-        let f_lower = forbidden.to_lowercase();
-        if lower == f_lower || lower.starts_with(&format!("{f_lower}/")) {
-            return true;
+    // 2. macOS forbidden roots check (allow canonical macOS temp directories
+    //    such as `/private/var/folders/...` and `/private/tmp/...` while blocking `/private`,
+    //    `/private/etc`, `/private/var`, and other system subtrees).
+    let is_macos_temp_dir = lower == "/private/tmp"
+        || lower.starts_with("/private/tmp/")
+        || lower.starts_with("/private/var/folders/");
+    if !is_macos_temp_dir {
+        for &forbidden in MACOS_FORBIDDEN_ROOTS {
+            let f_lower = forbidden.to_lowercase();
+            if lower == f_lower || lower.starts_with(&format!("{f_lower}/")) {
+                return true;
+            }
         }
     }
 
@@ -196,15 +203,10 @@ pub fn is_forbidden_system_path(canonical_path: &Path) -> bool {
         return true;
     }
 
-    // Check Windows system directories by path component
-    for component in canonical_path.components() {
-        if let Component::Normal(os_str) = component {
-            let comp_str = os_str.to_string_lossy().to_lowercase();
-            for &forbidden_dir in WINDOWS_FORBIDDEN_DIRECTORIES {
-                if comp_str == forbidden_dir {
-                    return true;
-                }
-            }
+    // Check Windows system directories by path segment (splitting `/` and `\` uniformly across OSes)
+    for segment in lower.split('/').filter(|s| !s.is_empty()) {
+        if WINDOWS_FORBIDDEN_DIRECTORIES.contains(&segment) {
+            return true;
         }
     }
 
@@ -595,7 +597,18 @@ mod tests {
         // macOS forbidden paths
         assert!(is_forbidden_system_path(Path::new("/System")));
         assert!(is_forbidden_system_path(Path::new("/Library")));
+        assert!(is_forbidden_system_path(Path::new("/private")));
         assert!(is_forbidden_system_path(Path::new("/private/etc")));
+        assert!(is_forbidden_system_path(Path::new("/private/var")));
+        assert!(is_forbidden_system_path(Path::new("/private/var/db")));
+
+        // Canonical macOS temp directories must remain enrollable for test/runtime temp storage
+        assert!(!is_forbidden_system_path(Path::new(
+            "/private/var/folders/ab/cd1234/T/umh_test"
+        )));
+        assert!(!is_forbidden_system_path(Path::new(
+            "/private/tmp/umh_test"
+        )));
 
         // Safe non-system directories
         assert!(!is_forbidden_system_path(Path::new(

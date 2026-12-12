@@ -108,8 +108,26 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Setup FFmpeg and FFprobe
-        uses: FedericoCarboni/setup-ffmpeg@v3
+      - name: Setup FFmpeg and FFprobe (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Setup FFmpeg and FFprobe (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 || brew install ffmpeg
+
+      - name: Setup FFmpeg and FFprobe (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -or -not (Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version
+          ffprobe -version
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
