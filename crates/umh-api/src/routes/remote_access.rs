@@ -98,7 +98,7 @@ pub struct UpdateRemoteAccessRequest {
     pub public_url: String,
     /// Optional preferred access mode (`tailscale`, `cloudflare`, `proxy`, `lan`).
     pub preferred_mode: Option<String>,
-    /// Optional list of additional browser origins (e.g., Cloudflare Pages `https://*.pages.dev` or custom domain).
+    /// Optional list of additional exact browser origins (e.g., `https://umh.yourdomain.com` or `https://umh-dayatin.pages.dev`). Wildcards are rejected.
     pub allowed_web_origins: Option<Vec<String>>,
 }
 
@@ -197,6 +197,34 @@ pub fn save_settings(
     Ok(())
 }
 
+/// Normalizes and validates an exact HTTP/HTTPS CORS origin (`scheme://host[:port]`), rejecting wildcards, paths, queries, or credentials.
+pub fn normalize_exact_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.contains('*') {
+        return None;
+    }
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else {
+        let rest = trimmed.strip_prefix("http://")?;
+        ("http", rest)
+    };
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+        || rest.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(format!("{scheme}://{rest}"))
+}
+
+fn parse_env_origins_str(raw: &str) -> Vec<String> {
+    raw.split(',').filter_map(normalize_exact_origin).collect()
+}
+
 /// Applies persisted canonical Hub URL and web CORS origins into `AppState` when booting.
 pub fn apply_saved_settings_to_state(state: &AppState) {
     let env_public = std::env::var("UMH_PUBLIC_URL")
@@ -212,9 +240,11 @@ pub fn apply_saved_settings_to_state(state: &AppState) {
         }
         if !settings.allowed_web_origins.is_empty() {
             if let Ok(mut guard) = state.allowed_web_origins.write() {
-                for origin in settings.allowed_web_origins {
-                    if !guard.iter().any(|o| o.eq_ignore_ascii_case(&origin)) {
-                        guard.push(origin);
+                for raw_origin in settings.allowed_web_origins {
+                    if let Some(origin) = normalize_exact_origin(&raw_origin) {
+                        if !guard.iter().any(|o| o.eq_ignore_ascii_case(&origin)) {
+                            guard.push(origin);
+                        }
                     }
                 }
             }
@@ -222,45 +252,40 @@ pub fn apply_saved_settings_to_state(state: &AppState) {
     }
 }
 
-/// Checks if an HTTP `Origin` header matches configured CORS patterns or Cloudflare Pages (`https://*.pages.dev`).
-pub fn is_web_origin_permitted(origin: &str, allowed_patterns: &[String]) -> bool {
-    let clean = origin.trim().trim_end_matches('/').to_ascii_lowercase();
-    if clean.is_empty() {
+/// Checks if an HTTP `Origin` header matches an explicit normalized allowlist (`allowed_origins` or `env_origins_raw`).
+pub fn is_web_origin_permitted_with_env(
+    origin: &str,
+    allowed_origins: &[String],
+    env_origins_raw: Option<&str>,
+) -> bool {
+    let Some(clean_origin) = normalize_exact_origin(origin) else {
         return false;
+    };
+
+    if allowed_origins
+        .iter()
+        .filter_map(|candidate| normalize_exact_origin(candidate))
+        .any(|allowed| allowed == clean_origin)
+    {
+        return true;
     }
 
-    for pattern in allowed_patterns {
-        let p = pattern.trim().trim_end_matches('/').to_ascii_lowercase();
-        if p == "*" || p == clean {
+    if let Some(raw_env) = env_origins_raw {
+        if parse_env_origins_str(raw_env)
+            .into_iter()
+            .any(|allowed| allowed == clean_origin)
+        {
             return true;
-        }
-        if let Some(rest) = p.strip_prefix("https://*.") {
-            if let Some(host) = clean.strip_prefix("https://") {
-                if !host.contains('/') && (host == rest || host.ends_with(&format!(".{rest}"))) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    let allow_cf_pages = std::env::var("UMH_ALLOW_CLOUDFLARE_PAGES")
-        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
-        .unwrap_or(true);
-    if allow_cf_pages {
-        if let Some(host) = clean.strip_prefix("https://") {
-            let host_only = host.split(':').next().unwrap_or(host);
-            let is_valid_host = !host_only.contains('/') && !host_only.contains('@');
-            let is_pages =
-                host_only.ends_with(".pages.dev") && host_only.len() > ".pages.dev".len();
-            let is_workers =
-                host_only.ends_with(".workers.dev") && host_only.len() > ".workers.dev".len();
-            if is_valid_host && (is_pages || is_workers) {
-                return true;
-            }
         }
     }
 
     false
+}
+
+/// Checks if an HTTP `Origin` header matches explicitly allowlisted origins from state/config/`remote_access.json` or `UMH_ALLOWED_WEB_ORIGINS`.
+pub fn is_web_origin_permitted(origin: &str, allowed_origins: &[String]) -> bool {
+    let env_raw = std::env::var("UMH_ALLOWED_WEB_ORIGINS").ok();
+    is_web_origin_permitted_with_env(origin, allowed_origins, env_raw.as_deref())
 }
 
 fn parse_port(bind_addr: &str) -> u16 {
@@ -459,11 +484,21 @@ pub async fn collect_remote_access_status(state: &AppState) -> RemoteAccessStatu
         );
     }
 
-    let allowed_web_origins = state
+    let mut allowed_web_origins = state
         .allowed_web_origins
         .read()
         .map(|g| g.clone())
         .unwrap_or_default();
+    if let Ok(env_raw) = std::env::var("UMH_ALLOWED_WEB_ORIGINS") {
+        for origin in parse_env_origins_str(&env_raw) {
+            if !allowed_web_origins
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&origin))
+            {
+                allowed_web_origins.push(origin);
+            }
+        }
+    }
 
     RemoteAccessStatus {
         canonical_url,
@@ -499,11 +534,22 @@ pub async fn update_remote_access(
     let now = now_epoch_secs();
     let mut existing = load_settings(&state.data_dir).unwrap_or_default();
     let updated_origins = if let Some(origins) = req.allowed_web_origins {
-        origins
-            .into_iter()
-            .map(|o| o.trim().trim_end_matches('/').to_string())
-            .filter(|o| !o.is_empty())
-            .collect::<Vec<_>>()
+        let mut validated = Vec::with_capacity(origins.len());
+        for raw_origin in origins {
+            let trimmed = raw_origin.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized_origin = normalize_exact_origin(trimmed).ok_or_else(|| {
+                ApiErrorResponse::bad_request(format!(
+                    "Invalid or wildcard CORS origin '{trimmed}'. Specify an exact http:// or https:// origin (for example https://umh-dayatin.pages.dev)."
+                ))
+            })?;
+            if !validated.contains(&normalized_origin) {
+                validated.push(normalized_origin);
+            }
+        }
+        validated
     } else {
         existing.allowed_web_origins
     };
@@ -516,14 +562,21 @@ pub async fn update_remote_access(
     if let Ok(mut guard) = state.federation_advertise_url.write() {
         *guard = normalized.clone();
     }
-    if !updated_origins.is_empty() {
-        if let Ok(mut guard) = state.allowed_web_origins.write() {
-            for o in updated_origins {
-                if !guard.iter().any(|cur| cur.eq_ignore_ascii_case(&o)) {
-                    guard.push(o);
+    if let Ok(mut guard) = state.allowed_web_origins.write() {
+        let mut next_origins = Vec::new();
+        for base in &state.config.cors_allowed_origins {
+            if let Some(exact) = normalize_exact_origin(base) {
+                if !next_origins.contains(&exact) {
+                    next_origins.push(exact);
                 }
             }
         }
+        for o in updated_origins {
+            if !next_origins.contains(&o) {
+                next_origins.push(o);
+            }
+        }
+        *guard = next_origins;
     }
 
     record_admin_audit_persisted(

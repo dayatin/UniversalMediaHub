@@ -13,7 +13,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use std::time::Duration;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -37,10 +37,13 @@ async fn private_network_access_middleware(
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
 
     let mut response = next.run(req).await;
+    let allowed_origin = response
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim);
     if wants_private_network
-        && response
-            .headers()
-            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+        && matches!(allowed_origin, Some(origin) if !origin.is_empty() && origin != "*")
     {
         response.headers_mut().insert(
             header::HeaderName::from_static("access-control-allow-private-network"),
@@ -90,66 +93,35 @@ async fn security_headers_middleware(
 
 /// Builds and configures the master Axum application router with all routes and middlewares.
 pub fn build_router(state: AppState) -> Router {
-    // 1. Configure CORS (supports runtime Cloudflare Pages & custom web origins + Range media playback)
+    // 1. Configure strict exact-origin CORS (no wildcard `*`, `*.pages.dev`, or `*.workers.dev`)
     let dynamic_origins = state.allowed_web_origins.clone();
-    let wildcard_star = state
-        .config
-        .cors_allowed_origins
-        .iter()
-        .any(|origin| origin == "*");
-
-    let cors = if wildcard_star {
-        CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods([
-                Method::GET,
-                Method::POST,
-                Method::PUT,
-                Method::DELETE,
-                Method::OPTIONS,
-            ])
-            .allow_headers([
-                header::AUTHORIZATION,
-                header::CONTENT_TYPE,
-                header::ACCEPT,
-                header::RANGE,
-            ])
-            .expose_headers([
-                header::CONTENT_RANGE,
-                header::ACCEPT_RANGES,
-                header::CONTENT_LENGTH,
-            ])
-    } else {
-        CorsLayer::new()
-            .allow_origin(tower_http::cors::AllowOrigin::predicate(
-                move |origin, _parts| {
-                    let Ok(origin_str) = origin.to_str() else {
-                        return false;
-                    };
-                    let guard = dynamic_origins.read().unwrap_or_else(|p| p.into_inner());
-                    remote_access::is_web_origin_permitted(origin_str, &guard)
-                },
-            ))
-            .allow_methods([
-                Method::GET,
-                Method::POST,
-                Method::PUT,
-                Method::DELETE,
-                Method::OPTIONS,
-            ])
-            .allow_headers([
-                header::AUTHORIZATION,
-                header::CONTENT_TYPE,
-                header::ACCEPT,
-                header::RANGE,
-            ])
-            .expose_headers([
-                header::CONTENT_RANGE,
-                header::ACCEPT_RANGES,
-                header::CONTENT_LENGTH,
-            ])
-            .allow_credentials(true)
-    };
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin, _parts| {
+            let Ok(origin_str) = origin.to_str() else {
+                return false;
+            };
+            let guard = dynamic_origins.read().unwrap_or_else(|p| p.into_inner());
+            remote_access::is_web_origin_permitted(origin_str, &guard)
+        }))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::ACCEPT,
+            header::RANGE,
+        ])
+        .expose_headers([
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
+            header::CONTENT_LENGTH,
+        ])
+        .allow_credentials(true);
 
     // 2. Build API v1 sub-router
     // Streaming and large file transfer routes are kept free of the short RPC timeout layer
@@ -216,4 +188,78 @@ pub fn build_router(state: AppState) -> Router {
             state.config.max_request_body_bytes,
         ))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApiServerConfig;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+    use umh_crypto::identity::DeviceIdentityKeypair;
+
+    #[tokio::test]
+    async fn evil_pages_dev_preflight_is_rejected_without_cors_or_pna_headers() {
+        let cfg = ApiServerConfig {
+            cors_allowed_origins: vec!["https://umh-dayatin.pages.dev".to_string()],
+            ..ApiServerConfig::default()
+        };
+        let state = AppState::new(cfg, DeviceIdentityKeypair::generate(), None);
+        let app = build_router(state);
+
+        let rejected = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/api/v1/system/ping")
+                    .header("Origin", "https://evil.pages.dev")
+                    .header("Access-Control-Request-Method", "GET")
+                    .header("Access-Control-Request-Private-Network", "true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert!(rejected
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+        assert!(rejected
+            .headers()
+            .get("access-control-allow-private-network")
+            .is_none());
+
+        let allowed = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/api/v1/system/ping")
+                    .header("Origin", "https://umh-dayatin.pages.dev")
+                    .header("Access-Control-Request-Method", "GET")
+                    .header("Access-Control-Request-Private-Network", "true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(
+            allowed
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://umh-dayatin.pages.dev")
+        );
+        assert_eq!(
+            allowed
+                .headers()
+                .get("access-control-allow-private-network")
+                .and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+    }
 }

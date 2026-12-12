@@ -160,6 +160,28 @@ async fn remote_access_saves_canonical_domain_and_quick_connect_claims_once() {
     assert_eq!(put_json["canonical_url"], "https://daya.tail393c57.ts.net");
     assert!(dir.path().join("remote_access.json").exists());
 
+    // Wildcard origins in allowed_web_origins MUST be rejected with 400 Bad Request
+    let wildcard_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/v1/admin/remote-access")
+                .header("Authorization", format!("Bearer {admin_tok}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "public_url": "https://daya.tail393c57.ts.net",
+                        "allowed_web_origins": ["https://*.pages.dev"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wildcard_put.status(), StatusCode::BAD_REQUEST);
+
     // 2. Generate Quick-Connect link & code; verify canonical domain is embedded
     let qc_resp = app
         .clone()
@@ -228,44 +250,77 @@ async fn remote_access_saves_canonical_domain_and_quick_connect_claims_once() {
 
 #[tokio::test]
 async fn cloudflare_pages_and_custom_web_origins_are_permitted_by_cors() {
-    use umh_api::routes::remote_access::is_web_origin_permitted;
+    use umh_api::routes::remote_access::{
+        is_web_origin_permitted, is_web_origin_permitted_with_env, save_settings,
+        RemoteAccessSettings,
+    };
 
-    // 1. Default Cloudflare Pages & Workers Static Assets domains are allowed cleanly over HTTPS
-    assert!(is_web_origin_permitted(
+    // 1. Hardcoded wildcard *.pages.dev / *.workers.dev / * MUST NEVER be accepted implicitly
+    assert!(!is_web_origin_permitted("https://evil.pages.dev", &[]));
+    assert!(!is_web_origin_permitted(
         "https://universal-media-hub.pages.dev",
         &[]
     ));
-    assert!(is_web_origin_permitted(
-        "https://abc123.universal-media-hub.pages.dev/",
-        &[]
-    ));
-    assert!(is_web_origin_permitted(
+    assert!(!is_web_origin_permitted(
         "https://universal-media-hub.dayatin.workers.dev",
         &[]
     ));
     assert!(!is_web_origin_permitted("https://evil.example.com", &[]));
     assert!(!is_web_origin_permitted("http://insecure.pages.dev", &[]));
 
-    // 2. Wildcard and explicit custom domains configured via remote_access are honored
-    let configured = vec![
-        "https://umh.customdomain.org".to_string(),
+    // Wildcards present in raw allowlist slices MUST also be ignored
+    let wildcard_poisoned = vec![
+        "*".to_string(),
+        "https://*.pages.dev".to_string(),
         "https://*.myhub.net".to_string(),
+        "https://umh.customdomain.org/".to_string(),
     ];
     assert!(is_web_origin_permitted(
         "https://umh.customdomain.org",
-        &configured
+        &wildcard_poisoned
     ));
-    assert!(is_web_origin_permitted(
+    assert!(!is_web_origin_permitted(
+        "https://evil.pages.dev",
+        &wildcard_poisoned
+    ));
+    assert!(!is_web_origin_permitted(
         "https://watch.myhub.net",
-        &configured
+        &wildcard_poisoned
     ));
-    assert!(!is_web_origin_permitted("https://other.org", &configured));
+    assert!(!is_web_origin_permitted(
+        "https://other.org",
+        &wildcard_poisoned
+    ));
 
-    // 3. Chromium Private Network Access preflight from Cloudflare Pages receives PNA allowance,
-    // while untrusted origins do not (using explicit origin predicate, not wildcard `*`).
-    let mut restricted_cfg = ApiServerConfig::test_config();
-    restricted_cfg.cors_allowed_origins = vec!["http://localhost:8080".to_string()];
+    // 2. UMH_ALLOWED_WEB_ORIGINS env allowlist supports comma-separated exact origins only
+    assert!(is_web_origin_permitted_with_env(
+        "https://umh-dayatin.pages.dev",
+        &[],
+        Some("https://*.pages.dev, https://umh-dayatin.pages.dev/")
+    ));
+    assert!(!is_web_origin_permitted_with_env(
+        "https://evil.pages.dev",
+        &[],
+        Some("https://*.pages.dev, https://umh-dayatin.pages.dev/")
+    ));
+
+    // 3. remote_access.json exact allowlist grants CORS + Private Network Access ONLY to the allowlisted origin,
+    // while rejecting https://evil.pages.dev with neither ACAO nor Access-Control-Allow-Private-Network.
+    let restricted_cfg = ApiServerConfig {
+        cors_allowed_origins: vec!["http://localhost:8080".to_string()],
+        ..ApiServerConfig::default()
+    };
     let pna_dir = TestTempDir::new();
+    save_settings(
+        pna_dir.path(),
+        &RemoteAccessSettings {
+            public_url: Some("https://daya.tail393c57.ts.net".to_string()),
+            preferred_mode: Some("tailscale".to_string()),
+            allowed_web_origins: vec!["https://umh-dayatin.pages.dev".to_string()],
+            updated_at_epoch_secs: 1,
+        },
+    )
+    .unwrap();
     let pna_state = AppState::new(restricted_cfg, DeviceIdentityKeypair::generate(), None)
         .with_data_dir(pna_dir.path());
     let app = build_router(pna_state);
@@ -299,25 +354,34 @@ async fn cloudflare_pages_and_custom_web_origins_are_permitted_by_cors() {
         Some("true")
     );
 
-    let pna_deny = app
-        .oneshot(
-            Request::builder()
-                .method(Method::OPTIONS)
-                .uri("/api/v1/system/ping")
-                .header("Origin", "https://evil.example.com")
-                .header("Access-Control-Request-Method", "GET")
-                .header("Access-Control-Request-Private-Network", "true")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert!(pna_deny
-        .headers()
-        .get("access-control-allow-origin")
-        .is_none());
-    assert!(pna_deny
-        .headers()
-        .get("access-control-allow-private-network")
-        .is_none());
+    for attacker in ["https://evil.pages.dev", "https://evil.example.com"] {
+        let pna_deny = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/api/v1/system/ping")
+                    .header("Origin", attacker)
+                    .header("Access-Control-Request-Method", "GET")
+                    .header("Access-Control-Request-Private-Network", "true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            pna_deny
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "Expected no ACAO header for {attacker}"
+        );
+        assert!(
+            pna_deny
+                .headers()
+                .get("access-control-allow-private-network")
+                .is_none(),
+            "Expected no PNA header for {attacker}"
+        );
+    }
 }
