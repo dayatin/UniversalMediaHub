@@ -66,6 +66,8 @@ initContainers:
         mountPath: {{ .Values.host.env.UMH_DATA_DIR }}
       - name: cache
         mountPath: {{ .Values.host.env.UMH_CACHE_DIR }}
+      - name: tmp
+        mountPath: /tmp
     securityContext:
       {{- toYaml .Values.host.containerSecurityContext | nindent 6 }}
 containers:
@@ -111,6 +113,8 @@ containers:
         mountPath: {{ .Values.host.env.UMH_STORAGE_DIR }}
       - name: cache
         mountPath: {{ .Values.host.env.UMH_CACHE_DIR }}
+      - name: tmp
+        mountPath: /tmp
       {{- if .Values.host.gpu.enabled }}
       - name: dri-device
         mountPath: {{ .Values.host.gpu.devicePath }}
@@ -168,6 +172,10 @@ volumes:
       medium: {{ .Values.storage.cache.medium | quote }}
       {{- end }}
       sizeLimit: {{ .Values.storage.cache.sizeLimit }}
+  - name: tmp
+    emptyDir:
+      medium: Memory
+      sizeLimit: {{ .Values.storage.tmp.sizeLimit | default "128Mi" }}
   {{- if eq .Values.database.mode "litestream" }}
   - name: litestream-config
     configMap:

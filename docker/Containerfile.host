@@ -1,7 +1,16 @@
 # ==============================================================================
 # Universal Media Hub (UMH) — Primary Hub & Storage Host Service Containerfile
-# Podman-native multi-stage containerfile.
+# Podman-native multi-stage containerfile with Jellyfin-FFmpeg7, VA-API/QSV,
+# and NAS PUID/PGID entrypoint support.
 # ==============================================================================
+
+FROM node:20-bookworm-slim AS web-builder
+
+WORKDIR /web
+COPY apps/web/package.json apps/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY apps/web/ ./
+RUN npm run build
 
 FROM rust:1-bookworm AS builder
 
@@ -10,40 +19,69 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock deny.toml ./
 COPY crates/ crates/
 COPY services/ services/
+COPY docs/ docs/
+COPY --from=web-builder /web/build/ apps/web/build/
 
-RUN cargo build --release --bin umh-host
+RUN cargo build --release --bin umh-host && \
+    strip /build/target/release/umh-host
 
 FROM debian:bookworm-slim AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    ffmpeg \
-    tzdata \
-    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    apt-get update && apt-get upgrade -y; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      gnupg \
+      gosu \
+      mesa-va-drivers \
+      ocl-icd-libopencl1 \
+      tini \
+      tzdata \
+      vainfo; \
+    arch="$(dpkg --print-architecture)"; \
+    if [ "$arch" = "amd64" ]; then \
+      apt-get install -y --no-install-recommends intel-media-va-driver; \
+    fi; \
+    mkdir -p /etc/apt/keyrings; \
+    curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key | gpg --dearmor -o /etc/apt/keyrings/jellyfin.gpg; \
+    echo "deb [signed-by=/etc/apt/keyrings/jellyfin.gpg arch=${arch}] https://repo.jellyfin.org/debian bookworm main" > /etc/apt/sources.list.d/jellyfin.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends jellyfin-ffmpeg7; \
+    ln -sf /usr/lib/jellyfin-ffmpeg/ffmpeg /usr/local/bin/ffmpeg; \
+    ln -sf /usr/lib/jellyfin-ffmpeg/ffprobe /usr/local/bin/ffprobe; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 RUN groupadd -g 10001 umh && \
-    useradd -u 10001 -g umh -m -s /bin/false umh
-
-RUN mkdir -p /data /storage /cache/transcode && \
+    useradd -u 10001 -g umh -m -s /usr/sbin/nologin umh && \
+    mkdir -p /data /storage /cache/transcode /tmp && \
     chown -R umh:umh /data /storage /cache
 
-COPY --from=builder --chown=umh:umh /build/target/release/umh-host /usr/local/bin/umh-host
+COPY --from=builder --chown=10001:10001 /build/target/release/umh-host /usr/local/bin/umh-host
+COPY --chmod=0755 docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 ENV UMH_DATA_DIR=/data \
+    UMH_ARTWORK_DIR=/data/artwork \
     UMH_STORAGE_DIR=/storage \
     UMH_CACHE_DIR=/cache \
+    UMH_BIND_ADDR=0.0.0.0:8080 \
     UMH_HTTP_PORT=8080 \
     UMH_HTTPS_PORT=8443 \
+    UMH_FFMPEG_BIN=/usr/local/bin/ffmpeg \
+    UMH_FFPROBE_BIN=/usr/local/bin/ffprobe \
+    XDG_CACHE_HOME=/cache \
+    PUID=10001 \
+    PGID=10001 \
+    TZ=UTC \
     RUST_LOG=info \
     RUST_BACKTRACE=1
 
 EXPOSE 8080 8443
 
-USER umh:umh
+USER 10001:10001
 WORKDIR /data
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://127.0.0.1:8080/api/v1/health || exit 1
+    CMD ["/usr/local/bin/umh-host", "--healthcheck"]
 
-ENTRYPOINT ["/usr/local/bin/umh-host"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

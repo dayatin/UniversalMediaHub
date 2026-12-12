@@ -13,32 +13,121 @@ metadata:
     {{- end }}
 spec:
   groups:
-    - name: umh.host_and_backups
+    - name: umh.host_and_database
       rules:
+        - alert: UmhHostDown
+          expr: up{job="umh-host"} == 0
+          for: 1m
+          labels:
+            severity: critical
+            component: host
+          annotations:
+            summary: "UMH host target {{ "{{" }} $labels.instance {{ "}}" }} is unreachable"
+            description: "Prometheus failed scraping /metrics from {{ "{{" }} $labels.instance {{ "}}" }} for more than 1 minute."
         - alert: UmhDatabaseDisconnected
           expr: umh_database_connected == 0
           for: 30s
           labels:
             severity: critical
+            component: database
           annotations:
             summary: "UMH SQLite persistence layer disconnected"
+            description: "umh-host reports umh_database_connected == 0; catalog, auth, and audit persistence are degraded."
+        - alert: UmhSystemCriticalHealth
+          expr: umh_system_health == 0
+          for: 2m
+          labels:
+            severity: critical
+            component: system
+          annotations:
+            summary: "UMH host reports critical system health"
+            description: "umh_system_health dropped to 0.0 (critical) on {{ "{{" }} $labels.instance {{ "}}" }}."
+        - alert: UmhHighServerErrorRate
+          expr: rate(umh_http_requests_total{status="5xx"}[5m]) > 0.5
+          for: 3m
+          labels:
+            severity: warning
+            component: api
+          annotations:
+            summary: "Elevated HTTP 5xx error rate on UMH API"
+            description: "UMH host {{ "{{" }} $labels.instance {{ "}}" }} is returning more than 0.5 HTTP 5xx errors/sec over the last 5 minutes."
+
+    - name: umh.streaming_and_gpu
+      rules:
+        - alert: UmhScratchDiskNearQuota
+          expr: (umh_scratch_disk_used_bytes / clamp_min(umh_scratch_disk_quota_bytes, 1)) > 0.85
+          for: 5m
+          labels:
+            severity: warning
+            component: streaming
+          annotations:
+            summary: "Transcode scratch disk above 85% quota"
+            description: "Scratch usage reached {{ "{{" }} $value | humanizePercentage {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }}."
+        - alert: UmhGpuTranscodeFallbackSpike
+          expr: increase(umh_gpu_transcode_fallbacks_total[15m]) > 3
+          for: 1m
+          labels:
+            severity: warning
+            component: gpu
+          annotations:
+            summary: "Hardware GPU transcodes falling back to CPU libx264"
+            description: "{{ "{{" }} $value {{ "}}" }} GPU-to-CPU failovers occurred in 15m on {{ "{{" }} $labels.instance {{ "}}" }}; inspect VAAPI/QSV/NVENC driver health."
+
+    - name: umh.storage_and_federation
+      rules:
+        - alert: UmhStorageBitRotDetected
+          expr: increase(umh_storage_governance_corruptions_detected_total[1h]) > 0
+          labels:
+            severity: critical
+            component: storage
+          annotations:
+            summary: "Bit-rot corruption detected by UMH storage scrubber"
+            description: "{{ "{{" }} $value {{ "}}" }} corrupted files flagged by BLAKE3 integrity scrub on {{ "{{" }} $labels.instance {{ "}}" }}."
+        - alert: UmhStorageRootsOffline
+          expr: umh_storage_roots_total > umh_storage_roots_online
+          for: 5m
+          labels:
+            severity: warning
+            component: storage
+          annotations:
+            summary: "One or more enrolled storage roots are offline"
+            description: "Only {{ "{{" }} $value {{ "}}" }} storage roots online out of total enrolled on {{ "{{" }} $labels.instance {{ "}}" }}."
+        - alert: UmhClusterNodeOffline
+          expr: umh_cluster_nodes_total > umh_cluster_nodes_healthy
+          for: 5m
+          labels:
+            severity: warning
+            component: federation
+          annotations:
+            summary: "Federated StorageNode unreachable or offline"
+            description: "Federation cluster healthy node count dropped below total enrolled nodes on {{ "{{" }} $labels.instance {{ "}}" }}."
+
+    - name: umh.security_and_backups
+      rules:
+        - alert: UmhAuthBruteForceSpike
+          expr: increase(umh_auth_failures_total[5m]) > 20 or increase(umh_rate_limit_rejections_total[5m]) > 15
+          for: 1m
+          labels:
+            severity: warning
+            component: security
+          annotations:
+            summary: "Elevated authentication failures or 429 rate-limit rejections"
+            description: "Potential credential stuffing or brute-force attempt observed on {{ "{{" }} $labels.instance {{ "}}" }}."
         - alert: UmhBackupOverdueRpo
           expr: umh_backup_last_success_timestamp_seconds > 0 and (time() - umh_backup_last_success_timestamp_seconds) > 93600
           for: 15m
           labels:
             severity: warning
+            component: backup
           annotations:
             summary: "Encrypted backup RPO threshold (>26h) exceeded"
+            description: "No verified encrypted snapshot has succeeded in the last 26 hours on {{ "{{" }} $labels.instance {{ "}}" }}."
         - alert: UmhBackupFailing
           expr: increase(umh_backup_failures_total[1h]) > 0
           labels:
             severity: critical
+            component: backup
           annotations:
             summary: "Encrypted disaster recovery backup failed"
-        - alert: UmhStorageBitRotDetected
-          expr: increase(umh_storage_governance_corruptions_detected_total[1h]) > 0
-          labels:
-            severity: critical
-          annotations:
-            summary: "Bit-rot corruption detected by UMH storage scrubber"
+            description: "{{ "{{" }} $value {{ "}}" }} encrypted backup failure(s) occurred in the last hour on {{ "{{" }} $labels.instance {{ "}}" }}."
 {{- end }}

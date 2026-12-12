@@ -72,6 +72,7 @@ host:
     UMH_DATA_DIR: "/data"
     UMH_STORAGE_DIR: "/storage"
     UMH_CACHE_DIR: "/cache"
+    XDG_CACHE_HOME: "/cache"
     RUST_LOG: "info,umh_host=info,umh_streaming=info"
 
   # Set to existing secret name containing bootstrap JWT/master keys if managed externally
@@ -132,6 +133,8 @@ host:
     # Enable DRI/VAAPI hardware transcoding passthrough (Intel/AMD iGPU nodes)
     enabled: false
     devicePath: /dev/dri
+    hwAccel: qsv
+    libvaDriverName: iHD
     supplementalGroups: [44, 107]
 
   nodeSelector: {}
@@ -177,6 +180,9 @@ storage:
     # Ephemeral scratch/HLS segment cache backed by emptyDir (tmpfs/node disk)
     medium: ""
     sizeLimit: 10Gi
+  tmp:
+    # Ephemeral /tmp workspace required when readOnlyRootFilesystem is true
+    sizeLimit: 128Mi
 
 preUpgradeHook:
   # Runs `/usr/local/bin/umh-host --migrate-check` as a Helm pre-upgrade Hook Job before rolling Pods.

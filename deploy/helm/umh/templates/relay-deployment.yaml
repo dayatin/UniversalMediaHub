@@ -63,8 +63,16 @@ spec:
             timeoutSeconds: 3
           resources:
             {{- toYaml .Values.relay.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           securityContext:
             {{- toYaml .Values.relay.containerSecurityContext | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
       {{- with .Values.relay.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

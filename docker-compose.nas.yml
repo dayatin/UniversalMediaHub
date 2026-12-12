@@ -1,0 +1,26 @@
+# ==============================================================================
+# Universal Media Hub (UMH) — Synology DSM / TrueNAS Scale / Unraid NAS Overlay
+#
+# Use when host volume permissions or dynamic /dev/dri render group attachment
+# require docker-entrypoint.sh to remap `umh` UID/GID on container startup before
+# dropping privileges to PUID:PGID via gosu.
+#
+# Usage:
+#   PUID=1026 PGID=100 docker compose -f docker-compose.yml -f docker-compose.nas.yml up -d
+# ==============================================================================
+
+services:
+  umh-host:
+    user: "0:0"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-100}
+      - TZ=${TZ:-UTC}

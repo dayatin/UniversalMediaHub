@@ -51,6 +51,15 @@
             "minReplicas": { "type": "integer", "minimum": 1 },
             "maxReplicas": { "type": "integer", "minimum": 1 }
           }
+        },
+        "gpu": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "devicePath": { "type": "string", "minLength": 1 },
+            "hwAccel": { "type": "string", "enum": ["auto", "qsv", "vaapi", "nvenc", "none"] },
+            "libvaDriverName": { "type": "string" }
+          }
         }
       }
     },

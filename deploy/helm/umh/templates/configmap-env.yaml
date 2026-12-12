@@ -11,7 +11,12 @@ data:
   UMH_DATA_DIR: {{ .Values.host.env.UMH_DATA_DIR | quote }}
   UMH_STORAGE_DIR: {{ .Values.host.env.UMH_STORAGE_DIR | quote }}
   UMH_CACHE_DIR: {{ .Values.host.env.UMH_CACHE_DIR | quote }}
+  XDG_CACHE_HOME: {{ .Values.host.env.XDG_CACHE_HOME | default "/cache" | quote }}
   RUST_LOG: {{ .Values.host.env.RUST_LOG | quote }}
+{{- if .Values.host.gpu.enabled }}
+  UMH_HW_ACCEL: {{ .Values.host.gpu.hwAccel | default "qsv" | quote }}
+  LIBVA_DRIVER_NAME: {{ .Values.host.gpu.libvaDriverName | default "iHD" | quote }}
+{{- end }}
 {{- if eq .Values.database.mode "litestream" }}
   litestream.yml: |
     dbs:

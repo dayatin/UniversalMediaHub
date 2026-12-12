@@ -2,8 +2,8 @@ apiVersion: v2
 name: umh
 description: Universal Media Hub (UMH) Kubernetes Helm chart with HA SQLite/Litestream, PostgreSQL scaling mode, Blind Relay, NetworkPolicy, ServiceMonitor, and pre-upgrade schema verification.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 1.1.0
+appVersion: "1.1.0"
 home: https://github.com/universalmediahub/universalMediaHub
 sources:
   - https://github.com/universalmediahub/universalMediaHub

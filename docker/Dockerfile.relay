@@ -4,7 +4,7 @@
 # Multi-arch (linux/amd64, linux/arm64), non-root (UID 65532), < 30 MB runtime.
 # ==============================================================================
 
-FROM rust:1.86-bookworm AS builder
+FROM rust:1-bookworm AS builder
 
 WORKDIR /build
 

@@ -54,6 +54,8 @@ spec:
               mountPath: {{ .Values.host.env.UMH_DATA_DIR }}
             - name: cache
               mountPath: {{ .Values.host.env.UMH_CACHE_DIR }}
+            - name: tmp
+              mountPath: /tmp
           resources:
             {{- toYaml .Values.preUpgradeHook.resources | nindent 12 }}
           securityContext:
@@ -68,4 +70,8 @@ spec:
           {{- end }}
         - name: cache
           emptyDir: {}
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.storage.tmp.sizeLimit | default "128Mi" }}
 {{- end }}
