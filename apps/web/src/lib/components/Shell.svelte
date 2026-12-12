@@ -10,7 +10,15 @@
 	import ProfileSwitcher from './auth/ProfileSwitcher.svelte';
 	import { focusTrap } from '$lib/actions/focusTrap';
 	import { auth } from '$lib/stores/auth.svelte';
+	import { api } from '$lib/api/client';
+	import { systemApi } from '$lib/api/system';
 	import { wsClient } from '$lib/api/ws';
+	import {
+		detectDeploymentMode,
+		getPackageVersionTag,
+		resolveDisplayVersion,
+		type DeploymentModeInfo
+	} from '$lib/utils/runtime';
 	import type { WsConnectionStatus } from '$lib/types/events';
 
 	interface Props {
@@ -32,11 +40,38 @@
 	let isProfileSwitcherOpen = $state(false);
 	let isSyncBannerDismissed = $state(false);
 	let wsStatus = $state<WsConnectionStatus>(wsClient.getStatus());
+	let hubVersion = $state<string>(getPackageVersionTag());
+	let hubNodeRole = $state<string>('Primary Hub (Hybrid)');
+	let deploymentMode = $state<DeploymentModeInfo>(detectDeploymentMode());
+
+	function refreshDeploymentMode() {
+		if (typeof window !== 'undefined') {
+			deploymentMode = detectDeploymentMode(window.location.origin, api.getBaseUrl());
+		}
+	}
 
 	$effect(() => {
 		auth.init();
+		refreshDeploymentMode();
+		void api
+			.initializeHubConnection()
+			.then(async () => {
+				refreshDeploymentMode();
+				const info = await systemApi.getInfo().catch(() => null);
+				if (info) {
+					hubVersion = resolveDisplayVersion(info);
+					if (info.node_role) {
+						hubNodeRole = `Primary Hub (${info.node_role})`;
+					}
+				}
+			})
+			.catch(() => {
+				refreshDeploymentMode();
+			});
+
 		const unsub = wsClient.onStatusChange((s) => {
 			wsStatus = s;
+			refreshDeploymentMode();
 			if (s.state === 'authenticated' || s.state === 'connected') {
 				isSyncBannerDismissed = false;
 			}
@@ -69,8 +104,8 @@
 	<!-- Top Sticky Application Header -->
 	<Header
 		{activeTab}
-		nodeRole="Primary Hub (Hybrid)"
-		version="v0.1.0"
+		nodeRole={hubNodeRole}
+		version={hubVersion}
 		onOpenLogin={() => (isLoginOpen = true)}
 		onOpenBootstrap={() => (isBootstrapOpen = true)}
 		onSelectTab={handleSelectTab}
@@ -141,7 +176,7 @@
 				<div class="flex flex-wrap items-center gap-3">
 					<span class="font-medium text-ink">Universal Media Hub (UMH)</span>
 					<span class="text-ink-muted">•</span>
-					<span class="text-[11px] text-ink-muted">Node: Primary Hub</span>
+					<span class="text-[11px] text-ink-muted">Node: {hubNodeRole}</span>
 					<span class="text-ink-muted">•</span>
 					{#if wsStatus.state === 'authenticated' || wsStatus.state === 'connected'}
 						<Badge variant="success" size="sm">
@@ -178,7 +213,7 @@
 						<kbd class="px-1.5 py-0.5 rounded bg-surface-elevated border border-edge text-ink-secondary font-mono text-[10px]">Ctrl+K</kbd>
 					</button>
 					<span class="text-ink-muted">•</span>
-					<span>Single-Binary Embedded SPA</span>
+					<span title={deploymentMode.description}>{deploymentMode.label}</span>
 				</div>
 			</footer>
 		</div>

@@ -3,9 +3,11 @@
 	import Card from '$lib/components/Card.svelte';
 	import Button from '$lib/components/Button.svelte';
 	import Badge from '$lib/components/Badge.svelte';
+	import { api } from '$lib/api/client';
 	import { systemApi } from '$lib/api/system';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { pairingStore } from '$lib/stores/pairing.svelte';
+	import { detectDeploymentMode, resolveDisplayVersion } from '$lib/utils/runtime';
 	import RemoteAccessWizard from './RemoteAccessWizard.svelte';
 	import type { HealthStatus } from '$lib/types/system';
 
@@ -22,6 +24,8 @@
 	let isLoading = $state(false);
 	let showDevTools = $state(false);
 	let currentOrigin = $state('http://127.0.0.1:8080');
+	let apiBaseUrl = $state('');
+	let deploymentInfo = $derived(detectDeploymentMode(currentOrigin, apiBaseUrl));
 
 	async function refreshDiagnostics() {
 		isLoading = true;
@@ -41,6 +45,7 @@
 		if (typeof window !== 'undefined') {
 			currentOrigin = window.location.origin;
 		}
+		apiBaseUrl = api.getBaseUrl();
 		void refreshDiagnostics();
 	});
 
@@ -82,8 +87,8 @@
 			stack: 'SvelteKit 2 • Svelte 5 • Tailwind • hls.js',
 			status: 'Live Now',
 			variant: 'success' as const,
-			details: 'Embedded single-binary UI served directly by umh-host with zero external dependencies.',
-			actionHint: `Active at ${currentOrigin}`
+			details: deploymentInfo.description,
+			actionHint: `Mode: ${deploymentInfo.label} • ${currentOrigin}`
 		},
 		{
 			name: 'Desktop Client',
@@ -132,10 +137,10 @@
 		}
 	]);
 
-	const architectureLayers = [
+	let architectureLayers = $derived([
 		{
 			layer: '1. Edge & Clients',
-			crates: ['apps/web (Embedded SPA)', 'apps/desktop', 'apps/mobile', 'apps/tv', 'SDKs (Rust / TS / Py)'],
+			crates: [`apps/web (${deploymentInfo.label})`, 'apps/desktop', 'apps/mobile', 'apps/tv', 'SDKs (Rust / TS / Py)'],
 			summary: 'Unified authentication, media playback, file transfer & device pairing clients.'
 		},
 		{
@@ -158,7 +163,7 @@
 			crates: ['crates/umh-plugins (Wasmtime)', 'crates/umh-pdk', 'crates/umh-ai', 'crates/umh-federation'],
 			summary: 'Fuel-metered Wasm plugin sandbox, consent-gated local AI foundation & read-only multi-hub federation.'
 		}
-	];
+	]);
 </script>
 
 <div class="flex flex-col gap-6">
@@ -199,7 +204,7 @@
 				<span class="w-2 h-2 rounded-full bg-status-success"></span>
 				<span class="text-sm font-bold text-ink">{health?.status ?? 'healthy'} • {sysInfo?.node_role ?? health?.node_role ?? 'PrimaryHub'}</span>
 			</div>
-			<span class="text-[11px] text-ink-muted font-mono truncate">{sysInfo?.os ?? 'host'} ({sysInfo?.arch ?? 'x86_64'}) • v{sysInfo?.version ?? '0.1.0'}</span>
+			<span class="text-[11px] text-ink-muted font-mono truncate">{sysInfo?.os ?? 'host'} ({sysInfo?.arch ?? 'x86_64'}) • {resolveDisplayVersion(sysInfo)}</span>
 		</Card>
 
 		<Card class="p-4 flex flex-col gap-1 border-edge bg-surface">

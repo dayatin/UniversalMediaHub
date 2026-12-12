@@ -7,6 +7,7 @@
 	import { castStore } from '$lib/stores/casting.svelte';
 	import { themeStore, THEME_OPTIONS, type ThemeId } from '$lib/stores/theme.svelte';
 	import { wsClient } from '$lib/api/ws';
+	import { getPackageVersionTag } from '$lib/utils/runtime';
 	import type { WsConnectionStatus } from '$lib/types/events';
 
 	interface Props {
@@ -22,7 +23,7 @@
 	let {
 		activeTab: _activeTab = 'media',
 		nodeRole = 'Primary Hub',
-		version = 'v0.1.0',
+		version = getPackageVersionTag(),
 		onOpenLogin,
 		onOpenBootstrap,
 		onSelectTab: _onSelectTab,

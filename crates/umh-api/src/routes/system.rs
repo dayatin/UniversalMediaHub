@@ -25,13 +25,24 @@ pub struct SystemCapabilities {
     pub relay_forwarding: bool,
 }
 
+fn default_release_version() -> String {
+    std::env::var("UMH_RELEASE_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1.0.0".to_string())
+}
+
 /// Comprehensive system diagnostic report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemInfoResponse {
     /// Product name label.
     pub name: String,
-    /// Semantic release version.
+    /// Semantic crate version (`CARGO_PKG_VERSION`).
     pub version: String,
+    /// Product release version displayed by clients (`UMH_RELEASE_VERSION` or `"1.0.0"`).
+    #[serde(default = "default_release_version")]
+    pub release_version: String,
     /// Target operating system.
     pub os: String,
     /// Target CPU architecture.
@@ -70,6 +81,7 @@ pub async fn system_info_handler(State(state): State<AppState>) -> impl IntoResp
     let response = SystemInfoResponse {
         name: "Universal Media Hub (UMH)".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        release_version: default_release_version(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         node_role: state.node_role().as_str().to_string(),

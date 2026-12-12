@@ -11,12 +11,17 @@ export interface SystemCapabilities {
 }
 
 export interface SystemInfo {
-	node_id: string;
+	name?: string;
+	node_id?: string;
 	node_role: string;
 	version: string;
-	os_family: string;
-	cpu_cores: number;
-	total_memory_bytes: number;
+	release_version?: string;
+	os?: string;
+	arch?: string;
+	os_family?: string;
+	cpu_cores?: number;
+	total_memory_bytes?: number;
+	uptime_secs?: number;
 	capabilities: SystemCapabilities;
 }
 
