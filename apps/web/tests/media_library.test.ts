@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mediaStore } from '../src/lib/stores/media.svelte';
 import { mediaApi } from '../src/lib/api/media';
+import { wsClient } from '../src/lib/api/ws';
 import { playerStore } from '../src/lib/stores/player.svelte';
 import { api } from '../src/lib/api/client';
 import type { Movie, Series, MediaVersion, WatchProgress, ScannerProgress } from '../src/lib/types/media';
@@ -882,5 +883,75 @@ describe('Media REST API Client (Subphase 2.2.6)', () => {
 		getSpy.mockRestore();
 		putSpy.mockRestore();
 		postSpy.mockRestore();
+	});
+
+	it('updates Continue Watching in real time from per-profile WebSocket deltas (Subphase 4.2.3)', () => {
+		mediaStore.setActiveProfile('prof_alice', 'acc_alice');
+		mediaStore.continueWatching = [];
+		mediaStore.watchHistory = [];
+
+		// Simulate WebSocket ServerMessage::Event delivery from wsClient
+		(wsClient as unknown as { handleMessage: (d: string) => void }).handleMessage(
+			JSON.stringify({
+				type: 'Event',
+				data: {
+					topic: 'watch_progress:prof_alice',
+					timestamp_ms: Date.now(),
+					type: 'WatchProgressDelta',
+					payload: {
+						account_id: 'acc_alice',
+						profile_id: 'prof_alice',
+						media_id: 'mov-ws-1',
+						position_secs: 650,
+						duration_secs: 7200,
+						progress_ratio: 650 / 7200,
+						state: 'InProgress',
+						play_count: 0,
+						last_played_at: '2026-12-12T12:00:00Z',
+						device_id: 'android_tv_1',
+						subtitle_enabled: false,
+						removed: false
+					}
+				}
+			})
+		);
+
+		expect(mediaStore.continueWatching.length).toBe(1);
+		expect(mediaStore.continueWatching[0].media_id).toBe('mov-ws-1');
+		expect(mediaStore.continueWatching[0].position_secs).toBe(650);
+
+		// Different profile delta must be ignored when active profile differs
+		mediaStore.applyWatchProgressDelta({
+			profile_id: 'prof_kid',
+			media_id: 'mov-kid-only',
+			position_secs: 120,
+			duration_secs: 1800,
+			state: 'InProgress'
+		});
+		expect(mediaStore.continueWatching.some((w) => w.media_id === 'mov-kid-only')).toBe(false);
+
+		// Marking completed removes from Continue Watching while retaining Watch History
+		mediaStore.applyWatchProgressDelta({
+			profile_id: 'prof_alice',
+			media_id: 'mov-ws-1',
+			position_secs: 7100,
+			duration_secs: 7200,
+			progress_ratio: 0.986,
+			state: 'Completed',
+			play_count: 1
+		});
+		expect(mediaStore.continueWatching.length).toBe(0);
+		expect(mediaStore.isCompleted('mov-ws-1')).toBe(true);
+
+		// Tombstone removal clears history too
+		mediaStore.applyWatchProgressDelta({
+			profile_id: 'prof_alice',
+			media_id: 'mov-ws-1',
+			state: 'Unplayed',
+			removed: true
+		});
+		expect(mediaStore.getProgressRecord('mov-ws-1')).toBeUndefined();
+
+		mediaStore.setActiveProfile(null, null);
 	});
 });

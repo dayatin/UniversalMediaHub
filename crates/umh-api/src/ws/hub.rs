@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 use tracing::debug;
-use umh_identity::AccountRole;
+use umh_identity::{AccountRole, SessionClaims};
 
-use crate::ws::events::WsEvent;
+use crate::ws::events::{WatchProgressDeltaPayload, WsEvent, WsEventPayload};
 
 /// Default bounded buffer capacity for the central event broadcast channel (`NFR-RES-001`).
 pub const DEFAULT_WS_BUS_CAPACITY: usize = 512;
@@ -21,6 +21,8 @@ pub struct WsClientSession {
     pub connection_id: String,
     /// Authenticated account ID.
     pub account_id: String,
+    /// Active profile ID for profile-scoped sync isolation.
+    pub profile_id: Option<String>,
     /// Authenticated device ID.
     pub device_id: String,
     /// RBAC account role.
@@ -38,6 +40,9 @@ pub struct WsConnectionView {
     pub connection_id: String,
     /// Account identifier.
     pub account_id: String,
+    /// Active profile identifier if scoped.
+    #[serde(default)]
+    pub profile_id: Option<String>,
     /// Device identifier.
     pub device_id: String,
     /// User role.
@@ -86,6 +91,36 @@ impl WsHub {
             }
             Err(_) => 0, // No active receivers currently listening
         }
+    }
+
+    /// Publishes a per-profile watch progress delta event on `watch_progress:<profile_id>`.
+    pub fn publish_watch_progress(
+        &self,
+        rec: &umh_media::WatchProgress,
+        account_id: Option<String>,
+        removed: bool,
+    ) -> usize {
+        let payload = WatchProgressDeltaPayload {
+            account_id,
+            profile_id: rec.profile_id.clone(),
+            media_id: rec.media_id.clone(),
+            position_secs: rec.position_secs,
+            duration_secs: rec.duration_secs,
+            progress_ratio: rec.progress_ratio,
+            state: if removed {
+                "Unplayed".to_string()
+            } else {
+                rec.state.as_str().to_string()
+            },
+            play_count: rec.play_count,
+            last_played_at: rec.last_played_at.clone(),
+            device_id: rec.device_id.clone(),
+            selected_audio_stream: rec.selected_audio_stream,
+            selected_subtitle_stream: rec.selected_subtitle_stream,
+            subtitle_enabled: rec.subtitle_enabled,
+            removed,
+        };
+        self.publish(WsEvent::watch_progress_delta(payload))
     }
 
     /// Subscribes to the raw internal broadcast event stream.
@@ -158,6 +193,7 @@ impl WsHub {
             .map(|s| WsConnectionView {
                 connection_id: s.connection_id.clone(),
                 account_id: s.account_id.clone(),
+                profile_id: s.profile_id.clone(),
                 device_id: s.device_id.clone(),
                 role: s.role,
                 connected_at_epoch_secs: s.connected_at_epoch_secs,
@@ -165,6 +201,29 @@ impl WsHub {
                 subscribed_topics: s.subscribed_topics.clone(),
             })
             .collect()
+    }
+
+    /// Enforces per-profile / per-account authorization before outbound WebSocket delivery.
+    #[must_use]
+    pub fn can_receive_event(claims: Option<&SessionClaims>, event: &WsEvent) -> bool {
+        match &event.payload {
+            WsEventPayload::WatchProgressDelta(delta) => {
+                let Some(claims) = claims else {
+                    return false;
+                };
+                match claims.profile_id.as_deref() {
+                    Some(pid) => delta.profile_id == pid,
+                    None => {
+                        delta.profile_id == claims.account_id
+                            || delta.account_id.as_deref() == Some(claims.account_id.as_str())
+                    }
+                }
+            }
+            WsEventPayload::PlaybackHeartbeat(hb) => claims
+                .map(|c| c.account_id == hb.account_id)
+                .unwrap_or(false),
+            _ => true,
+        }
     }
 
     /// Checks if a topic pattern matches an incoming event topic.

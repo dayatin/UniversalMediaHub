@@ -81,6 +81,39 @@ pub struct PlaybackHeartbeatPayload {
     pub state: String,
 }
 
+/// Real-time per-profile watch progress delta broadcast for "Continue Watching" sync (`Subphase 4.2.3`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WatchProgressDeltaPayload {
+    /// Optional owning account ID (used to verify default-profile ownership without sub-profile ID).
+    pub account_id: Option<String>,
+    /// User profile identifier receiving the synchronized progress update.
+    pub profile_id: String,
+    /// Target media item identifier (movie or episode ID).
+    pub media_id: String,
+    /// Current playback offset in seconds.
+    pub position_secs: u32,
+    /// Total duration of media item in seconds.
+    pub duration_secs: u32,
+    /// Watched ratio in `[0.0, 1.0]`.
+    pub progress_ratio: f32,
+    /// Calculated playback state (`"Unplayed"`, `"InProgress"`, `"Completed"`).
+    pub state: String,
+    /// Number of times completed.
+    pub play_count: u32,
+    /// Timestamp of this update.
+    pub last_played_at: String,
+    /// Device ID that reported this update, if known.
+    pub device_id: Option<String>,
+    /// Preferred audio stream index.
+    pub selected_audio_stream: Option<u32>,
+    /// Preferred subtitle stream index.
+    pub selected_subtitle_stream: Option<u32>,
+    /// Whether subtitles were enabled.
+    pub subtitle_enabled: bool,
+    /// True when the item was explicitly reset to unplayed and removed from Continue Watching.
+    pub removed: bool,
+}
+
 /// Distributed storage node file mutation sync payload (`FR-NET-007`, `FR-FIL-001`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SyncEventPayload {
@@ -175,6 +208,8 @@ pub enum WsEventPayload {
     ScannerProgress(ScannerProgressPayload),
     /// Playback progress heartbeat.
     PlaybackHeartbeat(PlaybackHeartbeatPayload),
+    /// Per-profile watch progress delta for `<1s` Continue Watching sync.
+    WatchProgressDelta(WatchProgressDeltaPayload),
     /// File mutation event.
     SyncEvent(SyncEventPayload),
     /// Transcoding progress.
@@ -235,6 +270,16 @@ impl WsEvent {
             topic: format!("playback:{}", payload.session_id),
             timestamp_ms: current_timestamp_ms(),
             payload: WsEventPayload::PlaybackHeartbeat(payload),
+        }
+    }
+
+    /// Constructs a profile-scoped watch progress delta event on `watch_progress:<profile_id>`.
+    #[must_use]
+    pub fn watch_progress_delta(payload: WatchProgressDeltaPayload) -> Self {
+        Self {
+            topic: format!("watch_progress:{}", payload.profile_id),
+            timestamp_ms: current_timestamp_ms(),
+            payload: WsEventPayload::WatchProgressDelta(payload),
         }
     }
 

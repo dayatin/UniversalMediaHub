@@ -395,12 +395,11 @@ async fn handover_cast_playback(
         false,
         &now_ts,
     );
-    state.persist_watch_progress(&wp).await;
-
-    // Broadcast handover across WebSocket hub so paired TVs/mobile apps/tabs sync immediately
+    // Broadcast handover across WebSocket hub first so paired TVs/mobile apps/tabs receive cast:<target_id> immediately
     state
         .ws_hub
         .publish(WsEvent::cast_session_state(cast_state.clone()));
+    state.persist_watch_progress(&wp).await;
 
     info!(
         cast_session_id = %cast_state.cast_session_id,
@@ -538,12 +537,11 @@ async fn control_cast_session(
         false,
         &now_ts,
     );
-    state.persist_watch_progress(&wp).await;
-
-    // Broadcast real-time update to all WebSocket subscribers
+    // Broadcast real-time update to all WebSocket subscribers first
     state
         .ws_hub
         .publish(WsEvent::cast_session_state(updated.clone()));
+    state.persist_watch_progress(&wp).await;
 
     Ok(Json(updated))
 }

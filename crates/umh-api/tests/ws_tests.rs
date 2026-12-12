@@ -499,3 +499,143 @@ async fn test_ws_active_connections_admin_telemetry() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn test_ws_watch_progress_delta_per_profile_sync_and_isolation() {
+    use umh_api::ws::WsEventPayload;
+
+    let state = AppState::test_state();
+    let (acc_a, _) = create_auth_token(&state, "alice_sync", AccountRole::StandardUser, "alice_tv");
+    let (acc_b, token_b) =
+        create_auth_token(&state, "bob_other", AccountRole::StandardUser, "bob_phone");
+    let _ = acc_b;
+
+    // Two distinct profiles under Alice plus another user Bob
+    let token_a_tv = state
+        .session_token_manager
+        .create_session(
+            &acc_a,
+            Some("prof_alice".to_string()),
+            "alice_tv",
+            AccountRole::StandardUser,
+        )
+        .expect("alice tv session")
+        .access_token;
+    let token_a_web = state
+        .session_token_manager
+        .create_session(
+            &acc_a,
+            Some("prof_alice".to_string()),
+            "alice_web",
+            AccountRole::StandardUser,
+        )
+        .expect("alice web session")
+        .access_token;
+    let token_a_kid = state
+        .session_token_manager
+        .create_session(
+            &acc_a,
+            Some("prof_kid".to_string()),
+            "alice_tablet",
+            AccountRole::StandardUser,
+        )
+        .expect("kid session")
+        .access_token;
+
+    let (addr, server) = spawn_test_server(state.clone()).await;
+
+    let connect_and_sub = |token: String| async move {
+        let url = format!("ws://{addr}/api/v1/ws?token={token}");
+        let (mut ws, _) = connect_async(&url).await.expect("ws connect");
+        let _ = ws.next().await.expect("auth frame");
+        let sub = ClientMessage::Subscribe {
+            topics: vec!["watch_progress:*".to_string()],
+        };
+        ws.send(Message::Text(serde_json::to_string(&sub).unwrap().into()))
+            .await
+            .unwrap();
+        let _ = ws.next().await.expect("sub ack");
+        ws
+    };
+
+    let mut ws_a_tv = connect_and_sub(token_a_tv).await;
+    let mut ws_a_web = connect_and_sub(token_a_web).await;
+    let mut ws_a_kid = connect_and_sub(token_a_kid).await;
+    let mut ws_bob = connect_and_sub(token_b).await;
+
+    // 1. Alice updates progress on TV via WS heartbeat -> Alice Web receives WatchProgressDelta < 1s
+    let hb = ClientMessage::PlaybackHeartbeat {
+        session_id: "mov_dune_2".to_string(),
+        position_secs: 420.0,
+        duration_secs: 3600.0,
+        is_paused: false,
+    };
+    ws_a_tv
+        .send(Message::Text(serde_json::to_string(&hb).unwrap().into()))
+        .await
+        .unwrap();
+
+    let delta_frame = tokio::time::timeout(Duration::from_millis(800), ws_a_web.next())
+        .await
+        .expect("WatchProgressDelta should arrive in <1s")
+        .unwrap()
+        .unwrap();
+    let Message::Text(text) = delta_frame else {
+        panic!("expected text frame");
+    };
+    let ServerMessage::Event(ev) = serde_json::from_str(&text).unwrap() else {
+        panic!("expected Event frame");
+    };
+    assert_eq!(ev.topic, "watch_progress:prof_alice");
+    match ev.payload {
+        WsEventPayload::WatchProgressDelta(delta) => {
+            assert_eq!(delta.profile_id, "prof_alice");
+            assert_eq!(delta.media_id, "mov_dune_2");
+            assert_eq!(delta.position_secs, 420);
+            assert_eq!(delta.state, "InProgress");
+            assert!(!delta.removed);
+        }
+        other => panic!("Expected WatchProgressDelta, got {other:?}"),
+    }
+
+    // Kid profile & Bob must NOT receive Alice's profile progress delta even though both subscribed to watch_progress:*
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_a_kid.next())
+            .await
+            .is_err(),
+        "Different profile must not receive watch_progress delta"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(120), ws_bob.next())
+            .await
+            .is_err(),
+        "Different account must not receive watch_progress delta"
+    );
+
+    // 2. REST delete_watch_progress tombstone also reaches Alice's Web WS session
+    state
+        .delete_watch_progress("prof_alice", "mov_dune_2")
+        .await;
+    let tombstone_frame = tokio::time::timeout(Duration::from_millis(800), ws_a_web.next())
+        .await
+        .expect("Tombstone WatchProgressDelta should arrive in <1s")
+        .unwrap()
+        .unwrap();
+    if let Message::Text(t_text) = tombstone_frame {
+        let ServerMessage::Event(t_ev) = serde_json::from_str(&t_text).unwrap() else {
+            panic!("expected Event frame");
+        };
+        match t_ev.payload {
+            WsEventPayload::WatchProgressDelta(delta) => {
+                assert_eq!(delta.media_id, "mov_dune_2");
+                assert_eq!(delta.state, "Unplayed");
+                assert!(delta.removed);
+            }
+            other => panic!("Expected WatchProgressDelta tombstone, got {other:?}"),
+        }
+    } else {
+        panic!("expected text frame");
+    }
+
+    server.abort();
+}

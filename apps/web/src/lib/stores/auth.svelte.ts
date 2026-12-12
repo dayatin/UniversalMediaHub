@@ -6,6 +6,7 @@
 import { api } from '$lib/api/client';
 import { authApi } from '$lib/api/auth';
 import { wsClient } from '$lib/api/ws';
+import { mediaStore } from './media.svelte';
 import type { Account, AuthSession, BootstrapRequest, LoginRequest, Profile, SwitchProfileRequest } from '$lib/types/auth';
 
 const STORAGE_KEY_ACCESS = 'umh_access_token';
@@ -96,6 +97,7 @@ class AuthStore {
 						const me = await authApi.getMe();
 						this.account = me.account;
 						this.activeProfile = me.active_profile ?? defaultProfileForAccount(me.account);
+						mediaStore.setActiveProfile(this.activeProfile?.id ?? null, me.account.id);
 					} catch {
 						// Token might be expired; ApiClient auto-refresh will attempt to refresh
 					}
@@ -188,7 +190,12 @@ class AuthStore {
 		this.error = null;
 		try {
 			const session = await authApi.switchProfile(data);
-			this.activeProfile = session.active_profile;
+			if (session.tokens?.access_token) {
+				this.setSession(session);
+			} else {
+				this.activeProfile = session.active_profile;
+				mediaStore.setActiveProfile(session.active_profile?.id ?? null, this.account?.id ?? null);
+			}
 			return session;
 		} catch (err: any) {
 			this.error = err.message || 'Profile switch failed';
@@ -220,6 +227,7 @@ class AuthStore {
 		api.setTokens({ accessToken: null, refreshToken: null });
 		wsClient.setToken(null);
 		wsClient.disconnect();
+		mediaStore.setActiveProfile(null, null);
 
 		if (typeof window !== 'undefined') {
 			localStorage.removeItem(STORAGE_KEY_ACCESS);
@@ -242,6 +250,7 @@ class AuthStore {
 
 		wsClient.setToken(session.tokens.access_token);
 		wsClient.connect();
+		mediaStore.setActiveProfile(session.active_profile?.id ?? null, session.account.id);
 		this.saveTokens(session.tokens.access_token, session.tokens.refresh_token);
 	}
 

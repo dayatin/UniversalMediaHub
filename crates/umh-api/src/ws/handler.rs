@@ -107,6 +107,10 @@ async fn handle_ws_socket(
         let session = WsClientSession {
             connection_id: connection_id.clone(),
             account_id: claims.account_id.clone(),
+            profile_id: claims
+                .profile_id
+                .clone()
+                .or_else(|| Some(claims.account_id.clone())),
             device_id: claims.device_id.clone(),
             role: claims.role,
             connected_at_epoch_secs: now_epoch_secs(),
@@ -163,6 +167,10 @@ async fn handle_ws_socket(
                                         let session = WsClientSession {
                                             connection_id: connection_id.clone(),
                                             account_id: claims.account_id.clone(),
+                                            profile_id: claims
+                                                .profile_id
+                                                .clone()
+                                                .or_else(|| Some(claims.account_id.clone())),
                                             device_id: claims.device_id.clone(),
                                             role: claims.role,
                                             connected_at_epoch_secs: now_epoch_secs(),
@@ -267,12 +275,25 @@ async fn handle_ws_socket(
                                     "InProgress"
                                 };
 
-                                // Record watch history
+                                // Resolve streaming session metadata when session_id refers to an active session
+                                let stream_sess = state
+                                    .streaming_sessions
+                                    .get_session(&session_id)
+                                    .ok()
+                                    .flatten();
+                                let resolved_media_id = stream_sess
+                                    .as_ref()
+                                    .map(|s| s.media_id.clone())
+                                    .unwrap_or_else(|| session_id.clone());
                                 let now_ts = format!("{}", now_epoch_secs());
-                                let profile_id = claims.profile_id.as_deref().unwrap_or("default");
+                                let profile_id = claims
+                                    .profile_id
+                                    .as_deref()
+                                    .or_else(|| stream_sess.as_ref().map(|s| s.profile_id.as_str()))
+                                    .unwrap_or("default");
                                 let wp = state.watch_history.update_progress(
                                     profile_id,
-                                    &session_id,
+                                    &resolved_media_id,
                                     position_secs as u32,
                                     duration_secs as u32,
                                     Some(&claims.device_id),
@@ -281,13 +302,15 @@ async fn handle_ws_socket(
                                     false,
                                     &now_ts,
                                 );
-                                state.persist_watch_progress(&wp).await;
+                                state
+                                    .persist_watch_progress_for_account(&wp, Some(&claims.account_id))
+                                    .await;
 
                                 // Broadcast playback heartbeat on the bus
                                 let event = WsEvent::playback_heartbeat(PlaybackHeartbeatPayload {
                                     session_id: session_id.clone(),
                                     account_id: claims.account_id.clone(),
-                                    media_id: session_id.clone(),
+                                    media_id: resolved_media_id,
                                     position_secs,
                                     duration_secs,
                                     state: state_str.to_string(),
@@ -339,12 +362,14 @@ async fn handle_ws_socket(
             event_res = bus_receiver.recv() => {
                 match event_res {
                     Ok(event) => {
-                        // Check if client is subscribed to this event topic
+                        // Check if client is subscribed to this event topic and authorized for its scope
                         let is_subscribed = active_subscribed_topics
                             .iter()
                             .any(|pattern| WsHub::topic_matches(pattern, &event.topic));
 
-                        if is_subscribed {
+                        if is_subscribed
+                            && WsHub::can_receive_event(current_claims.as_ref(), &event)
+                        {
                             // Check if this connection's device or session was revoked
                             if let Some(ref claims) = current_claims {
                                 if let Ok(true) = state.session_token_manager.is_revoked(claims) {

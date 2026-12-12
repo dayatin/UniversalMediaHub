@@ -3,6 +3,7 @@
  */
 
 import { mediaApi } from '../api/media';
+import { wsClient } from '../api/ws';
 import { toast } from './toast.svelte';
 import type {
 	Movie,
@@ -127,6 +128,79 @@ export class MediaStore {
 	isScannerModalOpen = $state<boolean>(false);
 
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	activeProfileId = $state<string | null>(null);
+	activeAccountId = $state<string | null>(null);
+
+	constructor() {
+		wsClient.subscribe('watch_progress:*', (payload) => {
+			this.applyWatchProgressDelta(payload);
+		});
+	}
+
+	setActiveProfile(profileId: string | null, accountId: string | null = null): void {
+		this.activeProfileId = profileId;
+		this.activeAccountId = accountId;
+	}
+
+	/**
+	 * Applies an incoming per-profile WatchProgress delta immediately (`Subphase 4.2.3`)
+	 * so "Continue Watching" updates across devices without waiting for REST refreshes.
+	 */
+	applyWatchProgressDelta(raw: unknown): void {
+		if (!raw || typeof raw !== 'object') return;
+		const delta = raw as Partial<WatchProgress> & {
+			removed?: boolean;
+			account_id?: string | null;
+		};
+		if (!delta.media_id) return;
+
+		if (
+			this.activeProfileId &&
+			delta.profile_id &&
+			delta.profile_id !== this.activeProfileId &&
+			delta.profile_id !== this.activeAccountId &&
+			delta.profile_id !== 'default'
+		) {
+			return;
+		}
+
+		const mediaId = delta.media_id;
+		if (delta.removed || delta.state === 'Unplayed') {
+			this.continueWatching = this.continueWatching.filter((w) => w.media_id !== mediaId);
+			this.watchHistory = this.watchHistory.filter((w) => w.media_id !== mediaId);
+			return;
+		}
+
+		const existing = this.watchHistory.find((w) => w.media_id === mediaId);
+		const duration = delta.duration_secs ?? existing?.duration_secs ?? 0;
+		const position = delta.position_secs ?? existing?.position_secs ?? 0;
+		const nextRecord: WatchProgress = {
+			media_id: mediaId,
+			profile_id: delta.profile_id ?? existing?.profile_id ?? this.activeProfileId ?? 'default',
+			position_secs: position,
+			duration_secs: duration,
+			state: delta.state ?? existing?.state ?? 'InProgress',
+			progress_ratio:
+				delta.progress_ratio ?? (duration > 0 ? Math.min(1, Math.max(0, position / duration)) : 0),
+			play_count: delta.play_count ?? existing?.play_count ?? 0,
+			last_played_at: delta.last_played_at ?? existing?.last_played_at ?? new Date().toISOString(),
+			device_id: delta.device_id ?? existing?.device_id ?? null,
+			selected_audio_stream: delta.selected_audio_stream ?? existing?.selected_audio_stream ?? null,
+			selected_subtitle_stream:
+				delta.selected_subtitle_stream ?? existing?.selected_subtitle_stream ?? null,
+			subtitle_enabled: delta.subtitle_enabled ?? existing?.subtitle_enabled ?? false
+		};
+
+		this.watchHistory = [nextRecord, ...this.watchHistory.filter((w) => w.media_id !== mediaId)];
+		if (nextRecord.state === 'InProgress') {
+			this.continueWatching = [
+				nextRecord,
+				...this.continueWatching.filter((w) => w.media_id !== mediaId)
+			];
+		} else {
+			this.continueWatching = this.continueWatching.filter((w) => w.media_id !== mediaId);
+		}
+	}
 
 	// Derived filtered lists
 	hasActiveFilters = $derived.by(() =>

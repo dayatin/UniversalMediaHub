@@ -4,6 +4,8 @@
 
 import { streamingApi } from '../api/streaming';
 import { mediaApi } from '../api/media';
+import { wsClient } from '../api/ws';
+import { mediaStore } from './media.svelte';
 import { buildClientDeviceProfile, warmBrowserMediaProbe } from '../components/player/webCodecsProbe';
 import { toast } from './toast.svelte';
 import type {
@@ -468,8 +470,15 @@ export class PlayerStore {
 				this.status === 'buffering'
 			);
 
-			// Also update watch history catalog
-			await mediaApi.updateWatchProgress({
+			wsClient.sendPlaybackHeartbeat(
+				this.activeSession.id,
+				this.currentTime,
+				this.duration,
+				this.status === 'paused' ? 'Paused' : 'Playing'
+			);
+
+			// Also update watch history catalog and optimistic local Continue Watching state
+			const updated = await mediaApi.updateWatchProgress({
 				media_id: this.mediaId,
 				position_secs: Math.round(this.currentTime),
 				duration_secs: Math.round(this.duration),
@@ -478,6 +487,7 @@ export class PlayerStore {
 					this.selectedSubtitleTrackId >= 0 ? this.selectedSubtitleTrackId : undefined,
 				subtitle_enabled: this.selectedSubtitleTrackId >= 0
 			});
+			mediaStore.applyWatchProgressDelta(updated);
 		} catch {
 			// Non-fatal transient heartbeat error
 		}
@@ -525,12 +535,19 @@ export class PlayerStore {
 		}
 
 		if (mediaId && finalDur > 0) {
+			wsClient.sendPlaybackHeartbeat(
+				sessionId ?? mediaId,
+				finalPos,
+				finalDur,
+				'Paused'
+			);
 			try {
-				await mediaApi.updateWatchProgress({
+				const updated = await mediaApi.updateWatchProgress({
 					media_id: mediaId,
 					position_secs: Math.round(finalPos),
 					duration_secs: Math.round(finalDur)
 				});
+				mediaStore.applyWatchProgressDelta(updated);
 			} catch {
 				// Ignore
 			}

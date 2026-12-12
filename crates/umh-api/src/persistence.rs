@@ -1062,8 +1062,19 @@ impl AppState {
         }
     }
 
-    /// Persists a watch history progress entry to SQLite.
+    /// Persists a watch history progress entry to SQLite and broadcasts a profile-scoped WS delta.
     pub async fn persist_watch_progress(&self, rec: &WatchProgress) {
+        self.persist_watch_progress_for_account(rec, None).await;
+    }
+
+    /// Persists watch progress with explicit account attribution for WebSocket profile isolation.
+    pub async fn persist_watch_progress_for_account(
+        &self,
+        rec: &WatchProgress,
+        account_id: Option<&str>,
+    ) {
+        self.ws_hub
+            .publish_watch_progress(rec, account_id.map(ToString::to_string), false);
         let Some(repo) = self.catalog_repo() else {
             return;
         };
@@ -1086,8 +1097,23 @@ impl AppState {
         }
     }
 
-    /// Removes a watch progress entry from SQLite.
+    /// Removes a watch progress entry from SQLite and notifies active profile WebSocket sessions.
     pub async fn delete_watch_progress(&self, profile_id: &str, media_id: &str) {
+        let tombstone = WatchProgress {
+            media_id: media_id.to_string(),
+            profile_id: profile_id.to_string(),
+            position_secs: 0,
+            duration_secs: 0,
+            state: umh_media::PlaybackState::Unplayed,
+            progress_ratio: 0.0,
+            play_count: 0,
+            last_played_at: String::new(),
+            device_id: None,
+            selected_audio_stream: None,
+            selected_subtitle_stream: None,
+            subtitle_enabled: false,
+        };
+        self.ws_hub.publish_watch_progress(&tombstone, None, true);
         let Some(repo) = self.catalog_repo() else {
             return;
         };
