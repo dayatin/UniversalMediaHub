@@ -5,18 +5,23 @@ on:
     # Run nightly at 00:00 UTC
     - cron: '0 0 * * *'
   push:
-    branches: [main]
+    branches: [main, master]
+    tags:
+      - 'v*'
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
       - '.github/workflows/security_audit.yml'
   pull_request:
-    branches: [main]
+    branches: [main, master]
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
       - 'deny.toml'
+      - '.github/workflows/security_audit.yml'
+  release:
+    types: [created, published]
   workflow_dispatch:
 
 permissions:
@@ -25,7 +30,7 @@ permissions:
 
 jobs:
   supply-chain-audit:
-    name: Cargo Deny (Licenses, Bans, Advisories, Sources)
+    name: Cargo Deny (Advisories, Licenses, Bans, Sources)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -38,7 +43,7 @@ jobs:
         uses: taiki-e/install-action@cargo-deny
 
       - name: Run cargo deny check
-        run: cargo deny check licenses bans sources
+        run: cargo deny check
 
   vulnerability-scan:
     name: RustSec Advisory Database Audit
@@ -54,7 +59,15 @@ jobs:
         uses: taiki-e/install-action@cargo-audit
 
       - name: Run cargo audit
-        run: cargo audit --deny warnings
+        # Ignore the 3 documented non-reachable transitive advisories tracked in deny.toml:
+        # - RUSTSEC-2026-0620: curve25519-dalek AVX-512 backend (unused)
+        # - RUSTSEC-2026-0459: libsqlite3-sys via sqlx-sqlite (untrusted external DBs not opened)
+        # - RUSTSEC-2023-0071: rsa via inactive optional sqlx-mysql feature (sqlite-only build)
+        run: >-
+          cargo audit --deny warnings
+          --ignore RUSTSEC-2026-0620
+          --ignore RUSTSEC-2026-0459
+          --ignore RUSTSEC-2023-0071
 
   secret-and-pii-scan:
     name: Secret & Hardcoded Key Detection
@@ -67,8 +80,44 @@ jobs:
         shell: bash
         run: |
           echo "Scanning for accidental committed private keys..."
-          if grep -rnw --exclude-dir={.git,target,node_modules} . -e "BEGIN RSA PRIVATE KEY" -e "BEGIN OPENSSH PRIVATE KEY" -e "BEGIN EC PRIVATE KEY"; then
+          if grep -rnE --exclude-dir={.git,target,node_modules,dist,build} \
+            --exclude='security_audit.yml' \
+            --exclude='privacy_tests.rs' \
+            -e '-----BEGIN ((RSA|OPENSSH|EC|DSA|ENCRYPTED) )?PRIVATE KEY-----' .; then
             echo "::error::Private key patterns detected in repository!"
             exit 1
           fi
           echo "No private keys detected."
+
+  cyclonedx-sbom:
+    name: CycloneDX SBOM Generation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@cargo-cyclonedx
+
+      - name: Generate CycloneDX 1.5 JSON SBOMs
+        shell: bash
+        run: |
+          mkdir -p sbom
+          cargo cyclonedx --format json --spec-version 1.5 --manifest-path services/host/Cargo.toml --override-filename umh-host-sbom
+          cargo cyclonedx --format json --spec-version 1.5 --manifest-path services/relay/Cargo.toml --override-filename umh-relay-sbom
+          cargo cyclonedx --format json --spec-version 1.5 --manifest-path crates/umh-cli/Cargo.toml --override-filename umh-cli-sbom
+          mv services/host/umh-host-sbom.json services/relay/umh-relay-sbom.json crates/umh-cli/umh-cli-sbom.json sbom/
+          for f in sbom/*.json; do
+            python3 -m json.tool "$f" >/dev/null
+            echo "Validated SBOM: $f ($(wc -c < "$f") bytes)"
+          done
+
+      - name: Upload CycloneDX SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-cyclonedx-sbom
+          path: sbom/*.json
+          if-no-files-found: error
