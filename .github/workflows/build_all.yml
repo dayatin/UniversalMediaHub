@@ -64,14 +64,14 @@ jobs:
           tar -czf ../../umh-web-spa.tar.gz -C build .
           sha256sum ../../umh-web-spa.tar.gz > ../../umh-web-spa.tar.gz.sha256
       - name: Upload Embedded Web Assets (internal for Rust backends)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-web-build-internal
           path: apps/web/build/
           retention-days: 1
           if-no-files-found: error
       - name: Upload Standalone Web SPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-web-spa
           path: |
@@ -100,7 +100,7 @@ jobs:
           tar -czf ../../umh-cf-discovery-worker.tar.gz src migrations wrangler.toml package.json QUOTAS_AND_DEGRADATION.md
           sha256sum ../../umh-cf-discovery-worker.tar.gz > ../../umh-cf-discovery-worker.tar.gz.sha256
       - name: Upload Standalone Cloudflare Discovery Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-cf-discovery-worker
           path: |
@@ -132,7 +132,7 @@ jobs:
           cp target/release/umh-node staging/backend-linux/umh-node-linux-x86_64
           cp target/release/umh-relay staging/backend-linux/umh-relay-linux-x86_64
           (cd staging/backend-linux && sha256sum * > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-backend-linux-x86_64
           path: staging/backend-linux/
@@ -160,7 +160,7 @@ jobs:
           cp target/release/umh-node.exe staging/backend-windows/umh-node-windows-x86_64.exe
           cp target/release/umh-relay.exe staging/backend-windows/umh-relay-windows-x86_64.exe
           (cd staging/backend-windows && sha256sum * > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-backend-windows-x86_64
           path: staging/backend-windows/
@@ -187,7 +187,7 @@ jobs:
           cp target/release/umh-node staging/backend-macos/umh-node-macos-arm64
           cp target/release/umh-relay staging/backend-macos/umh-relay-macos-arm64
           (cd staging/backend-macos && shasum -a 256 * > SHA256SUMS.txt)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-backend-macos-arm64
           path: staging/backend-macos/
@@ -226,7 +226,7 @@ jobs:
           mkdir -p ../../staging/android-mobile
           cp build/app/outputs/flutter-apk/app-release.apk ../../staging/android-mobile/umh-mobile-universal.apk
           (cd ../../staging/android-mobile && sha256sum umh-mobile-universal.apk > umh-mobile-universal.apk.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-android-mobile-apk
           path: staging/android-mobile/
@@ -265,7 +265,7 @@ jobs:
           mkdir -p ../../staging/android-tv
           cp build/app/outputs/flutter-apk/app-release.apk ../../staging/android-tv/umh-tv-leanback.apk
           (cd ../../staging/android-tv && sha256sum umh-tv-leanback.apk > umh-tv-leanback.apk.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-android-tv-apk
           path: staging/android-tv/
@@ -300,7 +300,7 @@ jobs:
           mkdir -p ../../staging/ios
           tar -czf ../../staging/ios/umh-ios-unsigned-runner.tar.gz -C build/ios/iphoneos Runner.app
           (cd ../../staging/ios && shasum -a 256 umh-ios-unsigned-runner.tar.gz > umh-ios-unsigned-runner.tar.gz.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-ios-unsigned
           path: staging/ios/
@@ -339,7 +339,7 @@ jobs:
           if [ ! -d "$RELEASE_DIR" ]; then RELEASE_DIR="build/windows/runner/Release"; fi
           (cd "$RELEASE_DIR" && 7z a -tzip "$ROOT_DIR/staging/desktop-windows/umh-desktop-windows-x86_64.zip" *)
           (cd "$ROOT_DIR/staging/desktop-windows" && sha256sum umh-desktop-windows-x86_64.zip > umh-desktop-windows-x86_64.zip.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-desktop-windows-x86_64
           path: staging/desktop-windows/
@@ -375,7 +375,7 @@ jobs:
           mkdir -p ../../staging/desktop-linux
           tar -czf ../../staging/desktop-linux/umh-desktop-linux-x86_64.tar.gz -C build/linux/x64/release/bundle .
           (cd ../../staging/desktop-linux && sha256sum umh-desktop-linux-x86_64.tar.gz > umh-desktop-linux-x86_64.tar.gz.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-desktop-linux-x86_64
           path: staging/desktop-linux/
@@ -407,7 +407,7 @@ jobs:
           mkdir -p ../../staging/desktop-macos
           tar -czf ../../staging/desktop-macos/umh-desktop-macos.tar.gz -C build/macos/Build/Products/Release .
           (cd ../../staging/desktop-macos && shasum -a 256 umh-desktop-macos.tar.gz > umh-desktop-macos.tar.gz.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: umh-desktop-macos
           path: staging/desktop-macos/
