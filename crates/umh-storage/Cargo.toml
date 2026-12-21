@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 umh-core = { workspace = true }
+umh-crypto = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

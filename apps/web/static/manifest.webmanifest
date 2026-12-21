@@ -1,0 +1,20 @@
+{
+  "name": "Universal Media Hub",
+  "short_name": "UMH",
+  "description": "Personal Universal Device Mesh, Media Streaming & Remote File Hub",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "orientation": "any",
+  "categories": ["entertainment", "multimedia", "utilities"],
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

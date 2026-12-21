@@ -28,6 +28,11 @@ class StorageScreen extends ConsumerWidget {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
+                  const UmhDeviceMeshPanel(
+                    accentColor: AppTheme.accent,
+                    surfaceColor: AppTheme.surface,
+                  ),
+                  const SizedBox(height: 16),
                   // Global Capacity Card
                   if (storageState.telemetry != null) ...[
                     _TelemetryCard(telemetry: storageState.telemetry!),

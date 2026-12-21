@@ -782,7 +782,10 @@ pub async fn get_audit_logs(
     let start_seq = params.start_seq.unwrap_or(0);
     let limit = params.limit.unwrap_or(50).clamp(1, 200);
 
-    let lock = state.audit_chain.read().expect("audit chain lock poisoned");
+    let lock = state
+        .audit_chain
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let all_records = lock.records();
 
     let filtered: Vec<AuditRecord> = all_records
@@ -800,7 +803,10 @@ pub async fn verify_audit_logs(
     State(state): State<AppState>,
     _admin: RequireAdmin,
 ) -> Result<Json<AuditChainVerificationResult>, ApiErrorResponse> {
-    let lock = state.audit_chain.read().expect("audit chain lock poisoned");
+    let lock = state
+        .audit_chain
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = lock.verify();
     Ok(Json(result))
 }
@@ -811,7 +817,10 @@ pub async fn export_audit_logs(
     super_admin: RequireSuperAdmin,
 ) -> Result<Json<AuditExportResponse>, ApiErrorResponse> {
     let (records, head_hash) = {
-        let lock = state.audit_chain.read().expect("audit chain lock poisoned");
+        let lock = state
+            .audit_chain
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         (lock.records().to_vec(), lock.head_hash())
     };
 
@@ -1487,7 +1496,10 @@ pub async fn search_audit_logs(
     _admin: RequireAdmin,
     Query(params): Query<SearchAuditLogsQuery>,
 ) -> Result<axum::response::Response, ApiErrorResponse> {
-    let lock = state.audit_chain.read().expect("audit chain lock poisoned");
+    let lock = state
+        .audit_chain
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let raw_records = lock.records();
 
     // Convert umh_crypto::audit::AuditRecord into umh_core::diagnostics::DiagnosticAuditRecord
@@ -1536,11 +1548,12 @@ pub async fn search_audit_logs(
     if let Some(ref fmt) = params.format {
         if fmt.eq_ignore_ascii_case("csv") {
             let csv_str = state.diagnostics.export_audit_csv(&query_result.records);
-            return Ok(axum::response::Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "text/csv; charset=utf-8")
-                .body(axum::body::Body::from(csv_str))
-                .unwrap());
+            return Ok((
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+                csv_str,
+            )
+                .into_response());
         }
     }
 

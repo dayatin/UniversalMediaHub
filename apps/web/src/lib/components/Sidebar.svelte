@@ -25,6 +25,12 @@
 			icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z'
 		},
 		{
+			id: 'mesh',
+			label: 'Device Mesh',
+			badge: 'P2P',
+			icon: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4'
+		},
+		{
 			id: 'storage',
 			label: 'Storage Studio',
 			badge: 'VFS',

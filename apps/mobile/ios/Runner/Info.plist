@@ -17,6 +17,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Universal Media Hub uses your camera to scan device pairing QR codes.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Universal Media Hub accesses your photo library to perform incremental BLAKE3 camera-roll backup to your authorized Hub or personal device mesh.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

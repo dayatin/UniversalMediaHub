@@ -1158,7 +1158,9 @@ fn stream_host_range(path: PathBuf, start: u64, length: u64) -> Body {
                 }
                 file_opt = Some(f);
             }
-            let f = file_opt.as_mut().unwrap();
+            let Some(f) = file_opt.as_mut() else {
+                return Ok(None);
+            };
             let to_read = remaining.min(CHUNK as u64) as usize;
             let mut buf = vec![0u8; to_read];
             let n = f.read(&mut buf).await?;

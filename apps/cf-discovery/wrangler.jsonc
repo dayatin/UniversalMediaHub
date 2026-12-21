@@ -19,7 +19,8 @@
 	"vars": {
 		"MAX_RECORD_TTL_SECS": "2592000",
 		"DEFAULT_RECORD_TTL_SECS": "604800",
-		"REPLAY_WINDOW_MS": "300000"
+		"REPLAY_WINDOW_MS": "300000",
+		"DAILY_REQUEST_BUDGET": "80000"
 	},
 	"kv_namespaces": [
 		{
@@ -27,4 +28,8 @@
 			"id": "00000000000000000000000000000000"
 		}
 	]
+	// Optional D1 & Durable Objects bindings (uncomment when provisioned):
+	// "d1_databases": [{ "binding": "MESH_DB", "database_name": "umh-mesh", "database_id": "<id>" }],
+	// "durable_objects": { "bindings": [{ "name": "SIGNALING_ROOM", "class_name": "MeshSignalingRoom" }] },
+	// "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MeshSignalingRoom"] }]
 }

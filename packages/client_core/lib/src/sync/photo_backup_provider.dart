@@ -68,6 +68,209 @@ class MethodChannelBackgroundBackupScheduler implements BackgroundBackupSchedule
   Future<bool> cancelPeriodicBackup() => _invokeBool('cancelPeriodicBackup');
 }
 
+/// Metadata for a photo or video discovered via Android MediaStore or iOS PhotoKit.
+class NativeMediaAsset {
+  final String id;
+  final String name;
+  final String contentUri;
+  final String mimeType;
+  final int sizeBytes;
+  final int modifiedEpochMs;
+  final String relativePath;
+
+  const NativeMediaAsset({
+    required this.id,
+    required this.name,
+    required this.contentUri,
+    required this.mimeType,
+    required this.sizeBytes,
+    required this.modifiedEpochMs,
+    this.relativePath = '',
+  });
+
+  factory NativeMediaAsset.fromMap(Map<dynamic, dynamic> map) {
+    return NativeMediaAsset(
+      id: (map['id'] ?? '').toString(),
+      name: (map['name'] ?? 'unnamed').toString(),
+      contentUri: (map['contentUri'] ?? '').toString(),
+      mimeType: (map['mimeType'] ?? 'application/octet-stream').toString(),
+      sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+      modifiedEpochMs: (map['modifiedEpochMs'] as num?)?.toInt() ?? 0,
+      relativePath: (map['relativePath'] ?? '').toString(),
+    );
+  }
+}
+
+/// Result of an OS folder authorization picker (Android SAF or iOS UIDocumentPicker).
+class SafFolderSelection {
+  final String uri;
+  final String displayName;
+
+  const SafFolderSelection({required this.uri, required this.displayName});
+}
+
+/// Honest runtime declaration of platform background execution constraints.
+class NativeBackgroundCapabilities {
+  final String platform;
+  final String scheduler;
+  final int minPeriodicIntervalMinutes;
+  final bool discretionaryOsScheduling;
+  final bool supportsAlwaysOnServer;
+  final bool supportsSafFolders;
+  final String notes;
+
+  const NativeBackgroundCapabilities({
+    required this.platform,
+    required this.scheduler,
+    required this.minPeriodicIntervalMinutes,
+    required this.discretionaryOsScheduling,
+    required this.supportsAlwaysOnServer,
+    required this.supportsSafFolders,
+    required this.notes,
+  });
+
+  factory NativeBackgroundCapabilities.fromMap(Map<dynamic, dynamic> map) {
+    return NativeBackgroundCapabilities(
+      platform: (map['platform'] ?? 'unknown').toString(),
+      scheduler: (map['scheduler'] ?? 'none').toString(),
+      minPeriodicIntervalMinutes:
+          (map['minPeriodicIntervalMinutes'] as num?)?.toInt() ?? 15,
+      discretionaryOsScheduling: (map['discretionaryOsScheduling'] as bool?) ?? true,
+      supportsAlwaysOnServer: (map['supportsAlwaysOnServer'] as bool?) ?? false,
+      supportsSafFolders: (map['supportsSafFolders'] as bool?) ?? false,
+      notes: (map['notes'] ?? '').toString(),
+    );
+  }
+}
+
+/// Native media scanner & OS folder bridge backed by:
+/// - Android: `MediaStore` + `ACTION_OPEN_DOCUMENT_TREE` (SAF) + `WorkManager`
+/// - iOS: `PHAsset` (PhotoKit) + `UIDocumentPickerViewController` + `BGProcessingTask`
+abstract class NativeMediaScanner {
+  Future<List<NativeMediaAsset>> scanCameraRoll({
+    int sinceEpochMs = 0,
+    int limit = 100,
+  });
+
+  Future<Uint8List?> readMediaAssetBytes(
+    String contentUri, {
+    int maxBytes = 128 * 1024 * 1024,
+  });
+
+  Future<bool> configureSyncCredentials({
+    required String hubUrl,
+    String? authToken,
+    String? targetRootId,
+  });
+
+  Future<SafFolderSelection?> pickSafDirectory();
+
+  Future<NativeBackgroundCapabilities?> getBackgroundCapabilities();
+}
+
+/// MethodChannel implementation of [NativeMediaScanner] sharing `com.umh.mobile/background_backup`.
+class MethodChannelNativeMediaScanner implements NativeMediaScanner {
+  static const MethodChannel _channel =
+      MethodChannel('com.umh.mobile/background_backup');
+
+  @override
+  Future<List<NativeMediaAsset>> scanCameraRoll({
+    int sinceEpochMs = 0,
+    int limit = 100,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>('scanCameraRoll', {
+        'sinceEpochMs': sinceEpochMs,
+        'limit': limit,
+      });
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map(NativeMediaAsset.fromMap)
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const [];
+    } on PlatformException {
+      return const [];
+    }
+  }
+
+  @override
+  Future<Uint8List?> readMediaAssetBytes(
+    String contentUri, {
+    int maxBytes = 128 * 1024 * 1024,
+  }) async {
+    try {
+      return await _channel.invokeMethod<Uint8List>('readMediaAssetBytes', {
+        'contentUri': contentUri,
+        'maxBytes': maxBytes,
+      });
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> configureSyncCredentials({
+    required String hubUrl,
+    String? authToken,
+    String? targetRootId,
+  }) async {
+    try {
+      final result = await _channel.invokeMethod<dynamic>(
+        'configureSyncCredentials',
+        {
+          'hubUrl': hubUrl,
+          'authToken': authToken,
+          'targetRootId': targetRootId,
+        },
+      );
+      return result is bool ? result : true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<SafFolderSelection?> pickSafDirectory() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'pickSafDirectory',
+      );
+      if (raw == null) return null;
+      final uri = (raw['uri'] ?? '').toString();
+      if (uri.isEmpty) return null;
+      return SafFolderSelection(
+        uri: uri,
+        displayName: (raw['displayName'] ?? 'Selected Folder').toString(),
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  @override
+  Future<NativeBackgroundCapabilities?> getBackgroundCapabilities() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getBackgroundCapabilities',
+      );
+      if (raw == null) return null;
+      return NativeBackgroundCapabilities.fromMap(raw);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+}
+
 class CameraRollBackupItem {
   final String name;
   final Uint8List bytes;
@@ -138,9 +341,128 @@ class PhotoBackupState {
 
 class PhotoBackupNotifier extends Notifier<PhotoBackupState> {
   BackgroundBackupScheduler get _scheduler => ref.read(backgroundBackupSchedulerProvider);
+  NativeMediaScanner get _scanner => ref.read(nativeMediaScannerProvider);
 
   @override
   PhotoBackupState build() => const PhotoBackupState();
+
+  /// Syncs the active Hub URL and auth token into Android WorkManager / iOS Keychain
+  /// so background camera-roll workers can authenticate when woken by the OS.
+  Future<bool> syncBackgroundCredentials({
+    required String hubUrl,
+    String? authToken,
+  }) {
+    return _scanner.configureSyncCredentials(
+      hubUrl: hubUrl,
+      authToken: authToken,
+      targetRootId: state.targetRootId,
+    );
+  }
+
+  /// Queries honest platform background capabilities (WorkManager vs BGProcessingTask).
+  Future<NativeBackgroundCapabilities?> queryBackgroundCapabilities() {
+    return _scanner.getBackgroundCapabilities();
+  }
+
+  /// Scans native Android `MediaStore` / iOS `PHAsset` for newly modified items since
+  /// `lastSyncAt`, reads each asset lazily one at a time, deduplicates via BLAKE3 against
+  /// `/api/v1/sync/manifest`, and uploads new items through the chunked upload API.
+  Future<bool> scanAndBackupNativeCameraRoll({int limit = 100}) async {
+    if (!state.enabled) {
+      state = state.copyWith(statusMessage: 'Enable Photo Auto-Backup first');
+      return false;
+    }
+
+    state = state.copyWith(
+      isSyncing: true,
+      statusMessage: 'Scanning device camera roll...',
+    );
+
+    final sinceMs = state.lastSyncAt?.millisecondsSinceEpoch ?? 0;
+    final assets = await _scanner.scanCameraRoll(
+      sinceEpochMs: sinceMs,
+      limit: limit,
+    );
+    if (assets.isEmpty) {
+      state = state.copyWith(
+        isSyncing: false,
+        lastSyncAt: DateTime.now(),
+        statusMessage: 'Camera roll is up to date',
+      );
+      return true;
+    }
+
+    final api = ref.read(apiClientProvider);
+    final knownHashes = await refreshRemoteKnownHashes();
+    var completed = 0;
+    var deduped = 0;
+    var failed = 0;
+
+    for (final asset in assets) {
+      final bytes = await _scanner.readMediaAssetBytes(asset.contentUri);
+      if (bytes == null) {
+        failed++;
+        continue;
+      }
+
+      final digestHex = blake3Hex(bytes).toLowerCase();
+      if (knownHashes.contains(digestHex)) {
+        deduped++;
+        completed++;
+        continue;
+      }
+
+      try {
+        final upload = await api.initUploadSession(
+          rootId: state.targetRootId,
+          path: '/MobileBackup/${asset.name}',
+          totalSizeBytes: bytes.length,
+          expectedBlake3: digestHex,
+        );
+        final chunkSize = max(1, upload.chunkSizeBytes);
+        var chunkIndex = 0;
+        for (var offset = 0; offset < bytes.length; offset += chunkSize) {
+          final end = min(offset + chunkSize, bytes.length);
+          final slice = Uint8List.sublistView(bytes, offset, end);
+          await api.uploadChunk(
+            uploadId: upload.uploadId,
+            chunkIndex: chunkIndex++,
+            offset: offset,
+            bytes: slice,
+          );
+        }
+        if (bytes.isEmpty) {
+          await api.uploadChunk(
+            uploadId: upload.uploadId,
+            chunkIndex: 0,
+            offset: 0,
+            bytes: bytes,
+          );
+        }
+        final commit = await api.commitUploadSession(upload.uploadId);
+        knownHashes.add((commit.blake3Hex ?? digestHex).toLowerCase());
+        completed++;
+      } catch (_) {
+        failed++;
+      }
+    }
+
+    final uploadedNow = completed - deduped;
+    state = state.copyWith(
+      isSyncing: false,
+      queuedCount: failed,
+      uploadedCount: state.uploadedCount + uploadedNow,
+      deduplicatedCount: state.deduplicatedCount + deduped,
+      knownBlake3Hashes: Set<String>.unmodifiable(knownHashes),
+      lastSyncAt: DateTime.now(),
+      statusMessage: failed == 0
+          ? (deduped > 0
+              ? 'Camera roll backed up ($uploadedNow new, $deduped deduplicated via BLAKE3)'
+              : 'Camera roll backed up ($uploadedNow new)')
+          : '$failed camera-roll item(s) waiting for retry',
+    );
+    return failed == 0;
+  }
 
   void setEnabled(bool enabled) {
     state = state.copyWith(

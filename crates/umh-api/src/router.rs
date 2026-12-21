@@ -5,7 +5,7 @@
 use crate::middleware::error::ApiErrorResponse;
 use crate::routes::{
     admin, ai, auth, casting, collections, docs, federation, files, health, media, metrics,
-    pairing, photos_ops, relay, remote_access, shares, storage, streaming, sync, system,
+    network, pairing, photos_ops, relay, remote_access, shares, storage, streaming, sync, system,
 };
 use crate::state::AppState;
 use axum::http::{header, Method};
@@ -146,6 +146,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(ai::router())
         .merge(pairing::router())
         .merge(casting::router())
+        .merge(network::router())
         .merge(metrics::router())
         .nest(
             "/admin",

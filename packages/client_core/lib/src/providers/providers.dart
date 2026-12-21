@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../api/api_client.dart';
 import '../cache/cache_repository.dart';
 import '../cache/drift_offline_cache.dart';
+import '../files/system_file_bridge.dart';
 import '../os/desktop_window_tray.dart';
 import '../playback/bridges/media_kit_bridge.dart';
 import '../playback/playback_engine.dart';
@@ -9,6 +10,7 @@ import '../sync/desktop_folder_sync.dart';
 import '../sync/download_manager.dart';
 import '../sync/offline_provider.dart';
 import '../sync/photo_backup_provider.dart';
+import '../sync/unified_transfer_engine.dart';
 import 'auth_provider.dart';
 import 'storage_provider.dart';
 import 'media_provider.dart';
@@ -82,6 +84,14 @@ final backgroundBackupSchedulerProvider = Provider<BackgroundBackupScheduler>((r
   return MethodChannelBackgroundBackupScheduler();
 });
 
+final nativeMediaScannerProvider = Provider<NativeMediaScanner>((ref) {
+  return MethodChannelNativeMediaScanner();
+});
+
+final osFilePickerProvider = Provider<OsFilePicker>((ref) {
+  return const SystemOsFilePicker();
+});
+
 final photoBackupProvider =
     NotifierProvider<PhotoBackupNotifier, PhotoBackupState>(
   PhotoBackupNotifier.new,
@@ -91,3 +101,9 @@ final folderSyncProvider =
     NotifierProvider<DesktopFolderSyncNotifier, DesktopFolderSyncState>(
   DesktopFolderSyncNotifier.new,
 );
+
+final unifiedTransferEngineProvider = Provider<UnifiedTransferEngine>((ref) {
+  final engine = UnifiedTransferEngine(apiClient: ref.read(apiClientProvider));
+  ref.onDispose(engine.dispose);
+  return engine;
+});

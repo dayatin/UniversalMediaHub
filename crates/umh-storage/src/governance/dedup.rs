@@ -251,7 +251,10 @@ impl DeduplicationEngine {
 
         // Phase 1: Check sparse sample index
         let candidate_match = {
-            let sparse = self.sparse_index.read().unwrap();
+            let sparse = self
+                .sparse_index
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sparse.get(&sparse_hash).cloned()
         };
 
@@ -271,7 +274,10 @@ impl DeduplicationEngine {
 
                     // Update CAS blob registry reference count
                     {
-                        let mut registry = self.blob_registry.write().unwrap();
+                        let mut registry = self
+                            .blob_registry
+                            .write()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if let Some(record) = registry.get_mut(&full_hash_new) {
                             record.reference_count += 1;
                         } else {
@@ -306,13 +312,19 @@ impl DeduplicationEngine {
 
         // Unique file: register in sparse index and blob registry
         {
-            let mut sparse = self.sparse_index.write().unwrap();
+            let mut sparse = self
+                .sparse_index
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             sparse.insert(sparse_hash, (file_path.to_path_buf(), size));
         }
 
         let full_hash = Self::compute_full_blake3_hash(file_path)?;
         {
-            let mut registry = self.blob_registry.write().unwrap();
+            let mut registry = self
+                .blob_registry
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             registry
                 .entry(full_hash.clone())
                 .or_insert_with(|| ContentBlobRecord {
@@ -352,7 +364,10 @@ impl DeduplicationEngine {
     /// Computes overall deduplication statistics across the registry.
     #[must_use]
     pub fn get_statistics(&self) -> DedupStatistics {
-        let registry = self.blob_registry.read().unwrap();
+        let registry = self
+            .blob_registry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut total_scanned_files = 0;
         let mut duplicate_files_count = 0;
         let mut duplicate_clusters_count = 0;

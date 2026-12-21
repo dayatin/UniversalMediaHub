@@ -8,7 +8,7 @@ import {
 
 describe('Runtime Version & Deployment Mode Hygiene', () => {
 	it('formats version badge from package metadata without stale v0.1.0 fallback', () => {
-		expect(getPackageVersionTag()).toBe('v1.0.0');
+		expect(getPackageVersionTag()).toBe('v2.0.0');
 		expect(formatVersionTag('1.0.0')).toBe('v1.0.0');
 		expect(formatVersionTag('v1.2.3')).toBe('v1.2.3');
 		expect(resolveDisplayVersion(null, '1.0.0')).toBe('v1.0.0');

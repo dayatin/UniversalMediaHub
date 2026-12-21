@@ -276,7 +276,10 @@ impl MediaScanner {
 
         let mut to_probe = Vec::new();
         {
-            let cache = self.fingerprint_cache.read().unwrap();
+            let cache = self
+                .fingerprint_cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for candidate in candidates {
                 if incremental {
                     if let Some(cached) = cache.get(&candidate.file_path) {
@@ -424,7 +427,10 @@ impl MediaScanner {
 
             // Update incremental fingerprint cache
             {
-                let mut cache = self.fingerprint_cache.write().unwrap();
+                let mut cache = self
+                    .fingerprint_cache
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 cache.insert(
                     candidate.file_path.clone(),
                     FileFingerprint {

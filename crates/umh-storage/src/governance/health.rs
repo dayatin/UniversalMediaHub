@@ -103,7 +103,10 @@ impl DriveHealthMonitor {
 
     /// Records an I/O error on a storage root volume.
     pub fn record_io_error(&self, root_id: &str) {
-        let mut map = self.io_errors.write().unwrap();
+        let mut map = self
+            .io_errors
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let counter = map.entry(root_id.to_string()).or_insert(0);
         *counter += 1;
         warn!(root = %root_id, total_errors = *counter, "I/O ERROR RECORDED ON STORAGE VOLUME");
@@ -111,7 +114,10 @@ impl DriveHealthMonitor {
 
     /// Records a space capacity sample and updates consumption velocity.
     pub fn record_space_sample(&self, root_id: &str, free_bytes: u64, now_sec: u64) {
-        let mut map = self.velocity_samples.write().unwrap();
+        let mut map = self
+            .velocity_samples
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let samples = map.entry(root_id.to_string()).or_default();
 
         samples.push(SpaceVelocitySample {
@@ -131,14 +137,18 @@ impl DriveHealthMonitor {
         root_id: &str,
         current_free_bytes: u64,
     ) -> (f64, Option<f64>) {
-        let map = self.velocity_samples.read().unwrap();
+        let map = self
+            .velocity_samples
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let samples = match map.get(root_id) {
             Some(s) if s.len() >= 2 => s,
             _ => return (0.0, None),
         };
 
-        let oldest = samples.first().unwrap();
-        let newest = samples.last().unwrap();
+        let (Some(oldest), Some(newest)) = (samples.first(), samples.last()) else {
+            return (0.0, None);
+        };
 
         if newest.sampled_at_sec <= oldest.sampled_at_sec {
             return (0.0, None);
@@ -248,7 +258,10 @@ impl DriveHealthMonitor {
     /// Gets current I/O error count for a root.
     #[must_use]
     pub fn get_io_error_count(&self, root_id: &str) -> u64 {
-        let map = self.io_errors.read().unwrap();
+        let map = self
+            .io_errors
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(root_id).copied().unwrap_or(0)
     }
 }

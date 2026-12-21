@@ -16,6 +16,7 @@ pub mod files;
 pub mod health;
 pub mod media;
 pub mod metrics;
+pub mod network;
 pub mod pairing;
 pub mod photos_ops;
 pub mod relay;

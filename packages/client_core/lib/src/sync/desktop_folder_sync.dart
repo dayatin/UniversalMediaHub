@@ -63,6 +63,7 @@ class DesktopFolderSyncState {
   final List<SelectiveFolderPair> pairs;
   final bool isSyncing;
   final bool autoSyncEnabled;
+  final int activeWatcherCount;
   final String statusMessage;
   final String? errorMessage;
   final SyncRunSummary? lastSummary;
@@ -73,6 +74,7 @@ class DesktopFolderSyncState {
     this.pairs = const [],
     this.isSyncing = false,
     this.autoSyncEnabled = true,
+    this.activeWatcherCount = 0,
     this.statusMessage = 'No synced folders configured',
     this.errorMessage,
     this.lastSummary,
@@ -84,6 +86,7 @@ class DesktopFolderSyncState {
     List<SelectiveFolderPair>? pairs,
     bool? isSyncing,
     bool? autoSyncEnabled,
+    int? activeWatcherCount,
     String? statusMessage,
     String? errorMessage,
     SyncRunSummary? lastSummary,
@@ -95,6 +98,7 @@ class DesktopFolderSyncState {
       pairs: pairs ?? this.pairs,
       isSyncing: isSyncing ?? this.isSyncing,
       autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
+      activeWatcherCount: activeWatcherCount ?? this.activeWatcherCount,
       statusMessage: statusMessage ?? this.statusMessage,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       lastSummary: lastSummary ?? this.lastSummary,
@@ -103,10 +107,14 @@ class DesktopFolderSyncState {
   }
 }
 
-/// Cross-device Desktop BLAKE3 delta folder sync notifier with conflict-safe `.umh-versions` snapshots.
+/// Cross-device Desktop BLAKE3 delta folder sync notifier with conflict-safe `.umh-versions` snapshots
+/// and live `Directory.watch` debounced auto-sync triggers.
 class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
   SelectiveSyncCoordinator? _coordinator;
   final Map<String, Map<String, String>> _baselineJournal = {}; // pairId -> (relPath -> blake3)
+  final Map<String, StreamSubscription<FileSystemEvent>> _watchers = {};
+  final Map<String, Timer> _debounceTimers = {};
+  Duration watchDebounceDuration = const Duration(milliseconds: 1200);
 
   ApiClient get _apiClient => ref.read(apiClientProvider);
 
@@ -127,10 +135,67 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
   @override
   DesktopFolderSyncState build() {
     ref.onDispose(() {
+      _stopAllWatchers();
       _coordinator?.dispose();
       _coordinator = null;
     });
     return const DesktopFolderSyncState();
+  }
+
+  /// Starts a live recursive `Directory.watch` subscription for [pairId] that triggers
+  /// a debounced [syncPairNow] whenever non-reserved files change on disk.
+  bool startWatchingPair(String pairId) {
+    final idx = state.pairs.indexWhere((p) => p.pairId == pairId);
+    if (idx < 0) return false;
+    final pair = state.pairs[idx];
+    if (!pair.enabled || !state.autoSyncEnabled) return false;
+    if (_watchers.containsKey(pairId)) return true;
+
+    final dir = Directory(pair.localDirectoryPath);
+    if (!dir.existsSync()) return false;
+
+    try {
+      final sub = dir.watch(recursive: true).listen((event) {
+        final relOs = p.relative(event.path, from: dir.path);
+        final relPosix = '/${p.split(relOs).join('/')}';
+        if (_isReservedSyncName(relPosix)) return;
+        _scheduleDebouncedSync(pairId);
+      });
+      _watchers[pairId] = sub;
+      state = state.copyWith(activeWatcherCount: _watchers.length);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void stopWatchingPair(String pairId) {
+    _debounceTimers.remove(pairId)?.cancel();
+    final sub = _watchers.remove(pairId);
+    if (sub != null) {
+      unawaited(sub.cancel());
+      state = state.copyWith(activeWatcherCount: _watchers.length);
+    }
+  }
+
+  void _stopAllWatchers() {
+    for (final timer in _debounceTimers.values) {
+      timer.cancel();
+    }
+    _debounceTimers.clear();
+    for (final sub in _watchers.values) {
+      unawaited(sub.cancel());
+    }
+    _watchers.clear();
+  }
+
+  void _scheduleDebouncedSync(String pairId) {
+    _debounceTimers[pairId]?.cancel();
+    _debounceTimers[pairId] = Timer(watchDebounceDuration, () {
+      _debounceTimers.remove(pairId);
+      if (!state.autoSyncEnabled || state.isSyncing) return;
+      unawaited(syncPairNow(pairId));
+    });
   }
 
   void setDeviceId(String deviceId) {
@@ -140,12 +205,23 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
   }
 
   void setAutoSyncEnabled(bool enabled) {
+    if (!enabled) {
+      _stopAllWatchers();
+    }
     state = state.copyWith(
       autoSyncEnabled: enabled,
+      activeWatcherCount: _watchers.length,
       statusMessage: enabled
           ? 'Automatic BLAKE3 delta sync active'
           : 'Automatic folder sync paused',
     );
+    if (enabled) {
+      for (final pair in state.pairs) {
+        if (pair.enabled) {
+          startWatchingPair(pair.pairId);
+        }
+      }
+    }
   }
 
   SelectiveFolderPair addFolderPair({
@@ -153,6 +229,7 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
     required String remoteRootId,
     String remoteVirtualPath = '/',
     int syncIntervalSeconds = 60,
+    bool watchLive = false,
   }) {
     final normalizedVfs = _normalizeVfsPrefix(remoteVirtualPath);
     final pairId = 'pair_${DateTime.now().microsecondsSinceEpoch}';
@@ -172,10 +249,14 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
       clearError: true,
       statusMessage: '${updated.length} folder pair(s) configured',
     );
+    if (watchLive && state.autoSyncEnabled) {
+      startWatchingPair(pairId);
+    }
     return pair;
   }
 
   void removeFolderPair(String pairId) {
+    stopWatchingPair(pairId);
     _ensureCoordinator().removePair(pairId);
     _baselineJournal.remove(pairId);
     final updated = state.pairs.where((pair) => pair.pairId != pairId).toList();
@@ -184,6 +265,7 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
     state = state.copyWith(
       pairs: updated,
       conflicts: remainingConflicts,
+      activeWatcherCount: _watchers.length,
       statusMessage: updated.isEmpty
           ? 'No synced folders configured'
           : '${updated.length} folder pair(s) configured',
@@ -199,6 +281,9 @@ class DesktopFolderSyncNotifier extends Notifier<DesktopFolderSyncState> {
       return next;
     }).toList();
     state = state.copyWith(pairs: updated);
+    if (!enabled) {
+      stopWatchingPair(pairId);
+    }
   }
 
   /// Lists preserved `.umh-versions` snapshots inside [localDirectoryPath].

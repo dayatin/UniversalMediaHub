@@ -7,7 +7,91 @@
  * Zero media bytes, credentials, or user filenames ever traverse this Worker.
  */
 
+import { MeshSignalingRoom } from './signaling_room';
+
+export { MeshSignalingRoom };
+
 const MAX_BODY_BYTES = 8192;
+const DEFAULT_DAILY_REQUEST_BUDGET = 80_000; // 20% safety buffer below 100k Free-Tier cap
+
+export interface DiscoveryEnv extends Env {
+	MESH_DB?: D1Database;
+	SIGNALING_ROOM?: DurableObjectNamespace;
+	DAILY_REQUEST_BUDGET?: string;
+}
+
+export interface MeshDeviceRegisterBody {
+	device_id: string;
+	public_key_hex: string;
+	visual_fingerprint?: string;
+	node_name: string;
+	platform: string;
+	endpoints: DiscoveryEndpoints;
+	timestamp_ms: number;
+	signature_hex: string;
+}
+
+export interface MeshDeviceRevokeBody {
+	device_id: string;
+	public_key_hex: string;
+	timestamp_ms: number;
+	signature_hex: string;
+}
+
+export interface MeshCursorUpdateBody {
+	device_id: string;
+	public_key_hex: string;
+	source_id: string;
+	last_event_seq: number;
+	root_digest_hex: string;
+	timestamp_ms: number;
+	signature_hex: string;
+}
+
+const dailyQuotaCounters = new Map<string, number>();
+
+function utcDayKey(nowMs = Date.now()): string {
+	return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function secondsUntilNextUtcDay(nowMs = Date.now()): number {
+	const d = new Date(nowMs);
+	const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0);
+	return Math.max(60, Math.ceil((next - nowMs) / 1000));
+}
+
+export function resetDailyQuotaCountersForTest(): void {
+	dailyQuotaCounters.clear();
+}
+
+export function buildMeshDeviceSigningMessage(params: {
+	action: 'register_device' | 'revoke_device';
+	deviceId: string;
+	publicKeyHex: string;
+	timestampMs: number;
+}): string {
+	return ['umh-mesh-v1', params.action, params.deviceId, params.publicKeyHex, String(params.timestampMs)].join('\n');
+}
+
+export function buildMeshCursorSigningMessage(params: {
+	deviceId: string;
+	publicKeyHex: string;
+	sourceId: string;
+	lastEventSeq: number;
+	rootDigestHex: string;
+	timestampMs: number;
+}): string {
+	return [
+		'umh-mesh-v1',
+		'cursor',
+		params.deviceId,
+		params.publicKeyHex,
+		params.sourceId,
+		String(params.lastEventSeq),
+		params.rootDigestHex,
+		String(params.timestampMs)
+	].join('\n');
+}
 const DEFAULT_TTL_SECS = 604800; // 7 days
 const MIN_TTL_SECS = 60;
 const MAX_TTL_SECS = 2592000; // 30 days
@@ -286,13 +370,66 @@ function checkTimestampWindow(timestampMs: unknown, env: Env): boolean {
 }
 
 export default {
-	async fetch(request: Request, env: Env): Promise<Response> {
+	async fetch(request: Request, env: DiscoveryEnv): Promise<Response> {
 		const corsHeaders = buildCorsHeaders(request, env);
 		const url = new URL(request.url);
 		const path = url.pathname.replace(/\/+$/, '') || '/';
 
 		if (request.method === 'OPTIONS') {
 			return new Response(null, { status: 204, headers: corsHeaders });
+		}
+
+		// Quota budget guardrail (excludes /health and /quota introspection)
+		const configuredBudget = Number(env.DAILY_REQUEST_BUDGET);
+		const dailyBudget =
+			Number.isFinite(configuredBudget) && configuredBudget > 0
+				? Math.trunc(configuredBudget)
+				: DEFAULT_DAILY_REQUEST_BUDGET;
+		const dayKey = utcDayKey();
+		const usedBefore = dailyQuotaCounters.get(dayKey) ?? 0;
+
+		if (request.method === 'GET' && path === '/quota') {
+			return jsonResponse(
+				{
+					day_utc: dayKey,
+					daily_budget: dailyBudget,
+					requests_used: usedBefore,
+					requests_remaining: Math.max(0, dailyBudget - usedBefore),
+					free_tier_daily_cap: 100_000,
+					d1_bound: Boolean(env.MESH_DB),
+					signaling_do_bound: Boolean(env.SIGNALING_ROOM),
+					media_bytes_proxied: 0,
+					offline_fallback: 'Direct LAN, Tailscale/WireGuard overlay, or self-hosted umh-relay'
+				},
+				200,
+				corsHeaders
+			);
+		}
+
+		if (path !== '/health') {
+			if (usedBefore >= dailyBudget) {
+				const retryAfter = secondsUntilNextUtcDay();
+				return new Response(
+					JSON.stringify({
+						error: {
+							code: 'DAILY_QUOTA_EXCEEDED',
+							message: `Daily cloud coordination budget (${dailyBudget}) exhausted.`,
+							retry_after_secs: retryAfter,
+							offline_fallback:
+								'Pause cloud polling and continue over Direct LAN, Tailscale/WireGuard, or self-hosted umh-relay.'
+						}
+					}),
+					{
+						status: 429,
+						headers: {
+							'Content-Type': 'application/json; charset=utf-8',
+							'Retry-After': String(retryAfter),
+							...corsHeaders
+						}
+					}
+				);
+			}
+			dailyQuotaCounters.set(dayKey, usedBefore + 1);
 		}
 
 		try {
@@ -438,6 +575,206 @@ export default {
 				await env.DISCOVERY_KV.delete(kvKey);
 				console.log(JSON.stringify({ event: 'hub_revoked', code: normalizedCode }));
 				return jsonResponse({ revoked: true, code: normalizedCode }, 200, corsHeaders);
+			}
+
+			// --- Stage 3.1.1: D1 Zero-Knowledge Device Registry, Revocation & Metadata Cursors ---
+			if (request.method === 'POST' && path === '/mesh/devices/register') {
+				if (!env.MESH_DB) {
+					return errorResponse(
+						501,
+						'D1_NOT_BOUND',
+						'MESH_DB D1 binding is not configured on this Worker; continue with KV /register or direct LAN/overlay.',
+						corsHeaders
+					);
+				}
+				const parsed = await readBoundedJson<MeshDeviceRegisterBody>(request);
+				if (!parsed.ok) {
+					return errorResponse(parsed.status, parsed.code, parsed.message, corsHeaders);
+				}
+				const body = parsed.data;
+				const deviceId = typeof body.device_id === 'string' ? body.device_id.trim() : '';
+				const publicKeyHex = typeof body.public_key_hex === 'string' ? body.public_key_hex.trim().toLowerCase() : '';
+				const signatureHex = typeof body.signature_hex === 'string' ? body.signature_hex.trim().toLowerCase() : '';
+				if (!deviceId || !HEX_64_PATTERN.test(publicKeyHex) || !HEX_128_PATTERN.test(signatureHex)) {
+					return errorResponse(400, 'INVALID_DEVICE_REGISTRATION', 'Valid device_id, Ed25519 public_key_hex, and signature_hex are required.', corsHeaders);
+				}
+				if (!checkTimestampWindow(body.timestamp_ms, env)) {
+					return errorResponse(401, 'STALE_TIMESTAMP', 'Signature timestamp outside allowed replay window.', corsHeaders);
+				}
+				const endpoints = sanitizeEndpoints(body.endpoints);
+				if (!endpoints) {
+					return errorResponse(400, 'INVALID_ENDPOINTS', 'At least one valid endpoint URL is required.', corsHeaders);
+				}
+				const msg = buildMeshDeviceSigningMessage({
+					action: 'register_device',
+					deviceId,
+					publicKeyHex,
+					timestampMs: body.timestamp_ms
+				});
+				if (!(await verifyEd25519Signature(publicKeyHex, signatureHex, msg))) {
+					return errorResponse(401, 'INVALID_SIGNATURE', 'Ed25519 device registration signature failed.', corsHeaders);
+				}
+				const nowMs = Date.now();
+				await env.MESH_DB.prepare(
+					`INSERT INTO mesh_devices (device_id, public_key_hex, visual_fingerprint, node_name, platform, endpoints_json, revoked, last_seen_ms, created_at_ms)
+					 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)
+					 ON CONFLICT(device_id) DO UPDATE SET
+					   node_name = excluded.node_name,
+					   platform = excluded.platform,
+					   endpoints_json = excluded.endpoints_json,
+					   last_seen_ms = excluded.last_seen_ms
+					 WHERE mesh_devices.public_key_hex = excluded.public_key_hex AND mesh_devices.revoked = 0`
+				)
+					.bind(
+						deviceId,
+						publicKeyHex,
+						body.visual_fingerprint ?? null,
+						(body.node_name || 'UMH Node').slice(0, 128),
+						(body.platform || 'unknown').slice(0, 64),
+						JSON.stringify(endpoints),
+						nowMs
+					)
+					.run();
+				return jsonResponse({ registered: true, device_id: deviceId, updated_at_ms: nowMs }, 200, corsHeaders);
+			}
+
+			if (request.method === 'GET' && path.startsWith('/mesh/devices/')) {
+				if (!env.MESH_DB) {
+					return errorResponse(501, 'D1_NOT_BOUND', 'MESH_DB D1 binding is not configured.', corsHeaders);
+				}
+				const deviceId = decodeURIComponent(path.slice('/mesh/devices/'.length));
+				const row = await env.MESH_DB.prepare(
+					'SELECT device_id, public_key_hex, visual_fingerprint, node_name, platform, endpoints_json, revoked, last_seen_ms FROM mesh_devices WHERE device_id = ?1'
+				)
+					.bind(deviceId)
+					.first<Record<string, unknown>>();
+				if (!row) {
+					return errorResponse(404, 'NOT_FOUND', `Device ${deviceId} not found.`, corsHeaders);
+				}
+				return jsonResponse(
+					{
+						...row,
+						revoked: Boolean(row.revoked),
+						endpoints: JSON.parse(String(row.endpoints_json || '{}'))
+					},
+					200,
+					corsHeaders
+				);
+			}
+
+			if (request.method === 'POST' && path.startsWith('/mesh/devices/') && path.endsWith('/revoke')) {
+				if (!env.MESH_DB) {
+					return errorResponse(501, 'D1_NOT_BOUND', 'MESH_DB D1 binding is not configured.', corsHeaders);
+				}
+				const parsed = await readBoundedJson<MeshDeviceRevokeBody>(request);
+				if (!parsed.ok) {
+					return errorResponse(parsed.status, parsed.code, parsed.message, corsHeaders);
+				}
+				const body = parsed.data;
+				const publicKeyHex = typeof body.public_key_hex === 'string' ? body.public_key_hex.trim().toLowerCase() : '';
+				const signatureHex = typeof body.signature_hex === 'string' ? body.signature_hex.trim().toLowerCase() : '';
+				if (!body.device_id || !HEX_64_PATTERN.test(publicKeyHex) || !HEX_128_PATTERN.test(signatureHex)) {
+					return errorResponse(400, 'INVALID_REVOKE', 'Valid device_id, public_key_hex, and signature_hex are required.', corsHeaders);
+				}
+				if (!checkTimestampWindow(body.timestamp_ms, env)) {
+					return errorResponse(401, 'STALE_TIMESTAMP', 'Signature timestamp outside allowed replay window.', corsHeaders);
+				}
+				const msg = buildMeshDeviceSigningMessage({
+					action: 'revoke_device',
+					deviceId: body.device_id,
+					publicKeyHex,
+					timestampMs: body.timestamp_ms
+				});
+				if (!(await verifyEd25519Signature(publicKeyHex, signatureHex, msg))) {
+					return errorResponse(401, 'INVALID_SIGNATURE', 'Ed25519 revoke signature failed.', corsHeaders);
+				}
+				await env.MESH_DB.prepare(
+					'UPDATE mesh_devices SET revoked = 1, last_seen_ms = ?1 WHERE device_id = ?2 AND public_key_hex = ?3'
+				)
+					.bind(Date.now(), body.device_id, publicKeyHex)
+					.run();
+				return jsonResponse({ revoked: true, device_id: body.device_id }, 200, corsHeaders);
+			}
+
+			if (request.method === 'POST' && path === '/mesh/cursors') {
+				if (!env.MESH_DB) {
+					return errorResponse(501, 'D1_NOT_BOUND', 'MESH_DB D1 binding is not configured.', corsHeaders);
+				}
+				const parsed = await readBoundedJson<MeshCursorUpdateBody>(request);
+				if (!parsed.ok) {
+					return errorResponse(parsed.status, parsed.code, parsed.message, corsHeaders);
+				}
+				const body = parsed.data;
+				const publicKeyHex = typeof body.public_key_hex === 'string' ? body.public_key_hex.trim().toLowerCase() : '';
+				const signatureHex = typeof body.signature_hex === 'string' ? body.signature_hex.trim().toLowerCase() : '';
+				if (!body.device_id || !body.source_id || !HEX_64_PATTERN.test(publicKeyHex) || !HEX_128_PATTERN.test(signatureHex)) {
+					return errorResponse(400, 'INVALID_CURSOR', 'Valid device_id, source_id, key, and signature are required.', corsHeaders);
+				}
+				if (!checkTimestampWindow(body.timestamp_ms, env)) {
+					return errorResponse(401, 'STALE_TIMESTAMP', 'Cursor timestamp outside replay window.', corsHeaders);
+				}
+				const msg = buildMeshCursorSigningMessage({
+					deviceId: body.device_id,
+					publicKeyHex,
+					sourceId: body.source_id,
+					lastEventSeq: body.last_event_seq,
+					rootDigestHex: body.root_digest_hex,
+					timestampMs: body.timestamp_ms
+				});
+				if (!(await verifyEd25519Signature(publicKeyHex, signatureHex, msg))) {
+					return errorResponse(401, 'INVALID_SIGNATURE', 'Ed25519 cursor signature failed.', corsHeaders);
+				}
+				const nowMs = Date.now();
+				await env.MESH_DB.prepare(
+					`INSERT INTO mesh_metadata_cursors (device_id, source_id, last_event_seq, root_digest_hex, updated_at_ms)
+					 VALUES (?1, ?2, ?3, ?4, ?5)
+					 ON CONFLICT(device_id, source_id) DO UPDATE SET
+					   last_event_seq = excluded.last_event_seq,
+					   root_digest_hex = excluded.root_digest_hex,
+					   updated_at_ms = excluded.updated_at_ms`
+				)
+					.bind(body.device_id, body.source_id, body.last_event_seq, body.root_digest_hex, nowMs)
+					.run();
+				return jsonResponse({ updated: true, device_id: body.device_id, source_id: body.source_id, last_event_seq: body.last_event_seq }, 200, corsHeaders);
+			}
+
+			if (request.method === 'GET' && path.startsWith('/mesh/cursors/')) {
+				if (!env.MESH_DB) {
+					return errorResponse(501, 'D1_NOT_BOUND', 'MESH_DB D1 binding is not configured.', corsHeaders);
+				}
+				const deviceId = decodeURIComponent(path.slice('/mesh/cursors/'.length));
+				const res = await env.MESH_DB.prepare(
+					'SELECT device_id, source_id, last_event_seq, root_digest_hex, updated_at_ms FROM mesh_metadata_cursors WHERE device_id = ?1'
+				)
+					.bind(deviceId)
+					.all();
+				return jsonResponse({ device_id: deviceId, cursors: res.results ?? [] }, 200, corsHeaders);
+			}
+
+			// --- Stage 3.1.1: Opt-in Durable Objects WebRTC Signaling & Peer Presence ---
+			if (path.startsWith('/mesh/signal/') || path.startsWith('/mesh/presence/')) {
+				if (!env.SIGNALING_ROOM) {
+					return errorResponse(
+						501,
+						'SIGNALING_DO_NOT_BOUND',
+						'SIGNALING_ROOM Durable Object is not enabled; connect directly over LAN, Tailscale/WireGuard, or umh-relay.',
+						corsHeaders
+					);
+				}
+				const isSignal = path.startsWith('/mesh/signal/');
+				const roomId = decodeURIComponent(path.slice(isSignal ? '/mesh/signal/'.length : '/mesh/presence/'.length));
+				if (!roomId || roomId.length > 64) {
+					return errorResponse(400, 'INVALID_ROOM_ID', 'Room ID must be 1-64 characters.', corsHeaders);
+				}
+				const stub = env.SIGNALING_ROOM.get(env.SIGNALING_ROOM.idFromName(roomId));
+				const forwardedUrl = new URL(request.url);
+				forwardedUrl.pathname = isSignal ? '/signal' : '/presence';
+				const doRes = await stub.fetch(new Request(forwardedUrl.toString(), request));
+				const outHeaders = new Headers(doRes.headers);
+				for (const [k, v] of Object.entries(corsHeaders)) {
+					outHeaders.set(k, v);
+				}
+				return new Response(doRes.body, { status: doRes.status, headers: outHeaders });
 			}
 
 			return errorResponse(404, 'NOT_FOUND', 'Discovery route not found.', corsHeaders);

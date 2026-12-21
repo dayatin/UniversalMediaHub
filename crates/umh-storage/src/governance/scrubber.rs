@@ -171,7 +171,10 @@ impl BitRotScrubber {
     /// Gets current scrub progress telemetry.
     #[must_use]
     pub fn get_progress(&self) -> ScrubProgress {
-        self.progress.read().unwrap().clone()
+        self.progress
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Computes streaming BLAKE3 checksum of a file without loading entire payload into RAM.
@@ -393,7 +396,10 @@ impl BitRotScrubber {
         let start_time = Instant::now();
 
         {
-            let mut prog = self.progress.write().unwrap();
+            let mut prog = self
+                .progress
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             prog.root_id = root_id.to_string();
             prog.total_files = files_to_scrub.len();
             prog.scanned_files = 0;
@@ -409,21 +415,30 @@ impl BitRotScrubber {
 
         for (rel_path, expected_hash) in files_to_scrub {
             if self.cancel_flag.load(Ordering::SeqCst) {
-                let mut prog = self.progress.write().unwrap();
+                let mut prog = self
+                    .progress
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 prog.is_running = false;
                 prog.is_cancelled = true;
                 break;
             }
 
             {
-                let mut prog = self.progress.write().unwrap();
+                let mut prog = self
+                    .progress
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 prog.current_file = Some(rel_path.clone());
             }
 
             let report = self.scrub_file(root_dir, rel_path, expected_hash);
 
             {
-                let mut prog = self.progress.write().unwrap();
+                let mut prog = self
+                    .progress
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 prog.scanned_files += 1;
                 prog.scanned_bytes += report.size_bytes;
 
@@ -449,7 +464,10 @@ impl BitRotScrubber {
         }
 
         {
-            let mut prog = self.progress.write().unwrap();
+            let mut prog = self
+                .progress
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             prog.is_running = false;
             prog.current_file = None;
             prog.elapsed_seconds = start_time.elapsed().as_secs_f64();

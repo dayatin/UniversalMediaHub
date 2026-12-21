@@ -1,0 +1,32 @@
+[package]
+name = "umh-node"
+description = "Universal Media Hub (UMH) — Lightweight Independent Universal Device Node Runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+umh-core = { workspace = true }
+umh-crypto = { workspace = true }
+umh-identity = { workspace = true }
+umh-storage = { workspace = true }
+umh-federation = { workspace = true }
+umh-api = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+blake3 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+http-body-util = { workspace = true }
+rand = { workspace = true }
+
+[lints]
+workspace = true

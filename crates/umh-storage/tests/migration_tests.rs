@@ -44,14 +44,14 @@ async fn test_migration_execution_and_idempotency() {
         .await
         .expect("Subsequent migration run must be idempotent and succeed");
 
-    // 3. Verify _sqlx_migrations table has all applied migrations (0001..0010)
+    // 3. Verify _sqlx_migrations table has all applied migrations (0001..0011)
     let migration_count: i64 = sqlx::query("SELECT COUNT(*) FROM _sqlx_migrations;")
         .fetch_one(db.read_pool())
         .await
         .unwrap()
         .get(0);
 
-    assert_eq!(migration_count, 10);
+    assert_eq!(migration_count, 11);
 
     // 4. Pre-flight check after migration must report zero pending and no snapshot needed
     let report = db
@@ -59,8 +59,8 @@ async fn test_migration_execution_and_idempotency() {
         .await
         .expect("preflight_check should succeed");
     assert!(report.integrity_ok);
-    assert_eq!(report.current_version, 10);
-    assert_eq!(report.target_version, 10);
+    assert_eq!(report.current_version, 11);
+    assert_eq!(report.target_version, 11);
     assert_eq!(report.pending_migrations, 0);
 
     db.close().await;
@@ -103,13 +103,13 @@ async fn test_migration_preflight_snapshot_rollback_and_downgrade_guard() {
     .await
     .unwrap();
 
-    // 2. Pre-flight detects pending migrations (v2..v10) and creates a VACUUM INTO v1 snapshot
+    // 2. Pre-flight detects pending migrations (v2..v11) and creates a VACUUM INTO v1 snapshot
     let report = umh_storage::run_preflight_checks(db.write_pool(), Some(&db_path))
         .await
         .expect("preflight snapshot should succeed");
     assert_eq!(report.current_version, 1);
-    assert_eq!(report.target_version, 10);
-    assert_eq!(report.pending_migrations, 9);
+    assert_eq!(report.target_version, 11);
+    assert_eq!(report.pending_migrations, 10);
     let snap_path = report
         .pre_upgrade_snapshot
         .expect("expected pre-upgrade snapshot path");

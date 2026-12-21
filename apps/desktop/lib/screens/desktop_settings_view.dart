@@ -118,16 +118,35 @@ class _DesktopSettingsViewState extends ConsumerState<DesktopSettingsView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TextField(
-                  controller: localCtrl,
-                  style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
-                  decoration: InputDecoration(
-                    labelText: 'Local Folder Path',
-                    hintText: r'C:\Users\you\Documents\UMH-Sync',
-                    filled: true,
-                    fillColor: DesktopTheme.surfaceLight,
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: localCtrl,
+                        style: const TextStyle(fontSize: 13, fontFamily: 'monospace'),
+                        decoration: InputDecoration(
+                          labelText: 'Local Folder Path',
+                          hintText: r'C:\Users\you\Documents\UMH-Sync',
+                          filled: true,
+                          fillColor: DesktopTheme.surfaceLight,
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.folder_open, size: 16),
+                      label: const Text('Browse...'),
+                      onPressed: () async {
+                        final dir = await ref.read(osFilePickerProvider).pickDirectory();
+                        if (dir != null && dir.isNotEmpty) {
+                          setDialogState(() {
+                            localCtrl.text = dir;
+                          });
+                        }
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 TextFormField(

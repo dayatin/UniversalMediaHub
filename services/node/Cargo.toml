@@ -1,0 +1,23 @@
+[package]
+name = "umh-node-bin"
+description = "Universal Media Hub (UMH) — Standalone Universal Device Node Daemon Binary (`umh-node`)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "umh-node"
+path = "src/main.rs"
+
+[dependencies]
+umh-core = { workspace = true }
+umh-api = { workspace = true }
+umh-storage = { workspace = true }
+umh-node = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

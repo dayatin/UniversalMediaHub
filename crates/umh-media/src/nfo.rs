@@ -429,7 +429,9 @@ fn parse_xml_tree(raw_input: &str) -> Option<XmlElement> {
 
                     if let Some(idx) = found_index {
                         while stack.len() > idx {
-                            let popped = stack.pop().unwrap();
+                            let Some(popped) = stack.pop() else {
+                                break;
+                            };
                             if let Some(parent) = stack.last_mut() {
                                 parent.children.push(popped);
                             } else {

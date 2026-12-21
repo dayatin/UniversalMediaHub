@@ -189,12 +189,18 @@ impl PrivacyConsentGate {
 
     /// Returns the current consent status.
     pub fn status(&self) -> ConsentStatus {
-        *self.status.read().unwrap()
+        *self
+            .status
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Returns the active consent record if consent is currently granted.
     pub fn active_record(&self) -> Option<PrivacyConsentRecord> {
-        self.active_record.read().unwrap().clone()
+        self.active_record
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Grants consent for external AI egress after cryptographically verifying the SuperAdmin signature.
@@ -234,9 +240,18 @@ impl PrivacyConsentGate {
             "External AI provider consent granted with verified cryptographic signature"
         );
 
-        *self.active_record.write().unwrap() = Some(record);
-        *self.status.write().unwrap() = ConsentStatus::ConsentGranted;
-        self.audit_events.write().unwrap().push(audit_event);
+        *self
+            .active_record
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(record);
+        *self
+            .status
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ConsentStatus::ConsentGranted;
+        self.audit_events
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(audit_event);
 
         Ok(())
     }
@@ -252,7 +267,7 @@ impl PrivacyConsentGate {
         let endpoint = self
             .active_record
             .read()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|r| r.provider_endpoint.clone())
             .unwrap_or_else(|| "none".into());
@@ -274,9 +289,18 @@ impl PrivacyConsentGate {
         );
 
         // Immediate state transition and token purging
-        *self.active_record.write().unwrap() = None;
-        *self.status.write().unwrap() = ConsentStatus::Revoked;
-        self.audit_events.write().unwrap().push(audit_event);
+        *self
+            .active_record
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .status
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ConsentStatus::Revoked;
+        self.audit_events
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(audit_event);
     }
 
     /// Verifies whether outbound egress to a specific provider endpoint is authorized.
@@ -286,7 +310,10 @@ impl PrivacyConsentGate {
             ConsentStatus::DisabledByDefault => Err(AiError::ConsentRequired),
             ConsentStatus::Revoked => Err(AiError::ConsentRevoked),
             ConsentStatus::ConsentGranted => {
-                let record_guard = self.active_record.read().unwrap();
+                let record_guard = self
+                    .active_record
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(ref record) = *record_guard {
                     if target_url.starts_with(&record.provider_endpoint) {
                         Ok(())
@@ -322,12 +349,18 @@ impl PrivacyConsentGate {
             payload_blake3_hash: payload_hash,
         };
 
-        self.audit_events.write().unwrap().push(audit_event);
+        self.audit_events
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(audit_event);
     }
 
     /// Returns a copy of the audit log for inspection.
     pub fn audit_log(&self) -> Vec<AiAuditEvent> {
-        self.audit_events.read().unwrap().clone()
+        self.audit_events
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 

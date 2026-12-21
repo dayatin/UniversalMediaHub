@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Universal Media Hub — 1-Line Remote StorageAgent Onboarding Script (Windows PowerShell)
 .EXAMPLE

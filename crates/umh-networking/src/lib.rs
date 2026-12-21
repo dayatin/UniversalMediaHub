@@ -16,6 +16,8 @@ pub mod orchestrator;
 pub mod relay;
 pub mod state;
 pub mod transport;
+pub mod transport_manager;
+pub mod webrtc;
 
 pub use casting::{
     build_dlna_soap_action, build_dlna_soap_set_av_transport_uri, build_ssdp_msearch_packet,
@@ -55,6 +57,16 @@ pub use relay::{
 };
 pub use state::{is_valid_transition, ConnectionState, ConnectionTracker};
 pub use transport::{AsyncTransport, MemoryTransport, TcpTransport, DEFAULT_READ_BUF_CAPACITY};
+pub use transport_manager::{
+    classify_endpoint_kind, DefaultTcpMeshProber, MeshCandidateProber, MeshTransportKind,
+    RoamingEvent, RoamingTransitionReport, TransportCandidate, TransportDiagnostics,
+    TransportManager, TransportManagerConfig, TransportProbeOutcome, TransportSelection,
+};
+pub use webrtc::{
+    build_stun_binding_request, build_stun_binding_response, parse_stun_binding_response,
+    probe_stun_server, IceCandidate, IceCandidateType, IceServerConfig, SignalingEnvelope,
+    SignalingPayload, StunProbeResult, WebRtcMeshProber, STUN_MAGIC_COOKIE,
+};
 
 /// The 4 connection tiers in order of preference.
 #[derive(

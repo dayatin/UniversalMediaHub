@@ -1,6 +1,6 @@
 [package]
 name = "umh-security"
-description = "Universal Media Hub (UMH) — Two-Tier RBAC, signed streaming URLs, and session revocation"
+description = "Universal Media Hub (UMH) — RBAC, aud/exp/jti replay protection, Ed25519 key rotation, and offline revocation propagation"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -11,3 +11,11 @@ repository.workspace = true
 umh-core = { workspace = true }
 umh-crypto = { workspace = true }
 umh-identity = { workspace = true }
+ed25519-dalek = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

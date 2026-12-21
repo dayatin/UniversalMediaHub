@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
@@ -8,59 +6,25 @@ import '../theme/app_theme.dart';
 class FilesScreen extends ConsumerWidget {
   const FilesScreen({super.key});
 
-  Future<void> _showQuickUploadDialog(BuildContext context, WidgetRef ref, String rootId) async {
-    final nameCtrl = TextEditingController(text: 'notes.txt');
-    final contentCtrl = TextEditingController(text: 'Uploaded from UMH Mobile');
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppTheme.surface,
-        title: const Text('Upload File Chunked', style: TextStyle(color: AppTheme.textPrimary)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              style: const TextStyle(color: AppTheme.textPrimary),
-              decoration: const InputDecoration(
-                labelText: 'Filename',
-                labelStyle: TextStyle(color: AppTheme.textSecondary),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: contentCtrl,
-              maxLines: 3,
-              style: const TextStyle(color: AppTheme.textPrimary),
-              decoration: const InputDecoration(
-                labelText: 'File Content / Payload',
-                labelStyle: TextStyle(color: AppTheme.textSecondary),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final bytes = Uint8List.fromList(utf8.encode(contentCtrl.text));
-              Navigator.of(ctx).pop();
-              ref.read(filesNotifierProvider.notifier).uploadBytes(
-                    fileName: nameCtrl.text,
-                    bytes: bytes,
-                    rootIdOverride: rootId,
-                  );
-            },
-            child: const Text('Upload'),
-          ),
-        ],
-      ),
-    );
-    nameCtrl.dispose();
-    contentCtrl.dispose();
+  Future<void> _pickAndUploadFile(
+    BuildContext context,
+    WidgetRef ref,
+    String rootId,
+  ) async {
+    final picked = await ref.read(osFilePickerProvider).pickFile();
+    if (picked == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No file selected')),
+        );
+      }
+      return;
+    }
+    await ref.read(filesNotifierProvider.notifier).uploadBytes(
+          fileName: picked.name,
+          bytes: picked.bytes,
+          rootIdOverride: rootId,
+        );
   }
 
   @override
@@ -77,8 +41,8 @@ class FilesScreen extends ConsumerWidget {
           if (effectiveRootId != null)
             IconButton(
               icon: const Icon(Icons.cloud_upload_outlined),
-              tooltip: 'Upload file',
-              onPressed: () => _showQuickUploadDialog(context, ref, effectiveRootId),
+              tooltip: 'Upload file from device',
+              onPressed: () => _pickAndUploadFile(context, ref, effectiveRootId),
             ),
           IconButton(
             icon: const Icon(Icons.link),

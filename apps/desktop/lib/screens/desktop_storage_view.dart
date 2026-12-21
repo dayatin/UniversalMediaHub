@@ -42,6 +42,11 @@ class DesktopStorageView extends ConsumerWidget {
                 : ListView(
                     padding: const EdgeInsets.all(20),
                     children: [
+                      const UmhDeviceMeshPanel(
+                        accentColor: DesktopTheme.accent,
+                        surfaceColor: DesktopTheme.surface,
+                      ),
+                      const SizedBox(height: 16),
                       if (storageState.telemetry != null) ...[
                         _CapacityMetricsRow(telemetry: storageState.telemetry!),
                         const SizedBox(height: 24),

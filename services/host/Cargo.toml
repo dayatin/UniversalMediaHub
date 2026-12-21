@@ -19,6 +19,7 @@ umh-storage = { workspace = true }
 umh-networking = { workspace = true }
 umh-federation = { workspace = true }
 umh-identity = { workspace = true }
+umh-node = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -18,6 +18,7 @@ export 'src/cache/drift_offline_cache.dart';
 export 'src/network/connection_candidate.dart';
 export 'src/network/happy_eyeballs_prober.dart';
 export 'src/network/blind_relay_client.dart';
+export 'src/network/mesh_transport_selector.dart';
 export 'src/network/telemetry_ws_client.dart';
 
 export 'src/playback/playback_engine.dart';
@@ -36,6 +37,7 @@ export 'src/playback/gestures/gesture_controller.dart';
 export 'src/playback/audio/audio_track_manager.dart';
 export 'src/playback/subtitles/styled_subtitle_renderer.dart';
 export 'src/playback/recovery/playback_recovery_manager.dart';
+export 'src/playback/recovery/multi_source_failover.dart';
 
 export 'src/sync/encrypted_container.dart';
 export 'src/sync/chacha20_poly1305.dart';
@@ -51,6 +53,7 @@ export 'src/sync/photo_backup_provider.dart';
 export 'src/sync/offline_provider.dart';
 export 'src/sync/conflict_resolver.dart';
 export 'src/sync/transfer_queue_manager.dart';
+export 'src/sync/unified_transfer_engine.dart';
 export 'src/sync/integrity_validator.dart';
 
 export 'src/files/file_explorer_controller.dart';
@@ -78,3 +81,4 @@ export 'src/ui/server_connect_dialog.dart';
 export 'src/ui/photo_gallery_view.dart';
 export 'src/ui/music_player_view.dart';
 export 'src/ui/file_transfers_and_shares.dart';
+export 'src/ui/device_mesh_panel.dart';

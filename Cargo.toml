@@ -19,7 +19,9 @@ members = [
     "crates/umh-sdk",
     "crates/umh-pdk",
     "crates/umh-cli",
+    "crates/umh-node",
     "services/host",
+    "services/node",
     "services/relay",
 ]
 
@@ -51,6 +53,7 @@ umh-federation = { path = "crates/umh-federation", version = "0.1.0" }
 umh-sdk = { path = "crates/umh-sdk", version = "0.1.0" }
 umh-pdk = { path = "crates/umh-pdk", version = "0.1.0" }
 umh-cli = { path = "crates/umh-cli", version = "0.1.0" }
+umh-node = { path = "crates/umh-node", version = "0.1.0" }
 
 # External Shared Dependencies
 thiserror = "2.0"
@@ -71,6 +74,7 @@ http = "1.0"
 hyper = { version = "1.0", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 futures-util = "0.3"
 opendal = { version = "0.60", features = ["services-s3", "services-b2", "services-webdav", "services-sftp", "services-memory", "services-fs"] }
 tokio-tungstenite = "0.29"

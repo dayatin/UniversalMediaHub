@@ -12,19 +12,26 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: 'Target to build'
+        description: 'Individual app/platform target to build (or all)'
         required: true
         default: 'all'
         type: choice
         options:
           - 'all'
-          - 'backend'
-          - 'web'
-          - 'desktop'
-          - 'android'
+          - 'web-spa'
+          - 'cf-discovery'
+          - 'backend-linux'
+          - 'backend-windows'
+          - 'backend-macos'
+          - 'android-mobile'
+          - 'android-tv'
+          - 'ios'
+          - 'desktop-windows'
+          - 'desktop-linux'
+          - 'desktop-macos'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -32,372 +39,415 @@ permissions:
 
 jobs:
   # ===========================================================================
-  # 1. SvelteKit Web Application (Static SPA Bundle)
+  # 1. SvelteKit Web Application / PWA (Standalone Static SPA)
   # ===========================================================================
   build_web:
-    name: Web SPA (SvelteKit)
-    if: inputs.target == 'all' || inputs.target == 'web' || inputs.target == null
+    name: Web SPA & PWA (SvelteKit)
+    if: >-
+      inputs.target == null || inputs.target == 'all' || inputs.target == 'web-spa' ||
+      inputs.target == 'backend-linux' || inputs.target == 'backend-windows' || inputs.target == 'backend-macos'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: 'npm'
           cache-dependency-path: apps/web/package-lock.json
-
-      - name: Install Dependencies
-        working-directory: apps/web
-        run: npm ci
-
-      - name: Type Check & Lint
-        working-directory: apps/web
-        run: npm run check
-
-      - name: Build Static SPA
+      - name: Install, Check, Test & Build Web SPA
         working-directory: apps/web
         run: |
+          npm ci
+          npm run check
+          npm run test
           npm run build
           tar -czf ../../umh-web-spa.tar.gz -C build .
-
-      - name: Upload Web Build Assets (for backend embedding)
+          sha256sum ../../umh-web-spa.tar.gz > ../../umh-web-spa.tar.gz.sha256
+      - name: Upload Embedded Web Assets (internal for Rust backends)
         uses: actions/upload-artifact@v4
         with:
-          name: umh-web-build
+          name: umh-web-build-internal
           path: apps/web/build/
+          retention-days: 1
           if-no-files-found: error
-
-      - name: Upload Web SPA Tarball Artifact
+      - name: Upload Standalone Web SPA Artifact
         uses: actions/upload-artifact@v4
         with:
           name: umh-web-spa
-          path: umh-web-spa.tar.gz
+          path: |
+            umh-web-spa.tar.gz
+            umh-web-spa.tar.gz.sha256
           if-no-files-found: error
 
   # ===========================================================================
-  # 2. Rust Host & Relay Backend Daemons (Embedding Web SPA)
+  # 2. Cloudflare Discovery & Signaling Worker (Standalone Bundle)
   # ===========================================================================
-  build_backend:
-    name: Backend (${{ matrix.os }})
-    needs: [build_web]
-    if: inputs.target == 'all' || inputs.target == 'backend' || inputs.target == null
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            artifact_name: umh-backend-windows-x86_64
-            suffix: -windows-x86_64.exe
-            host_bin: target/release/umh-host.exe
-            relay_bin: target/release/umh-relay.exe
-          - os: ubuntu-latest
-            artifact_name: umh-backend-linux-x86_64
-            suffix: -linux-x86_64
-            host_bin: target/release/umh-host
-            relay_bin: target/release/umh-relay
-          - os: macos-latest
-            artifact_name: umh-backend-macos-x86_64
-            suffix: -macos-universal
-            host_bin: target/release/umh-host
-            relay_bin: target/release/umh-relay
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Download Web SPA Build Assets
-        uses: actions/download-artifact@v4
-        with:
-          name: umh-web-build
-          path: apps/web/build
-
-      - name: Build Host and Relay Daemons
-        run: cargo build --release --bin umh-host --bin umh-relay
-
-      - name: Stage Backend Artifacts
-        shell: bash
-        run: |
-          mkdir -p staging/backend
-          cp ${{ matrix.host_bin }} staging/backend/umh-host${{ matrix.suffix }}
-          cp ${{ matrix.relay_bin }} staging/backend/umh-relay${{ matrix.suffix }}
-
-      - name: Upload Backend Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: staging/backend/
-          if-no-files-found: error
-
-  # ===========================================================================
-  # 3. Android Mobile & Android TV Packages
-  # ===========================================================================
-  build_android:
-    name: Android Mobile & TV APKs
-    if: inputs.target == 'all' || inputs.target == 'android' || inputs.target == null
+  build_cf_discovery:
+    name: Cloudflare Discovery Worker
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'cf-discovery'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Typecheck & Test Discovery Worker
+        working-directory: apps/cf-discovery
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          tar -czf ../../umh-cf-discovery-worker.tar.gz src migrations wrangler.toml package.json QUOTAS_AND_DEGRADATION.md
+          sha256sum ../../umh-cf-discovery-worker.tar.gz > ../../umh-cf-discovery-worker.tar.gz.sha256
+      - name: Upload Standalone Cloudflare Discovery Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: umh-cf-discovery-worker
+          path: |
+            umh-cf-discovery-worker.tar.gz
+            umh-cf-discovery-worker.tar.gz.sha256
+          if-no-files-found: error
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+  # ===========================================================================
+  # 3. Rust Backend Daemons (umh-host, umh-node, umh-relay) — Per-OS Standalone
+  # ===========================================================================
+  build_backend_linux:
+    name: Backend Linux x86_64 (umh-host, umh-node, umh-relay)
+    needs: [build_web]
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'backend-linux'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: umh-web-build-internal
+          path: apps/web/build
+      - name: Build Linux Release Binaries
+        run: |
+          cargo build --release --bin umh-host --bin umh-node --bin umh-relay
+          mkdir -p staging/backend-linux
+          cp target/release/umh-host staging/backend-linux/umh-host-linux-x86_64
+          cp target/release/umh-node staging/backend-linux/umh-node-linux-x86_64
+          cp target/release/umh-relay staging/backend-linux/umh-relay-linux-x86_64
+          (cd staging/backend-linux && sha256sum * > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-backend-linux-x86_64
+          path: staging/backend-linux/
+          if-no-files-found: error
+
+  build_backend_windows:
+    name: Backend Windows x86_64 (umh-host, umh-node, umh-relay)
+    needs: [build_web]
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'backend-windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: umh-web-build-internal
+          path: apps/web/build
+      - name: Build Windows Release Binaries
+        shell: bash
+        run: |
+          cargo build --release --bin umh-host --bin umh-node --bin umh-relay
+          mkdir -p staging/backend-windows
+          cp target/release/umh-host.exe staging/backend-windows/umh-host-windows-x86_64.exe
+          cp target/release/umh-node.exe staging/backend-windows/umh-node-windows-x86_64.exe
+          cp target/release/umh-relay.exe staging/backend-windows/umh-relay-windows-x86_64.exe
+          (cd staging/backend-windows && sha256sum * > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-backend-windows-x86_64
+          path: staging/backend-windows/
+          if-no-files-found: error
+
+  build_backend_macos:
+    name: Backend macOS (umh-host, umh-node, umh-relay)
+    needs: [build_web]
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'backend-macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: umh-web-build-internal
+          path: apps/web/build
+      - name: Build macOS Release Binaries
+        run: |
+          cargo build --release --bin umh-host --bin umh-node --bin umh-relay
+          mkdir -p staging/backend-macos
+          cp target/release/umh-host staging/backend-macos/umh-host-macos-arm64
+          cp target/release/umh-node staging/backend-macos/umh-node-macos-arm64
+          cp target/release/umh-relay staging/backend-macos/umh-relay-macos-arm64
+          (cd staging/backend-macos && shasum -a 256 * > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-backend-macos-arm64
+          path: staging/backend-macos/
+          if-no-files-found: error
+
+  # ===========================================================================
+  # 4. Android Mobile APK (Standalone)
+  # ===========================================================================
+  build_android_mobile:
+    name: Android Mobile APK
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'android-mobile'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-
-      - name: Prepare Workspace & Dependencies
-        run: |
-          cd packages/client_core && flutter pub get
-          cd ../../apps/mobile && flutter pub get
-          cd ../tv && flutter pub get
-
       - name: Build Android Mobile APK
         working-directory: apps/mobile
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
           UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
           DEFINES=""
           DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
           if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build apk --release $DEFINES
+          mkdir -p ../../staging/android-mobile
+          cp build/app/outputs/flutter-apk/app-release.apk ../../staging/android-mobile/umh-mobile-universal.apk
+          (cd ../../staging/android-mobile && sha256sum umh-mobile-universal.apk > umh-mobile-universal.apk.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-android-mobile-apk
+          path: staging/android-mobile/
+          if-no-files-found: error
 
+  # ===========================================================================
+  # 5. Android TV Leanback APK (Standalone)
+  # ===========================================================================
+  build_android_tv:
+    name: Android TV APK
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'android-tv'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
       - name: Build Android TV APK
         working-directory: apps/tv
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
           UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
           DEFINES=""
           DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
           if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build apk --release $DEFINES
-
-      - name: Stage Android Packages
-        run: |
-          mkdir -p staging/android
-          cp apps/mobile/build/app/outputs/flutter-apk/app-release.apk staging/android/umh-mobile-universal.apk
-          cp apps/tv/build/app/outputs/flutter-apk/app-release.apk staging/android/umh-tv-leanback.apk
-
-      - name: Upload Android Artifacts
-        uses: actions/upload-artifact@v4
+          mkdir -p ../../staging/android-tv
+          cp build/app/outputs/flutter-apk/app-release.apk ../../staging/android-tv/umh-tv-leanback.apk
+          (cd ../../staging/android-tv && sha256sum umh-tv-leanback.apk > umh-tv-leanback.apk.sha256)
+      - uses: actions/upload-artifact@v4
         with:
-          name: umh-android-packages
-          path: staging/android/
+          name: umh-android-tv-apk
+          path: staging/android-tv/
           if-no-files-found: error
 
   # ===========================================================================
-  # 4. Flutter Desktop Windows Client
+  # 6. iOS App Bundle (Unsigned CI Build — macOS Runner)
   # ===========================================================================
-  build_desktop_windows:
-    name: Desktop Windows Executable
-    if: inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == null
-    runs-on: windows-latest
+  build_ios:
+    name: iOS Release Bundle (Unsigned)
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'ios'
+    runs-on: macos-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-
-      - name: Install Dependencies
-        shell: bash
+      - name: Build iOS Release (No Codesign)
+        working-directory: apps/mobile
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
-          cd packages/client_core && flutter pub get
-          cd ../../apps/desktop && flutter pub get
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
+          DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
+          flutter build ios --release --no-codesign $DEFINES
+          mkdir -p ../../staging/ios
+          tar -czf ../../staging/ios/umh-ios-unsigned-runner.tar.gz -C build/ios/iphoneos Runner.app
+          (cd ../../staging/ios && shasum -a 256 umh-ios-unsigned-runner.tar.gz > umh-ios-unsigned-runner.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-ios-unsigned
+          path: staging/ios/
+          if-no-files-found: error
 
-      - name: Build Windows Desktop
+  # ===========================================================================
+  # 7. Flutter Desktop — Windows, Linux & macOS (Standalone Artifacts)
+  # ===========================================================================
+  build_desktop_windows:
+    name: Desktop Windows x86_64
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'desktop-windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - name: Build & Package Windows Desktop
         working-directory: apps/desktop
         shell: bash
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
           UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
           DEFINES=""
           DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
           if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build windows --release $DEFINES
-
-      - name: Package Windows Desktop Bundle
-        shell: bash
-        run: |
-          ROOT_DIR="$(pwd)"
+          ROOT_DIR="$(cd ../.. && pwd)"
           mkdir -p "$ROOT_DIR/staging/desktop-windows"
-          if [ -d "apps/desktop/build/windows/x64/runner/Release" ]; then
-            RELEASE_DIR="apps/desktop/build/windows/x64/runner/Release"
-          elif [ -d "apps/desktop/build/windows/runner/Release" ]; then
-            RELEASE_DIR="apps/desktop/build/windows/runner/Release"
-          else
-            echo "Windows Release directory not found under apps/desktop/build/windows"
-            find apps/desktop/build -maxdepth 5 || true
-            exit 1
-          fi
-          cd "$RELEASE_DIR"
-          7z a -tzip "$ROOT_DIR/staging/desktop-windows/umh-desktop-windows-x86_64.zip" *
-          ls -lh "$ROOT_DIR/staging/desktop-windows/umh-desktop-windows-x86_64.zip"
-
-      - name: Upload Windows Desktop Artifact
-        uses: actions/upload-artifact@v4
+          RELEASE_DIR="build/windows/x64/runner/Release"
+          if [ ! -d "$RELEASE_DIR" ]; then RELEASE_DIR="build/windows/runner/Release"; fi
+          (cd "$RELEASE_DIR" && 7z a -tzip "$ROOT_DIR/staging/desktop-windows/umh-desktop-windows-x86_64.zip" *)
+          (cd "$ROOT_DIR/staging/desktop-windows" && sha256sum umh-desktop-windows-x86_64.zip > umh-desktop-windows-x86_64.zip.sha256)
+      - uses: actions/upload-artifact@v4
         with:
           name: umh-desktop-windows-x86_64
           path: staging/desktop-windows/
           if-no-files-found: error
 
-  # ===========================================================================
-  # 5. Flutter Desktop Linux Client
-  # ===========================================================================
   build_desktop_linux:
-    name: Desktop Linux Bundle
-    if: inputs.target == 'all' || inputs.target == 'desktop' || inputs.target == null
+    name: Desktop Linux x86_64
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'desktop-linux'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux build dependencies
+      - uses: actions/checkout@v4
+      - name: Install Linux Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
-
-      - name: Install Dependencies
-        run: |
-          cd packages/client_core && flutter pub get
-          cd ../../apps/desktop && flutter pub get
-
-      - name: Build Linux Desktop
+      - name: Build & Package Linux Desktop
         working-directory: apps/desktop
         env:
           UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
           UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
         run: |
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
           DEFINES=""
           DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
           if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
           if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
           flutter build linux --release $DEFINES
-
-      - name: Package Linux Desktop Bundle
-        run: |
-          mkdir -p staging/desktop-linux
-          tar -czf staging/desktop-linux/umh-desktop-linux-x86_64.tar.gz -C apps/desktop/build/linux/x64/release/bundle .
-
-      - name: Upload Linux Desktop Artifact
-        uses: actions/upload-artifact@v4
+          mkdir -p ../../staging/desktop-linux
+          tar -czf ../../staging/desktop-linux/umh-desktop-linux-x86_64.tar.gz -C build/linux/x64/release/bundle .
+          (cd ../../staging/desktop-linux && sha256sum umh-desktop-linux-x86_64.tar.gz > umh-desktop-linux-x86_64.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
         with:
           name: umh-desktop-linux-x86_64
           path: staging/desktop-linux/
           if-no-files-found: error
 
+  build_desktop_macos:
+    name: Desktop macOS
+    if: inputs.target == null || inputs.target == 'all' || inputs.target == 'desktop-macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - name: Build & Package macOS Desktop
+        working-directory: apps/desktop
+        env:
+          UMH_DEFAULT_SERVER_URL: ${{ vars.UMH_DEFAULT_SERVER_URL }}
+          UMH_DISCOVERY_CONFIG_URL: ${{ vars.UMH_DISCOVERY_CONFIG_URL || format('https://umh-{0}.pages.dev/umh-config.json', github.repository_owner) }}
+        run: |
+          (cd ../../packages/client_core && flutter pub get)
+          flutter pub get
+          DEFINES=""
+          DISCOVERY_LOWER=$(echo "${UMH_DISCOVERY_CONFIG_URL}" | tr '[:upper:]' '[:lower:]')
+          if [ -n "${UMH_DEFAULT_SERVER_URL:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DEFAULT_SERVER_URL=$UMH_DEFAULT_SERVER_URL"; fi
+          if [ -n "${DISCOVERY_LOWER:-}" ]; then DEFINES="$DEFINES --dart-define=UMH_DISCOVERY_CONFIG_URL=$DISCOVERY_LOWER"; fi
+          flutter build macos --release $DEFINES
+          mkdir -p ../../staging/desktop-macos
+          tar -czf ../../staging/desktop-macos/umh-desktop-macos.tar.gz -C build/macos/Build/Products/Release .
+          (cd ../../staging/desktop-macos && shasum -a 256 umh-desktop-macos.tar.gz > umh-desktop-macos.tar.gz.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: umh-desktop-macos
+          path: staging/desktop-macos/
+          if-no-files-found: error
+
   # ===========================================================================
-  # 6. Consolidate All Artifacts, Generate Checksums & Publish GitHub Release
+  # 8. Publish Separate Standalone Platform Assets to GitHub Release (Tags Only)
   # ===========================================================================
-  consolidate_and_release:
-    name: Consolidate All Artifacts & Release
-    needs: [build_web, build_backend, build_android, build_desktop_windows, build_desktop_linux]
-    if: always() && (needs.build_web.result == 'success' || needs.build_web.result == 'skipped')
+  publish_release:
+    name: Publish Standalone GitHub Release Assets
+    needs:
+      - build_web
+      - build_cf_discovery
+      - build_backend_linux
+      - build_backend_windows
+      - build_backend_macos
+      - build_android_mobile
+      - build_android_tv
+      - build_ios
+      - build_desktop_windows
+      - build_desktop_linux
+      - build_desktop_macos
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Create Consolidation Directory
-        run: mkdir -p dist/umh-release
-
-      - name: Download Web SPA Tarball
+      - name: Download Standalone Platform Artifacts (No Nested Mega-ZIP)
         uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
-          name: umh-web-spa
-          path: dist/umh-release
-
-      - name: Download Windows Backend Artifacts
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-backend-windows-x86_64
-          path: dist/umh-release
-
-      - name: Download Linux Backend Artifacts
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-backend-linux-x86_64
-          path: dist/umh-release
-
-      - name: Download macOS Backend Artifacts
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-backend-macos-x86_64
-          path: dist/umh-release
-
-      - name: Download Android Packages
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-android-packages
-          path: dist/umh-release
-
-      - name: Download Windows Desktop Artifact
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-desktop-windows-x86_64
-          path: dist/umh-release
-
-      - name: Download Linux Desktop Artifact
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: umh-desktop-linux-x86_64
-          path: dist/umh-release
-
-      - name: Generate Cryptographic SHA256 Checksums
-        working-directory: dist/umh-release
+          path: dist
+          merge-multiple: true
+      - name: Generate Unified SHA256SUMS.txt
+        working-directory: dist
         run: |
-          ls -la
+          rm -f SHA256SUMS.txt *.sha256
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
-
-      - name: Upload Master Consolidated Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: umh-all-platforms-artifacts
-          path: dist/umh-release/
-          if-no-files-found: warn
-
-      - name: Publish Official GitHub Release (on tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Attach Individual Standalone Artifacts to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/umh-release/*
+          files: dist/*
           generate_release_notes: true
           name: Universal Media Hub Release ${{ github.ref_name }}
           draft: false

@@ -201,6 +201,65 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                             ),
                             DPadFocusBuilder(
                               onSelect: () {
+                                showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    backgroundColor: TvTheme.surface,
+                                    content: const SizedBox(
+                                      width: 520,
+                                      child: UmhDeviceMeshPanel(
+                                        accentColor: TvTheme.accent,
+                                        surfaceColor: TvTheme.background,
+                                        isTvMode: true,
+                                      ),
+                                    ),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.of(ctx).pop(),
+                                        child: const Text('Close'),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(8),
+                              builder: (context, isFocused) => OutlinedButton.icon(
+                                onPressed: () {
+                                  showDialog<void>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      backgroundColor: TvTheme.surface,
+                                      content: const SizedBox(
+                                        width: 520,
+                                        child: UmhDeviceMeshPanel(
+                                          accentColor: TvTheme.accent,
+                                          surfaceColor: TvTheme.background,
+                                          isTvMode: true,
+                                        ),
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.of(ctx).pop(),
+                                          child: const Text('Close'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor:
+                                      isFocused ? TvTheme.accent : TvTheme.textPrimary,
+                                  side: BorderSide(
+                                    color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
+                                  ),
+                                ),
+                                icon: const Icon(Icons.hub_outlined, size: 16),
+                                label: const Text('Mesh Status'),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            DPadFocusBuilder(
+                              onSelect: () {
                                 showServerConnectDialog(
                                   context,
                                   accentColor: TvTheme.accent,

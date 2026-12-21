@@ -842,7 +842,8 @@ fn next_unique_copy_vfs_path(
     };
     let parent = orig
         .parent()
-        .unwrap_or_else(|| VfsPath::new("/").expect("root valid"));
+        .or_else(|| VfsPath::new("/").ok())
+        .unwrap_or_else(|| orig.clone());
     let orig_name = orig.file_name().unwrap_or("photo");
     let stem = FsPath::new(orig_name)
         .file_stem()

@@ -86,13 +86,19 @@ impl VectorStore {
 
     /// Upserts a vector item into the repository.
     pub fn upsert(&self, item: VectorItem) {
-        let mut guard = self.items.write().unwrap();
+        let mut guard = self
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.insert(item.id.clone(), item);
     }
 
     /// Batch upserts multiple vector items.
     pub fn batch_upsert(&self, items: Vec<VectorItem>) {
-        let mut guard = self.items.write().unwrap();
+        let mut guard = self
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for item in items {
             guard.insert(item.id.clone(), item);
         }
@@ -100,24 +106,36 @@ impl VectorStore {
 
     /// Removes an item by identifier.
     pub fn remove(&self, item_id: &str) -> bool {
-        let mut guard = self.items.write().unwrap();
+        let mut guard = self
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(item_id).is_some()
     }
 
     /// Retrieves an item by identifier.
     pub fn get(&self, item_id: &str) -> Option<VectorItem> {
-        let guard = self.items.read().unwrap();
+        let guard = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.get(item_id).cloned()
     }
 
     /// Returns the total count of indexed items.
     pub fn count(&self) -> usize {
-        self.items.read().unwrap().len()
+        self.items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Clears all indexed items.
     pub fn clear(&self) {
-        self.items.write().unwrap().clear();
+        self.items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     /// Searches for the $k$-nearest neighbors to `query_embedding` ranked by cosine similarity.
@@ -127,7 +145,10 @@ impl VectorStore {
         top_k: usize,
         min_similarity: f32,
     ) -> Vec<(VectorItem, f32)> {
-        let guard = self.items.read().unwrap();
+        let guard = self
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut scored: Vec<(VectorItem, f32)> = guard
             .values()
             .map(|item| {
@@ -145,7 +166,12 @@ impl VectorStore {
 
     /// Returns all stored items for combined lexical indexing.
     pub fn all_items(&self) -> Vec<VectorItem> {
-        self.items.read().unwrap().values().cloned().collect()
+        self.items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
     }
 }
 

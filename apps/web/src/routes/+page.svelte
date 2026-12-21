@@ -3,6 +3,7 @@
 	import StorageStudio from '$lib/components/storage/StorageStudio.svelte';
 	import FileExplorer from '$lib/components/files/FileExplorer.svelte';
 	import MediaDashboard from '$lib/components/media/MediaDashboard.svelte';
+	import DeviceMeshDashboard from '$lib/components/mesh/DeviceMeshDashboard.svelte';
 	import VideoPlayer from '$lib/components/player/VideoPlayer.svelte';
 	import AudioMiniPlayer from '$lib/components/player/AudioMiniPlayer.svelte';
 	import AdminConsole from '$lib/components/admin/AdminConsole.svelte';
@@ -52,7 +53,7 @@
 			}
 		})();
 
-		const validTabs = ['media', 'storage', 'files', 'platform', 'admin'];
+		const validTabs = ['media', 'mesh', 'storage', 'files', 'platform', 'admin'];
 		const syncTabFromHash = () => {
 			if (typeof window !== 'undefined') {
 				const hash = window.location.hash.replace(/^#/, '');
@@ -90,6 +91,8 @@
 						void playerStore.loadAndPlay(mediaId, versionId, title || 'Media Playback', subtitle || '');
 					}}
 				/>
+			{:else if activeTab === 'mesh'}
+				<DeviceMeshDashboard onNavigate={(tab) => (activeTab = tab)} />
 			{:else if activeTab === 'storage'}
 				<StorageStudio
 					onOpenLogin={() => (isLoginOpen = true)}

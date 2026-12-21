@@ -9,7 +9,6 @@
 
 #![forbid(unsafe_code)]
 
-use crate::supervisor::sanitize_arg;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -142,25 +141,16 @@ impl HwAccelType {
 
     /// Global hardware acceleration flags to insert before input (`-hwaccel`).
     pub fn hwaccel_input_args(&self) -> Vec<OsString> {
-        match self {
-            Self::IntelQsv => vec![
-                sanitize_arg("-hwaccel").unwrap(),
-                sanitize_arg("qsv").unwrap(),
-            ],
-            Self::NvidiaNvenc => vec![
-                sanitize_arg("-hwaccel").unwrap(),
-                sanitize_arg("cuda").unwrap(),
-            ],
-            Self::AppleVideoToolbox => vec![
-                sanitize_arg("-hwaccel").unwrap(),
-                sanitize_arg("videotoolbox").unwrap(),
-            ],
-            Self::LinuxVaapi => vec![
-                sanitize_arg("-hwaccel").unwrap(),
-                sanitize_arg("vaapi").unwrap(),
-            ],
-            Self::AmdAmf | Self::CpuFallback => vec![],
-        }
+        let accel = match self {
+            Self::IntelQsv => Some("qsv"),
+            Self::NvidiaNvenc => Some("cuda"),
+            Self::AppleVideoToolbox => Some("videotoolbox"),
+            Self::LinuxVaapi => Some("vaapi"),
+            Self::AmdAmf | Self::CpuFallback => None,
+        };
+        accel
+            .map(|value| vec![OsString::from("-hwaccel"), OsString::from(value)])
+            .unwrap_or_default()
     }
 }
 

@@ -38,6 +38,59 @@ class _SpyBackgroundBackupScheduler implements BackgroundBackupScheduler {
   }
 }
 
+class _FakeNativeMediaScanner implements NativeMediaScanner {
+  final List<NativeMediaAsset> assets;
+  final Map<String, Uint8List> assetBytes;
+  final List<String> credentialCalls = [];
+  NativeBackgroundCapabilities? capabilities;
+  SafFolderSelection? safSelection;
+
+  _FakeNativeMediaScanner({
+    this.assets = const [],
+    this.assetBytes = const {},
+    this.capabilities,
+    this.safSelection,
+  });
+
+  @override
+  Future<List<NativeMediaAsset>> scanCameraRoll({
+    int sinceEpochMs = 0,
+    int limit = 100,
+  }) async {
+    return assets
+        .where((a) => a.modifiedEpochMs >= sinceEpochMs)
+        .take(limit)
+        .toList(growable: false);
+  }
+
+  @override
+  Future<Uint8List?> readMediaAssetBytes(
+    String contentUri, {
+    int maxBytes = 128 * 1024 * 1024,
+  }) async {
+    final bytes = assetBytes[contentUri];
+    if (bytes == null || bytes.length > maxBytes) return null;
+    return bytes;
+  }
+
+  @override
+  Future<bool> configureSyncCredentials({
+    required String hubUrl,
+    String? authToken,
+    String? targetRootId,
+  }) async {
+    credentialCalls.add('hub=$hubUrl|token=${authToken ?? ''}|root=${targetRootId ?? ''}');
+    return true;
+  }
+
+  @override
+  Future<SafFolderSelection?> pickSafDirectory() async => safSelection;
+
+  @override
+  Future<NativeBackgroundCapabilities?> getBackgroundCapabilities() async =>
+      capabilities;
+}
+
 void main() {
   group('Subphase 5.1.2: Pure-Dart BLAKE3 Hasher & Manifests', () {
     test('matches official BLAKE3 test vectors for empty, short, and multi-chunk inputs', () {
@@ -371,6 +424,158 @@ void main() {
       expect(decision, isNotNull);
       expect(container.read(folderSyncProvider).conflicts, isEmpty);
       expect(uploadRequests, isNotEmpty);
+    });
+  });
+
+  group('Subphase 4.1.2: Native Android/iOS MediaStore/PHAsset Scanner & Capabilities', () {
+    test('scans native camera roll, deduplicates via BLAKE3, uploads new assets, and syncs credentials',
+        () async {
+      final spyScheduler = _SpyBackgroundBackupScheduler();
+      final dupBytes = Uint8List.fromList(utf8.encode('native-already-backed-up-photo'));
+      final dupHash = blake3Hex(dupBytes);
+      final freshBytes = Uint8List.fromList(utf8.encode('native-new-camera-video-frame-bytes'));
+      final freshHash = blake3Hex(freshBytes);
+
+      final fakeScanner = _FakeNativeMediaScanner(
+        assets: [
+          NativeMediaAsset.fromMap({
+            'id': '101',
+            'name': 'IMG_101.jpg',
+            'contentUri': 'content://media/external/images/media/101',
+            'mimeType': 'image/jpeg',
+            'sizeBytes': dupBytes.length,
+            'modifiedEpochMs': 1700001000000,
+            'relativePath': 'DCIM/Camera/',
+          }),
+          NativeMediaAsset.fromMap({
+            'id': '102',
+            'name': 'VID_102.mp4',
+            'contentUri': 'content://media/external/video/media/102',
+            'mimeType': 'video/mp4',
+            'sizeBytes': freshBytes.length,
+            'modifiedEpochMs': 1700002000000,
+            'relativePath': 'DCIM/Camera/',
+          }),
+        ],
+        assetBytes: {
+          'content://media/external/images/media/101': dupBytes,
+          'content://media/external/video/media/102': freshBytes,
+        },
+        capabilities: NativeBackgroundCapabilities.fromMap({
+          'platform': 'android',
+          'scheduler': 'WorkManager',
+          'minPeriodicIntervalMinutes': 15,
+          'discretionaryOsScheduling': true,
+          'supportsAlwaysOnServer': false,
+          'supportsSafFolders': true,
+          'notes': 'WorkManager 15-min floor',
+        }),
+        safSelection: const SafFolderSelection(
+          uri: 'content://com.android.externalstorage.documents/tree/primary%3ADCIM',
+          displayName: 'DCIM',
+        ),
+      );
+
+      final uploadedPaths = <String>[];
+      final uploadedHashes = <String?>[];
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path == '/api/v1/sync/manifest') {
+          return http.Response(
+            jsonEncode({
+              'root_id': 'camera-roll',
+              'root_name': 'Camera Roll',
+              'prefix': '/MobileBackup',
+              'chunk_size': 65536,
+              'generated_at_sec': 1700000000,
+              'access_mode': 'ReadWrite',
+              'files': [
+                {
+                  'rel_path': '/MobileBackup/IMG_101.jpg',
+                  'size_bytes': dupBytes.length,
+                  'modified_epoch_ms': 1700001000000,
+                  'file_blake3': dupHash,
+                  'chunk_size': 65536,
+                  'chunks': [],
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/api/v1/files/upload/init') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          uploadedPaths.add(body['path'] as String);
+          uploadedHashes.add(body['expected_blake3'] as String?);
+          return http.Response(
+            jsonEncode({'upload_id': 'up-native-1', 'chunk_size_bytes': 16}),
+            200,
+          );
+        }
+        if (request.url.path.startsWith('/api/v1/files/upload/up-native-1/chunk/')) {
+          return http.Response('{"ok":true}', 200);
+        }
+        if (request.url.path == '/api/v1/files/upload/up-native-1/commit') {
+          return http.Response(
+            jsonEncode({
+              'path': '/MobileBackup/VID_102.mp4',
+              'size_bytes': freshBytes.length,
+              'blake3_hex': freshHash,
+              'modified_epoch_secs': 1700002100,
+            }),
+            200,
+          );
+        }
+        return http.Response('Not Found', 404);
+      });
+
+      final apiClient = ApiClient(baseUrl: 'http://127.0.0.1:8080', httpClient: mockClient);
+      final container = ProviderContainer(
+        overrides: [
+          apiClientProvider.overrideWithValue(apiClient),
+          backgroundBackupSchedulerProvider.overrideWithValue(spyScheduler),
+          nativeMediaScannerProvider.overrideWithValue(fakeScanner),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(photoBackupProvider.notifier);
+
+      // Verify credentials sync and honest OS capability reporting
+      final synced = await notifier.syncBackgroundCredentials(
+        hubUrl: 'https://hub.example.ts.net',
+        authToken: 'tok-secret-123',
+      );
+      expect(synced, isTrue);
+      expect(
+        fakeScanner.credentialCalls,
+        equals(['hub=https://hub.example.ts.net|token=tok-secret-123|root=camera-roll']),
+      );
+
+      final caps = await notifier.queryBackgroundCapabilities();
+      expect(caps, isNotNull);
+      expect(caps!.platform, equals('android'));
+      expect(caps.scheduler, equals('WorkManager'));
+      expect(caps.minPeriodicIntervalMinutes, equals(15));
+      expect(caps.discretionaryOsScheduling, isTrue);
+      expect(caps.supportsAlwaysOnServer, isFalse);
+      expect(caps.supportsSafFolders, isTrue);
+
+      // Scanning when disabled returns false safely
+      expect(await notifier.scanAndBackupNativeCameraRoll(), isFalse);
+
+      // Enable and run native scan + BLAKE3 dedup + chunked upload
+      notifier.setEnabled(true);
+      final ok = await notifier.scanAndBackupNativeCameraRoll(limit: 50);
+      expect(ok, isTrue);
+      expect(uploadedPaths, equals(['/MobileBackup/VID_102.mp4']));
+      expect(uploadedHashes, equals([freshHash]));
+
+      final state = container.read(photoBackupProvider);
+      expect(state.uploadedCount, equals(1));
+      expect(state.deduplicatedCount, equals(1));
+      expect(state.queuedCount, equals(0));
+      expect(state.knownBlake3Hashes, containsAll([dupHash, freshHash]));
     });
   });
 }

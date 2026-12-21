@@ -168,6 +168,8 @@ pub struct AppState {
     pub agent_coordinator: Arc<AsyncRwLock<umh_identity::AgentEnrollmentCoordinator>>,
     /// Verified Hub-side incremental file mirrors for enrolled `StorageAgent`s (`Subphase 3.1.1`/`3.1.2`).
     pub agent_mirrors: Arc<AsyncRwLock<HashMap<String, umh_federation::AgentHubIndexMirror>>>,
+    /// Unified Connectivity Fabric transport manager & diagnostics store (`Subphase 2.1.3`).
+    pub transport_manager: Arc<umh_networking::TransportManager>,
 }
 
 impl AppState {
@@ -289,6 +291,9 @@ impl AppState {
                 umh_identity::AgentEnrollmentCoordinator::new(),
             )),
             agent_mirrors: Arc::new(AsyncRwLock::new(HashMap::new())),
+            transport_manager: Arc::new(umh_networking::TransportManager::new(
+                umh_networking::TransportManagerConfig::default(),
+            )),
         }
     }
 

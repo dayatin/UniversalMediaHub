@@ -1,5 +1,3 @@
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:client_core/client_core.dart';
@@ -8,66 +6,25 @@ import '../theme/desktop_theme.dart';
 class DesktopFilesView extends ConsumerWidget {
   const DesktopFilesView({super.key});
 
-  Future<void> _showDesktopUploadDialog(
+  Future<void> _pickAndUploadFile(
     BuildContext context,
     WidgetRef ref,
     String rootId,
   ) async {
-    final nameCtrl = TextEditingController(text: 'desktop-upload.txt');
-    final contentCtrl = TextEditingController(text: 'Chunked upload from UMH Desktop');
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: DesktopTheme.surface,
-        title: const Text('Chunked Upload', style: TextStyle(color: DesktopTheme.textPrimary)),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                style: const TextStyle(color: DesktopTheme.textPrimary),
-                decoration: const InputDecoration(
-                  labelText: 'Target Filename',
-                  labelStyle: TextStyle(color: DesktopTheme.textSecondary),
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: contentCtrl,
-                maxLines: 3,
-                style: const TextStyle(color: DesktopTheme.textPrimary),
-                decoration: const InputDecoration(
-                  labelText: 'Payload Content',
-                  labelStyle: TextStyle(color: DesktopTheme.textSecondary),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              final bytes = Uint8List.fromList(utf8.encode(contentCtrl.text));
-              Navigator.of(ctx).pop();
-              ref.read(filesNotifierProvider.notifier).uploadBytes(
-                    fileName: nameCtrl.text,
-                    bytes: bytes,
-                    rootIdOverride: rootId,
-                  );
-            },
-            child: const Text('Start Upload'),
-          ),
-        ],
-      ),
-    );
-    nameCtrl.dispose();
-    contentCtrl.dispose();
+    final picked = await ref.read(osFilePickerProvider).pickFile();
+    if (picked == null) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No file selected')),
+        );
+      }
+      return;
+    }
+    await ref.read(filesNotifierProvider.notifier).uploadBytes(
+          fileName: picked.name,
+          bytes: picked.bytes,
+          rootIdOverride: rootId,
+        );
   }
 
   @override
@@ -161,7 +118,7 @@ class DesktopFilesView extends ConsumerWidget {
                   IconButton(
                     icon: const Icon(Icons.cloud_upload_outlined, size: 20),
                     tooltip: 'Upload File',
-                    onPressed: () => _showDesktopUploadDialog(context, ref, effectiveRootId),
+                    onPressed: () => _pickAndUploadFile(context, ref, effectiveRootId),
                   ),
                 Builder(
                   builder: (ctx) {

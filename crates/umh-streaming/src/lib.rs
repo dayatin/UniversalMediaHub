@@ -13,6 +13,7 @@ pub mod hls;
 pub mod hwaccel;
 pub mod matrix;
 pub mod remux;
+pub mod replica_failover;
 pub mod scratch;
 pub mod session;
 pub mod supervisor;
@@ -49,6 +50,10 @@ pub use matrix::{
 pub use remux::{
     build_remux_args, MockRemuxRunner, ProcessRemuxRunner, RemuxCommandRunner, RemuxOptions,
     RemuxPipeline,
+};
+pub use replica_failover::{
+    rank_media_replicas, MediaReplicaCandidate, MultiSourceFailoverCoordinator,
+    PlaybackFailoverContext, ReplicaAvailability, ReplicaFailoverDecision, ReplicaTransportTier,
 };
 pub use scratch::{
     ScratchConfig, ScratchManager, DEFAULT_MAX_SESSION_SCRATCH_BYTES,

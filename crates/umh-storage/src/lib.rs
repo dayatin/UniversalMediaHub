@@ -16,10 +16,12 @@ pub mod db;
 pub mod governance;
 pub mod local_provider;
 pub mod manager;
+pub mod mesh_metadata;
 pub mod metadata;
 pub mod migrations;
 pub mod mutation;
 pub mod pool;
+pub mod reconciliation;
 pub mod repository;
 pub mod vfs;
 
@@ -57,6 +59,10 @@ pub use manager::{
     EnrollRootRequest, OsDiskVolumeStats, StorageRootProbeResult, StorageRootView,
     StorageStudioManager, StorageTelemetrySummary, UpdateRootRequest,
 };
+pub use mesh_metadata::{
+    LogicalFileRecord, LogicalLibraryRecord, MeshMetadataRepository, PersistedMetadataEvent,
+    PhysicalDeviceRecord, PhysicalReplicaRecord, StorageNodeRecord, StorageSourceRecord,
+};
 pub use metadata::{
     StorageAccessMode, StorageCapabilities, StorageClass, StorageRootDescriptor, StorageRootId,
     VfsDirEntry, VfsFileType, VfsMetadata, VfsPath,
@@ -70,6 +76,10 @@ pub use mutation::{
     VersioningConfig,
 };
 pub use pool::{DbConfig, DualPool, PoolStats};
+pub use reconciliation::{
+    BatchReconcileSummary, HlcTimestamp, MetadataEventOp, MetadataEventPayload, MetadataReconciler,
+    ReconcileOutcome, SignedMetadataEvent,
+};
 pub use repository::{
     decode_f32_blob, encode_f32_blob, AiFaceDetectionInput, AiIndexStats, AiPhotoTagInput,
     AiSemanticHit, AuditLogRecord, AuditLogRepository, CatalogStateRepository, CollectionWithItems,

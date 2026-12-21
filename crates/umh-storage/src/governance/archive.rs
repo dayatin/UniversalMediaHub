@@ -278,7 +278,9 @@ impl ArchivePackager {
         let manifest = Self::verify_archive(archive_path)?;
         let mut file = File::open(archive_path).map_err(|e| UMHError::StorageIo(e.to_string()))?;
 
-        let manifest_json_len = serde_json::to_string(&manifest).unwrap().len() as u64;
+        let manifest_json_len = serde_json::to_string(&manifest)
+            .map(|s| s.len() as u64)
+            .unwrap_or(0);
         let payload_base = 8 + 8 + manifest_json_len;
 
         for entry in &manifest.entries {

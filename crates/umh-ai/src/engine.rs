@@ -472,7 +472,13 @@ impl AiManager {
     pub fn new() -> Self {
         let config = AiConfig::default();
         let consent_gate = Arc::new(PrivacyConsentGate::new());
-        let local_engine = Arc::new(LocalAiEngine::new(config.clone()).unwrap());
+        let local_engine =
+            Arc::new(
+                LocalAiEngine::new(config.clone()).unwrap_or_else(|_| LocalAiEngine {
+                    config: config.clone(),
+                    playback_active: Arc::new(AtomicBool::new(false)),
+                }),
+            );
 
         Self {
             config,

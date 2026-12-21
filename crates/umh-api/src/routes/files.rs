@@ -22,14 +22,14 @@ use axum::{
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::Path as StdPath;
+use std::sync::Arc;
 use tracing::{debug, info};
 use umh_identity::AccountRole;
 use umh_storage::{
-    guess_mime_type, ActiveUploadSession, FileVersionRecord, LocalFileSystemVfs, MutationEngine,
-    StorageAccessMode, StorageCapabilities, StorageRootDescriptor, StorageRootId,
-    StorageRootStatus, StorageRootView, StorageSandbox, VersioningConfig, VfsFileType, VfsPath,
-    VirtualFileSystem,
+    guess_mime_type, ActiveUploadSession, FileVersionRecord, LocalFileSystemVfs, LocalFsBackend,
+    MutationEngine, StorageAccessMode, StorageBackend, StorageCapabilities, StorageRootDescriptor,
+    StorageRootId, StorageRootStatus, StorageRootView, StorageSandbox, VersioningConfig,
+    VfsFileType, VfsPath,
 };
 
 use crate::{
@@ -64,7 +64,31 @@ pub fn router() -> Router<AppState> {
         .route("/files/search", get(search_files))
 }
 
-/// Helper resolving an enrolled storage root, local VFS provider, and containment sandbox.
+/// Helper resolving an enrolled storage root into a unified [`StorageBackend`]
+/// (`LocalFsBackend` guarded by [`StorageSandbox`] for local roots, or [`OpenDalBackend`]
+/// for enrolled encrypted cloud/NAS roots).
+pub(crate) async fn resolve_storage_backend(
+    state: &AppState,
+    root_id: &str,
+) -> Result<(Arc<dyn StorageBackend>, StorageRootView), ApiErrorResponse> {
+    if state.storage_manager.get_root(root_id).is_some() {
+        let (vfs, _sandbox, root) = resolve_vfs_and_sandbox(state, root_id)?;
+        return Ok((Arc::new(LocalFsBackend::from_vfs(vfs)), root));
+    }
+
+    if let Some((backend, root)) =
+        crate::routes::storage::resolve_cloud_storage_backend(state, root_id).await?
+    {
+        return Ok((backend, root));
+    }
+
+    Err(ApiErrorResponse::not_found(format!(
+        "Storage root '{root_id}' not found"
+    )))
+}
+
+/// Helper resolving an enrolled local storage root, local VFS provider, and containment sandbox
+/// for local-only operations (`.umh-staging`, `.umh-versions`, local folder sync).
 pub(crate) fn resolve_vfs_and_sandbox(
     state: &AppState,
     root_id: &str,
@@ -164,12 +188,12 @@ pub(crate) async fn browse_directory_inner(
     raw_path_opt: Option<&str>,
     force_readonly: bool,
 ) -> Result<Json<BrowseDirectoryResponse>, ApiErrorResponse> {
-    let (vfs, _, root) = resolve_vfs_and_sandbox(state, root_id)?;
+    let (backend, root) = resolve_storage_backend(state, root_id).await?;
 
     let raw_path = raw_path_opt.unwrap_or("/");
     let vfs_path = VfsPath::new(raw_path).map_err(ApiErrorResponse::from)?;
 
-    let entries = vfs
+    let entries = backend
         .read_dir(&vfs_path)
         .await
         .map_err(ApiErrorResponse::from)?;
@@ -253,17 +277,22 @@ pub struct DownloadQueryParams {
     pub inline: Option<bool>,
 }
 
-/// Streams a bounded byte range from a VFS file in 256 KB chunks to prevent OOM on large files.
-fn stream_vfs_range(vfs: LocalFileSystemVfs, vfs_path: VfsPath, start: u64, length: u64) -> Body {
+/// Streams a bounded byte range from any [`StorageBackend`] in 256 KB chunks to prevent OOM on large files.
+fn stream_vfs_range(
+    backend: Arc<dyn StorageBackend>,
+    vfs_path: VfsPath,
+    start: u64,
+    length: u64,
+) -> Body {
     const CHUNK_SIZE: usize = 256 * 1024;
     let byte_stream = stream::try_unfold(
-        (vfs, vfs_path, start, length),
-        |(vfs, path, offset, remaining)| async move {
+        (backend, vfs_path, start, length),
+        |(backend, path, offset, remaining)| async move {
             if remaining == 0 {
                 return Ok::<_, std::io::Error>(None);
             }
             let to_read = remaining.min(CHUNK_SIZE as u64) as usize;
-            let bytes = vfs
+            let bytes = backend
                 .read_range(&path, offset, to_read)
                 .await
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -273,7 +302,7 @@ fn stream_vfs_range(vfs: LocalFileSystemVfs, vfs_path: VfsPath, start: u64, leng
             let n = bytes.len() as u64;
             Ok(Some((
                 Bytes::from(bytes),
-                (vfs, path, offset + n, remaining.saturating_sub(n)),
+                (backend, path, offset + n, remaining.saturating_sub(n)),
             )))
         },
     );
@@ -310,7 +339,7 @@ pub(crate) async fn download_file_inner(
     inline: bool,
     headers: &HeaderMap,
 ) -> Result<Response, ApiErrorResponse> {
-    let (vfs, _, _) = resolve_vfs_and_sandbox(state, root_id)?;
+    let (vfs, _) = resolve_storage_backend(state, root_id).await?;
     let vfs_path = VfsPath::new(path).map_err(ApiErrorResponse::from)?;
 
     let meta = vfs
@@ -464,7 +493,7 @@ pub(crate) async fn get_file_metadata_inner(
     path: &str,
     force_readonly: bool,
 ) -> Result<Json<FileMetadataResponse>, ApiErrorResponse> {
-    let (vfs, _, root) = resolve_vfs_and_sandbox(state, root_id)?;
+    let (vfs, root) = resolve_storage_backend(state, root_id).await?;
     let vfs_path = VfsPath::new(path).map_err(ApiErrorResponse::from)?;
 
     let meta = vfs
@@ -866,7 +895,7 @@ pub async fn create_directory(
         ));
     }
     require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
+    let (vfs, root) = resolve_storage_backend(&state, &req.root_id).await?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
     {
@@ -921,7 +950,7 @@ pub async fn delete_entry(
         ));
     }
     require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
+    let (vfs, root) = resolve_storage_backend(&state, &req.root_id).await?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
     {
@@ -985,7 +1014,7 @@ pub async fn rename_entry(
         ));
     }
     require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
+    let (vfs, root) = resolve_storage_backend(&state, &req.root_id).await?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
     {
@@ -1041,7 +1070,7 @@ pub async fn copy_entry(
         ));
     }
     require_root_write(&state, session.account_id(), session.role(), &req.root_id)?;
-    let (vfs, _, root) = resolve_vfs_and_sandbox(&state, &req.root_id)?;
+    let (vfs, root) = resolve_storage_backend(&state, &req.root_id).await?;
     if root.access_mode == StorageAccessMode::ReadOnly
         || root.status == StorageRootStatus::ReadOnlyLocked
     {
@@ -1101,7 +1130,7 @@ fn join_vfs_child(parent: &VfsPath, name: &str) -> Result<VfsPath, ApiErrorRespo
 }
 
 async fn measure_vfs_tree_bytes(
-    vfs: &LocalFileSystemVfs,
+    vfs: &dyn StorageBackend,
     root_path: &VfsPath,
     file_type: VfsFileType,
 ) -> Result<u64, ApiErrorResponse> {
@@ -1132,9 +1161,9 @@ async fn measure_vfs_tree_bytes(
 }
 
 async fn stream_copy_single_file(
-    src_vfs: &LocalFileSystemVfs,
+    src_vfs: &dyn StorageBackend,
     src_path: &VfsPath,
-    dst_vfs: &LocalFileSystemVfs,
+    dst_vfs: &dyn StorageBackend,
     dst_path: &VfsPath,
     size_bytes: u64,
 ) -> Result<(), ApiErrorResponse> {
@@ -1149,7 +1178,18 @@ async fn stream_copy_single_file(
     const CHUNK: usize = 256 * 1024;
     if size_bytes == 0 {
         dst_vfs
-            .write_chunk(dst_path, 0, &[])
+            .write_bytes(dst_path, &[])
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        return Ok(());
+    }
+    if size_bytes <= CHUNK as u64 {
+        let bytes = src_vfs
+            .read_range(src_path, 0, size_bytes as usize)
+            .await
+            .map_err(ApiErrorResponse::from)?;
+        dst_vfs
+            .write_bytes(dst_path, &bytes)
             .await
             .map_err(ApiErrorResponse::from)?;
         return Ok(());
@@ -1170,16 +1210,12 @@ async fn stream_copy_single_file(
             .map_err(ApiErrorResponse::from)?;
         offset += bytes.len() as u64;
     }
-    dst_vfs
-        .truncate(dst_path, offset)
-        .await
-        .map_err(ApiErrorResponse::from)?;
     Ok(())
 }
 
 async fn copy_vfs_tree(
-    src_vfs: &LocalFileSystemVfs,
-    dst_vfs: &LocalFileSystemVfs,
+    src_vfs: &dyn StorageBackend,
+    dst_vfs: &dyn StorageBackend,
     src_root: &VfsPath,
     dst_root: &VfsPath,
 ) -> Result<(usize, u64), ApiErrorResponse> {
@@ -1272,8 +1308,8 @@ pub async fn transfer_entry(
         &req.dest_root_id,
     )?;
 
-    let (src_vfs, _, src_root) = resolve_vfs_and_sandbox(&state, &req.source_root_id)?;
-    let (dst_vfs, _, dst_root) = resolve_vfs_and_sandbox(&state, &req.dest_root_id)?;
+    let (src_vfs, src_root) = resolve_storage_backend(&state, &req.source_root_id).await?;
+    let (dst_vfs, dst_root) = resolve_storage_backend(&state, &req.dest_root_id).await?;
 
     if dst_root.access_mode == StorageAccessMode::ReadOnly
         || dst_root.status == StorageRootStatus::ReadOnlyLocked
@@ -1331,7 +1367,8 @@ pub async fn transfer_entry(
         .await
         .map_err(ApiErrorResponse::from)?;
 
-    let total_bytes = measure_vfs_tree_bytes(&src_vfs, &src_vfs_path, src_meta.file_type).await?;
+    let total_bytes =
+        measure_vfs_tree_bytes(src_vfs.as_ref(), &src_vfs_path, src_meta.file_type).await?;
     if !(req.source_root_id == req.dest_root_id && req.mode == TransferMode::Move) {
         if let Some(quota) = dst_root.quota_bytes {
             if dst_root.used_bytes.saturating_add(total_bytes) > quota {
@@ -1367,11 +1404,23 @@ pub async fn transfer_entry(
                 )
             }
             TransferMode::Copy => {
-                copy_vfs_tree(&src_vfs, &dst_vfs, &src_vfs_path, &dst_vfs_path).await?
+                copy_vfs_tree(
+                    src_vfs.as_ref(),
+                    dst_vfs.as_ref(),
+                    &src_vfs_path,
+                    &dst_vfs_path,
+                )
+                .await?
             }
         }
     } else {
-        let res = copy_vfs_tree(&src_vfs, &dst_vfs, &src_vfs_path, &dst_vfs_path).await?;
+        let res = copy_vfs_tree(
+            src_vfs.as_ref(),
+            dst_vfs.as_ref(),
+            &src_vfs_path,
+            &dst_vfs_path,
+        )
+        .await?;
         if req.mode == TransferMode::Move {
             if src_meta.file_type == VfsFileType::Directory {
                 src_vfs
@@ -1532,59 +1581,66 @@ pub async fn search_files(
         .map(|e| e.trim_start_matches('.').to_lowercase());
     let limit = query.limit.unwrap_or(100).min(500);
 
-    let roots_to_search: Vec<StorageRootView> = if let Some(ref rid) = query.root_id {
-        if let Some(r) = state.storage_manager.get_root(rid) {
-            require_root_read(&state, session.account_id(), session.role(), rid)?;
-            vec![r]
-        } else {
-            return Err(ApiErrorResponse::not_found(format!(
-                "Storage root '{rid}' not found"
-            )));
-        }
+    let backends_to_search: Vec<(Arc<dyn StorageBackend>, StorageRootView)> = if let Some(ref rid) =
+        query.root_id
+    {
+        require_root_read(&state, session.account_id(), session.role(), rid)?;
+        vec![resolve_storage_backend(&state, rid).await?]
     } else {
-        state
-            .storage_manager
-            .list_roots()
-            .into_iter()
-            .filter(|r| can_read_root(&state, session.account_id(), session.role(), &r.root_id))
-            .collect()
+        let mut list: Vec<(Arc<dyn StorageBackend>, StorageRootView)> = Vec::new();
+        for r in state.storage_manager.list_roots() {
+            if !can_read_root(&state, session.account_id(), session.role(), &r.root_id) {
+                continue;
+            }
+            if r.status == StorageRootStatus::Offline {
+                continue;
+            }
+            if let Ok((vfs, _sandbox, root)) = resolve_vfs_and_sandbox(&state, &r.root_id) {
+                list.push((Arc::new(LocalFsBackend::from_vfs(vfs)), root));
+            }
+        }
+        for (backend, root) in crate::routes::storage::list_cloud_storage_backends(&state).await? {
+            if can_read_root(&state, session.account_id(), session.role(), &root.root_id) {
+                list.push((backend, root));
+            }
+        }
+        list
     };
 
     let mut matches = Vec::new();
 
-    for root in roots_to_search {
+    for (backend, root) in backends_to_search {
         if root.status == StorageRootStatus::Offline {
             continue;
         }
 
-        let canonical_dir = StdPath::new(&root.canonical_host_path);
-        let mut dirs_to_visit = vec![canonical_dir.to_path_buf()];
+        let Ok(root_vfs) = VfsPath::new("/") else {
+            continue;
+        };
+        let mut dirs_to_visit = vec![root_vfs];
 
         while let Some(current_dir) = dirs_to_visit.pop() {
             if matches.len() >= limit {
                 break;
             }
 
-            let read_dir = match std::fs::read_dir(&current_dir) {
-                Ok(rd) => rd,
-                Err(_) => continue,
+            let Ok(entries) = backend.read_dir(&current_dir).await else {
+                continue;
             };
 
-            for entry in read_dir.flatten() {
+            for entry in entries {
                 if matches.len() >= limit {
                     break;
                 }
 
-                let name = entry.file_name().to_string_lossy().to_string();
+                let name = entry.name;
                 if name.starts_with('.') || name == ".umh-staging" || name == ".umh-versions" {
                     continue;
                 }
 
-                let path = entry.path();
-                let is_dir = path.is_dir();
-
+                let is_dir = entry.metadata.file_type == VfsFileType::Directory;
                 if is_dir {
-                    dirs_to_visit.push(path.clone());
+                    dirs_to_visit.push(entry.path.clone());
                 }
 
                 let name_lower = name.to_lowercase();
@@ -1595,33 +1651,22 @@ pub async fn search_files(
                 };
 
                 if matches_q && matches_ext {
-                    let rel_path = path
-                        .strip_prefix(canonical_dir)
-                        .map(|p| format!("/{}", p.to_string_lossy().replace('\\', "/")))
-                        .unwrap_or_else(|_| format!("/{name}"));
-
-                    let meta = entry.metadata().ok();
-                    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-                    let mtime = meta
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-
                     let mime = if is_dir { None } else { guess_mime_type(&name) };
+                    let mtime = entry.metadata.modified_at_utc_ms.unwrap_or(0) / 1000;
 
                     matches.push(FileItemView {
                         name,
-                        path: rel_path,
+                        path: entry.path.as_str().to_string(),
                         file_type: if is_dir {
                             "directory".to_string()
                         } else {
                             "file".to_string()
                         },
-                        size_bytes: size,
+                        size_bytes: entry.metadata.size_bytes,
                         modified_epoch_secs: mtime,
                         mime_type: mime,
-                        is_readonly: root.access_mode == StorageAccessMode::ReadOnly,
+                        is_readonly: entry.metadata.is_readonly
+                            || root.access_mode == StorageAccessMode::ReadOnly,
                     });
                 }
             }

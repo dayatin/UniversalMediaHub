@@ -181,12 +181,18 @@ impl MockAudioTranscodeRunner {
 
     /// Arguments from the most recent spawn invocation.
     pub fn last_args(&self) -> Option<Vec<OsString>> {
-        self.last_args.read().unwrap().clone()
+        self.last_args
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Session ID from the most recent spawn invocation.
     pub fn last_session_id(&self) -> Option<String> {
-        self.last_session_id.read().unwrap().clone()
+        self.last_session_id
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -200,8 +206,14 @@ impl AudioTranscodeCommandRunner for MockAudioTranscodeRunner {
     ) -> Result<TranscodeProcessGuard> {
         let args = build_audio_transcode_args(options)?;
         self.call_count.fetch_add(1, Ordering::SeqCst);
-        *self.last_args.write().unwrap() = Some(args);
-        *self.last_session_id.write().unwrap() = Some(session_id.to_string());
+        *self
+            .last_args
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(args);
+        *self
+            .last_session_id
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session_id.to_string());
 
         Ok(TranscodeProcessGuard::mock(session_id, None))
     }

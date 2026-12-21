@@ -19,7 +19,7 @@ use umh_crypto::cloud_secrets::{
 use umh_storage::{
     metadata::{StorageAccessMode, StorageClass, StorageRootDescriptor, StorageRootId},
     CollectionsPlaylistsRepository, EnrollRootRequest, OpenDalBackend, OpenDalProviderConfig,
-    PersistedCollection, StorageBackend, StorageRootStatus, UpdateRootRequest,
+    PersistedCollection, StorageBackend, StorageRootStatus, StorageRootView, UpdateRootRequest,
 };
 
 use crate::{
@@ -1219,6 +1219,147 @@ pub async fn delete_cloud_root(
         "root_id": root_id,
         "message": "Cloud storage root removed and encrypted credentials shredded"
     })))
+}
+
+fn build_cloud_root_descriptor_and_view(
+    state: &AppState,
+    rec: &PersistedCloudRootRecord,
+) -> Result<(StorageRootDescriptor, StorageRootView), ApiErrorResponse> {
+    let rid = StorageRootId::new(&rec.root_id).map_err(ApiErrorResponse::from)?;
+    let created_u64 = u64::try_from(rec.created_at_epoch_secs.max(0)).unwrap_or(0);
+    let updated_u64 = u64::try_from(
+        rec.last_probed_at_epoch_secs
+            .unwrap_or(rec.created_at_epoch_secs)
+            .max(0),
+    )
+    .unwrap_or(created_u64);
+
+    let descriptor = StorageRootDescriptor {
+        id: rid,
+        name: rec.name.clone(),
+        canonical_host_path: rec.target_summary.clone(),
+        storage_class: StorageClass::NetworkShare,
+        access_mode: rec.access_mode,
+        status: rec.status,
+        quota_bytes: None,
+        used_bytes: 0,
+        available_bytes: 0,
+        created_at_epoch_secs: created_u64,
+        last_health_check_epoch_secs: updated_u64,
+    };
+
+    let view = StorageRootView {
+        root_id: rec.root_id.clone(),
+        name: rec.name.clone(),
+        host_device_id: state.device_id(),
+        canonical_host_path: rec.target_summary.clone(),
+        storage_class: StorageClass::NetworkShare,
+        access_mode: rec.access_mode,
+        status: rec.status,
+        quota_bytes: None,
+        used_bytes: 0,
+        available_bytes: 0,
+        total_bytes: 0,
+        usage_percentage: 0.0,
+        physical_volume_key: None,
+        physical_total_bytes: 0,
+        physical_used_bytes: 0,
+        physical_available_bytes: 0,
+        versioning_enabled: false,
+        node_id: None,
+        node_name: None,
+        is_remote: false,
+        created_at: created_u64,
+        updated_at: updated_u64,
+    };
+
+    Ok((descriptor, view))
+}
+
+/// Resolves an enrolled encrypted cloud storage root from SQLite into an active
+/// [`OpenDalBackend`] (`Arc<dyn StorageBackend>`) and [`StorageRootView`].
+pub(crate) async fn resolve_cloud_storage_backend(
+    state: &AppState,
+    root_id: &str,
+) -> Result<Option<(std::sync::Arc<dyn StorageBackend>, StorageRootView)>, ApiErrorResponse> {
+    let Some(ref db) = state.db else {
+        return Ok(None);
+    };
+    let repo = CollectionsPlaylistsRepository::new(db.as_ref().clone());
+    let rows = repo
+        .list_collections(CLOUD_ROOT_PARTITION)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    let Some(col) = rows.into_iter().find(|item| item.collection.id == root_id) else {
+        return Ok(None);
+    };
+
+    let rec: PersistedCloudRootRecord =
+        serde_json::from_str(&col.collection.description).map_err(|e| {
+            ApiErrorResponse::internal_error(format!(
+                "Corrupt cloud storage record '{root_id}': {e}"
+            ))
+        })?;
+
+    if rec.status == StorageRootStatus::Offline {
+        return Err(ApiErrorResponse::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ROOT_OFFLINE",
+            format!("Storage root '{}' is offline", rec.name),
+        ));
+    }
+
+    let seed = cloud_seed_from_state(state);
+    let creds = decrypt_cloud_credentials(&seed, root_id, &rec.encrypted_credentials)
+        .map_err(ApiErrorResponse::from)?;
+    let (descriptor, view) = build_cloud_root_descriptor_and_view(state, &rec)?;
+    let opendal_cfg = to_opendal_config(&creds);
+    let backend =
+        OpenDalBackend::from_config(&opendal_cfg, descriptor).map_err(ApiErrorResponse::from)?;
+
+    Ok(Some((std::sync::Arc::new(backend), view)))
+}
+
+/// Lists all online encrypted cloud storage roots as unified [`StorageBackend`] instances
+/// for cross-root operations such as file search.
+pub(crate) async fn list_cloud_storage_backends(
+    state: &AppState,
+) -> Result<Vec<(std::sync::Arc<dyn StorageBackend>, StorageRootView)>, ApiErrorResponse> {
+    let Some(ref db) = state.db else {
+        return Ok(Vec::new());
+    };
+    let repo = CollectionsPlaylistsRepository::new(db.as_ref().clone());
+    let rows = repo
+        .list_collections(CLOUD_ROOT_PARTITION)
+        .await
+        .map_err(ApiErrorResponse::from)?;
+    let seed = cloud_seed_from_state(state);
+
+    let mut out = Vec::new();
+    for col in rows {
+        let Ok(rec) = serde_json::from_str::<PersistedCloudRootRecord>(&col.collection.description)
+        else {
+            continue;
+        };
+        if rec.status == StorageRootStatus::Offline {
+            continue;
+        }
+        let Ok(creds) = decrypt_cloud_credentials(&seed, &rec.root_id, &rec.encrypted_credentials)
+        else {
+            continue;
+        };
+        let Ok((descriptor, view)) = build_cloud_root_descriptor_and_view(state, &rec) else {
+            continue;
+        };
+        let opendal_cfg = to_opendal_config(&creds);
+        if let Ok(backend) = OpenDalBackend::from_config(&opendal_cfg, descriptor) {
+            out.push((
+                std::sync::Arc::new(backend) as std::sync::Arc<dyn StorageBackend>,
+                view,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

@@ -1,7 +1,16 @@
-//! `umh-files`: Universal file platform, chunked resumable transfers, and versioning for Universal Media Hub.
+//! `umh-files`: Universal file platform, unified transfer engine, chunked resumable transfers,
+//! and versioning for Universal Media Hub.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+
+/// Unified Transfer Engine (chunked Range transfers, resume, retry, BLAKE3, throttling & history).
+pub mod transfer_engine;
+
+pub use transfer_engine::{
+    BandwidthLimiter, EnqueueTransferRequest, RetryPolicy, TransferCheckpoint, TransferError,
+    TransferKind, TransferPriority, TransferRecord, TransferState, UnifiedTransferEngine,
+};
 
 /// File residency and synchronization state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,8 +1,8 @@
 # Universal Media Hub (UMH) — Root Engineering Contract
 
 This repository houses **Universal Media Hub (UMH)**:
-- **Rust Backend (`crates/`, `services/`):** `umh-host`, `umh-relay`, `umh-cli`, and 16 workspace library crates.
-- **Web SPA (`apps/web/`):** SvelteKit 2 + TypeScript + Tailwind v4 SPA (`build/` embedded into `umh-host` via `rust-embed` and published globally to Cloudflare Pages).
+- **Rust Backend (`crates/`, `services/`):** `umh-host`, `umh-node`, `umh-relay`, `umh-cli`, and 17 workspace library crates.
+- **Web SPA & PWA (`apps/web/`):** SvelteKit 2 + TypeScript + Tailwind CSS 3.4 PWA (`build/` embedded into `umh-host` via `rust-embed` and published globally to Cloudflare Pages).
 - **Native Flutter Clients (`packages/client_core/`, `apps/mobile/`, `apps/tv/`, `apps/desktop/`):** Shared core logic driving Android Mobile, Android TV, and Windows/Linux Desktop.
 - **Cloudflare & Deployment (`deploy/`, `docker/`, `packaging/`, `.github/workflows/`):** Cloudflare Pages/Workers/R2 Free Tier, Tailscale HTTPS (`tailscale serve`), Docker Compose, Kubernetes Helm v2, and OS installers.
 

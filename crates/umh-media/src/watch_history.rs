@@ -134,7 +134,10 @@ impl WatchHistoryManager {
         let (state, progress_ratio) = WatchProgress::calculate_state(position_secs, duration_secs);
         let key = (profile_id.to_string(), media_id.to_string());
 
-        let mut lock = self.records.write().expect("Watch history lock poisoned");
+        let mut lock = self
+            .records
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let existing = lock.get(&key);
         let previous_state = existing.map(|e| e.state).unwrap_or(PlaybackState::Unplayed);
@@ -166,7 +169,10 @@ impl WatchHistoryManager {
 
     /// Fetches progress record for a specific profile and media item.
     pub fn get_progress(&self, profile_id: &str, media_id: &str) -> Option<WatchProgress> {
-        let lock = self.records.read().expect("Watch history lock poisoned");
+        let lock = self
+            .records
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         lock.get(&(profile_id.to_string(), media_id.to_string()))
             .cloned()
     }
@@ -180,7 +186,10 @@ impl WatchHistoryManager {
         timestamp: &str,
     ) -> WatchProgress {
         let key = (profile_id.to_string(), media_id.to_string());
-        let mut lock = self.records.write().expect("Watch history lock poisoned");
+        let mut lock = self
+            .records
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let mut play_count = lock.get(&key).map(|e| e.play_count).unwrap_or(0);
         play_count = play_count.saturating_add(1);
@@ -207,13 +216,19 @@ impl WatchHistoryManager {
     /// Resets a media item back to unplayed.
     pub fn mark_as_unplayed(&self, profile_id: &str, media_id: &str) -> bool {
         let key = (profile_id.to_string(), media_id.to_string());
-        let mut lock = self.records.write().expect("Watch history lock poisoned");
+        let mut lock = self
+            .records
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         lock.remove(&key).is_some()
     }
 
     /// Retrieves all watch progress records for a profile, sorted by most recently played.
     pub fn get_profile_history(&self, profile_id: &str) -> Vec<WatchProgress> {
-        let lock = self.records.read().expect("Watch history lock poisoned");
+        let lock = self
+            .records
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut records: Vec<WatchProgress> = lock
             .values()
             .filter(|p| p.profile_id == profile_id)
@@ -225,7 +240,10 @@ impl WatchHistoryManager {
 
     /// Retrieves all in-progress items for a profile, sorted by most recently played.
     pub fn get_continue_watching(&self, profile_id: &str, limit: usize) -> Vec<WatchProgress> {
-        let lock = self.records.read().expect("Watch history lock poisoned");
+        let lock = self
+            .records
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut in_progress: Vec<WatchProgress> = lock
             .values()
             .filter(|p| p.profile_id == profile_id && p.state == PlaybackState::InProgress)
@@ -323,7 +341,10 @@ impl WatchHistoryManager {
 
     /// Hydrates watch history records from durable SQLite persistence on boot.
     pub fn hydrate_records(&self, records: Vec<WatchProgress>) {
-        let mut lock = self.records.write().expect("Watch history lock poisoned");
+        let mut lock = self
+            .records
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for rec in records {
             let key = (rec.profile_id.clone(), rec.media_id.clone());
             lock.insert(key, rec);
@@ -332,7 +353,10 @@ impl WatchHistoryManager {
 
     /// Returns a snapshot of all watch progress records across profiles.
     pub fn export_records(&self) -> Vec<WatchProgress> {
-        let lock = self.records.read().expect("Watch history lock poisoned");
+        let lock = self
+            .records
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         lock.values().cloned().collect()
     }
 }

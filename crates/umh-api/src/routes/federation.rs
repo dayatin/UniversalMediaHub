@@ -35,7 +35,7 @@ use umh_media::models::{Movie, Photo, Series, Track};
 use umh_networking::relay::{RelayAdmissionTicket, DEFAULT_MAX_TICKET_TTL_SECS};
 use umh_storage::{
     PersistedFederatedNode, PersistedTrustedHub, StorageAccessMode, StorageClass,
-    StorageRootStatus, StorageRootView, VfsPath, VirtualFileSystem,
+    StorageRootStatus, StorageRootView, VfsPath,
 };
 use umh_streaming::session::StreamingSession;
 
@@ -3377,7 +3377,7 @@ pub async fn issue_agent_capability_token(
 }
 
 async fn compute_vfs_file_blake3_hex(
-    vfs: &umh_storage::LocalFileSystemVfs,
+    vfs: &dyn umh_storage::StorageBackend,
     vfs_path: &VfsPath,
     total_size: u64,
 ) -> Result<String, ApiErrorResponse> {
@@ -3457,15 +3457,16 @@ pub async fn serve_peer_capability_stream(
         hub.hub_public_key_hex.clone()
     };
 
-    // Enforce physical StorageSandbox containment & live file BLAKE3 hash pin before serving bytes.
-    let (vfs, _sandbox, _root) =
-        crate::routes::files::resolve_vfs_and_sandbox(&state, &token.root_id)?;
+    // Enforce physical StorageSandbox / OpenDAL containment & live file BLAKE3 hash pin before serving bytes.
+    let (vfs, _root) =
+        crate::routes::files::resolve_storage_backend(&state, &token.root_id).await?;
     let vfs_path = VfsPath::new(&token.relative_path).map_err(ApiErrorResponse::from)?;
     let meta = vfs
         .metadata(&vfs_path)
         .await
         .map_err(ApiErrorResponse::from)?;
-    let actual_blake3_hex = compute_vfs_file_blake3_hex(&vfs, &vfs_path, meta.size_bytes).await?;
+    let actual_blake3_hex =
+        compute_vfs_file_blake3_hex(vfs.as_ref(), &vfs_path, meta.size_bytes).await?;
 
     token
         .verify_for_stream(

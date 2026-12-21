@@ -6,10 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 use tracing::{info, warn};
 use umh_crypto::identity::DeviceIdentityKeypair;
 use umh_federation::{
@@ -20,6 +17,7 @@ use umh_identity::{
     normalize_agent_pair_code, session_key_fingerprint, AgentEnrollmentReceipt,
     AgentEnrollmentRequest, AgentTransportMode, AgentWatchedRootSummary,
 };
+use umh_node::hub_link::post_json_to_hub;
 
 const PAIRING_STATE_FILE: &str = "agent_pairing.json";
 
@@ -99,59 +97,7 @@ fn save_persisted_pairing(data_dir: &Path, pairing: &PersistedAgentPairing) -> R
     Ok(())
 }
 
-async fn post_json_to_hub(
-    url: &str,
-    body_json: &[u8],
-    agent_device_id: &str,
-    bearer_token: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("curl");
-    cmd.arg("-fsS")
-        .arg("-X")
-        .arg("POST")
-        .arg("--max-time")
-        .arg("15")
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-H")
-        .arg(format!("X-UMH-Agent-Device-Id: {agent_device_id}"));
-    if let Some(tok) = bearer_token {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {tok}"));
-    }
-    cmd.arg("--data-binary")
-        .arg("@-")
-        .arg(url)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed spawning curl for hub request {url}: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(body_json)
-            .await
-            .map_err(|e| format!("Failed streaming JSON to curl for {url}: {e}"))?;
-        let _ = stdin.shutdown().await;
-    }
-
-    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
-        .await
-        .map_err(|_| format!("Timed out calling Primary Hub endpoint {url}"))?
-        .map_err(|e| format!("HTTP execution failed for {url}: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!(
-            "Primary Hub {url} returned {}: {stderr}",
-            output.status
-        ));
-    }
-    Ok(output.stdout)
-}
+// Native Rust HTTP/TLS transport (`umh_node::hub_link::post_json_to_hub`) replaces external `curl` shelling.
 
 /// Ensures the `StorageAgent` is mutually paired with its Primary Hub via `XXXX-XXXX` code,
 /// verifying the Hub's Ed25519 signature and deriving the mutual Noise/X25519 session key.

@@ -3469,3 +3469,197 @@
 ### Fixed
 - Aligned `apps/web/src/lib/api/ws.ts` client message serialization with Rust backend `ClientMessage` (`{ action, data }`) and server `ServerMessage::Event` (`data` envelope) unwrapping, enabling live `Sync Active` WebSocket telemetry and `cast:*` cross-device synchronization.
 - Fixed theater remote control button contrast inside `#umh-player-root` (`VideoPlayer.svelte`) for legible dark-mode controls across light host themes.
+
+
+---
+
+## [2026-12-20T18:36:00+05:30] — Universal Device Mesh Evolution: Stage 0 / Phase 0.1 / Subphase 0.1.1 (`VERIFIED`)
+### Added
+- Created root `PROJECT_STATUS.md` with the persistent Stage 0–9 tracking matrix (`0.1.1` = `VERIFIED`, `0.1.2` = `READY`) and governance document inventory.
+- Recorded read-only repository, workspace, build-system, dependency, platform, documentation, toolchain, and Git state baseline in `TODO.md` and `CHANGELOG.md` without modifying any implementation or architectural source files.
+
+
+---
+
+## [2026-12-20T19:02:00+05:30] — Universal Device Mesh Evolution: Stage 0 / Phase 0.1 / Subphase 0.1.2 (`VERIFIED`)
+### Added
+- Created evidence-backed `GAP_REGISTER.md` documenting walkthrough-to-source verification and 11 prioritized gaps (`GAP-01` through `GAP-11`) across storage wiring, `umh-node`, WebRTC/connectivity fabric, hubless cloud coordination, distributed metadata, cross-platform storage parity, unified transfer/failover, Web/PWA UX, security/panic hygiene, performance benchmarks, and standalone CI release packaging.
+### Changed
+- Updated `PROJECT_STATUS.md` (`0.1.1` = `APPROVED`, `0.1.2` = `VERIFIED`, `0.2.1` = `READY`) and appended Subphase `0.1.2` log to `TODO.md`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 0 → Phase 0.2 → Subphase 0.2.1 (2026-12-20)
+### Added
+- `ARCHITECTURE.md`: Target Universal Device Mesh architecture preserving and evolving `v1.1.0` across 5 pillars (`umh-node`, Connectivity Fabric, Quota-Aware Cloudflare Coordination, 6-Entity Distributed Metadata, Unified Media & Transfer Engine), with explicit Cloudflare free-tier/cost limits, honest platform boundaries, and additive `0011+` migration strategy.
+- `REQUIREMENTS.md`: Root Mesh requirements specification extending `docs/REQUIREMENTS.md` with `FR-MESH-*`, `FR-CONN-*`, `FR-CLOUD-*`, `FR-META-*`, `FR-XFER-*`, `FR-PWA-*`, and `NFR-MESH-*`.
+- `CODEBASE_GUIDE.md`: Workspace layout, crate/app inventory, Antigravity multi-agent ownership map, interface contracts, and verification commands.
+- `IMPLEMENTATION_PLAN.md`: Staged implementation roadmap (`1.1.1`–`9.1.2`) mapping `GAP-01`..`GAP-11` with complexity, time/token budgets, and stage acceptance criteria.
+### Changed
+- `PROJECT_STATUS.md`: Marked `0.1.2` `APPROVED`, `0.2.1` `VERIFIED`, expanded full `1.1.1`–`9.1.2` tracking table, and set `1.1.1` `READY`.
+- `TODO.md`: Appended Subphase `0.2.1` completion log (append-only).
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 1 → Phase 1.1 → Subphase 1.1.1 (2026-12-20)
+### Added
+- `crates/umh-api/src/routes/storage.rs`: `resolve_cloud_storage_backend` & `list_cloud_storage_backends` helpers constructing `OpenDalBackend` (`Arc<dyn StorageBackend>`) from encrypted SQLite cloud root records.
+- `crates/umh-api/src/routes/files.rs`: `resolve_storage_backend` unifying `LocalFsBackend` (`StorageSandbox`) and `OpenDalBackend` dispatch.
+- `crates/umh-api/tests/storage_backend_unified_tests.rs`: End-to-end HTTP integration test verifying `LocalFsBackend` containment and `OpenDalBackend` WebDAV browse/mkdir/transfer (Local ↔ Cloud)/metadata+BLAKE3/HTTP 206 Range download/copy/rename/search/delete.
+### Changed
+- `crates/umh-api/src/routes/files.rs` & `crates/umh-api/src/routes/federation.rs`: Replaced hardcoded `LocalFileSystemVfs` calls with `Arc<dyn StorageBackend>` across all VFS file routes, cross-root transfers, search, and direct peer capability streaming (closing `GAP-01`).
+- `GAP_REGISTER.md`, `PROJECT_STATUS.md`, `TODO.md`: Recorded `GAP-01` closed and Subphase `1.1.1` verified.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 1 → Phase 1.1 → Subphase 1.1.2 (2026-12-20)
+### Added
+- `crates/umh-node`: Lightweight standalone Universal Device Node library (`NodeConfig`, `NodeIdentityStore`, `reconcile_enrolled_roots`, `UniversalNodeRuntime`) enabling zero-backend local hosting with persistent Ed25519/X25519 identity, local SQLite WAL, multi-root enrollment, and removable-drive online/offline reconciliation.
+- `services/node` (`umh-node` binary): Standalone daemon CLI with graceful shutdown, `--healthcheck`, and `--print-identity`.
+- `crates/umh-node/tests/node_runtime_tests.rs`: Integration tests verifying reboot identity/root persistence, standalone HTTP API serving, and removable-drive unplug/replug lifecycle without metadata loss.
+### Changed
+- `Cargo.toml`: Added `crates/umh-node` and `services/node` workspace members.
+- `PROJECT_STATUS.md`, `TODO.md`: Marked `1.1.1` `APPROVED`, `1.1.2` `VERIFIED`, and `1.1.3` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 1 → Phase 1.1 → Subphase 1.1.3 (2026-12-20)
+### Added
+- `crates/umh-node/src/hub_link.rs`: Pure-Rust `reqwest` (`rustls` + `http2`) Primary Hub connector (`post_json_to_hub`, `enroll_node_with_hub`, `push_node_heartbeat_and_diff`) shared by `umh-node` and `umh-host`.
+- `crates/umh-node/tests/hub_link_tests.rs`: End-to-end integration test verifying native Rust HTTP pairing, X25519 mutual session key agreement, and incremental folder diff/heartbeat sync against a live local Primary Hub.
+### Changed
+- `services/host/src/agent.rs`: Eliminated `Command::new("curl")` subprocess shelling in favor of `umh_node::hub_link::post_json_to_hub`, preserving 100% `umh-host --role StorageAgent` compatibility.
+- `GAP_REGISTER.md`, `PROJECT_STATUS.md`, `TODO.md`: Closed `GAP-02`, marked `1.1.3` `VERIFIED` (**Stage 1 Complete**), and set `2.1.1` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 2 → Phase 2.1 → Subphase 2.1.1 (2026-12-20)
+### Added
+- `crates/umh-networking/src/transport_manager.rs`: Unified Connectivity Fabric `TransportManager` with concurrent candidate probing (`tokio::task::JoinSet`), deterministic tier/RTT ranking (`DirectLan` → `Overlay` → `WebRtcP2p` → `BlindRelay`), automatic fallback reason diagnostics, live TCP RTT probing (`DefaultTcpMeshProber`), and endpoint classifier (`classify_endpoint_kind`).
+- `crates/umh-networking/tests/transport_manager_tests.rs`: 4 unit and live-TCP integration tests validating priority ranking, relay fallback diagnostics, live overlay selection, and endpoint classification.
+### Changed
+- `crates/umh-networking/src/lib.rs`: Re-exported `transport_manager` types.
+- `PROJECT_STATUS.md`, `TODO.md`: Marked `1.1.3` `APPROVED`, `2.1.1` `VERIFIED`, and `2.1.2` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 2 → Phase 2.1 → Subphase 2.1.2 (2026-12-20)
+### Added
+- `crates/umh-networking/src/webrtc.rs`: Pure-Rust RFC 5389 STUN Binding UDP probe (`build_stun_binding_request`, `build_stun_binding_response`, `parse_stun_binding_response`, `probe_stun_server`), `IceServerConfig` (explicitly rejecting `*.workers.dev`/`*.pages.dev` as TURN relays), `IceCandidate`, Ed25519-signed `SignalingEnvelope` (`SdpOffer`/`SdpAnswer`/`IceCandidates`), and `WebRtcMeshProber` for `TransportManager`.
+- `crates/umh-networking/tests/webrtc_ice_tests.rs`: 3 unit and live-UDP integration tests verifying STUN reflexive discovery, Tier-3 WebRTC P2P selection, Cloudflare Workers TURN rejection, and signaling signature integrity.
+### Changed
+- `crates/umh-networking/src/lib.rs`: Re-exported `webrtc` module and types.
+- `PROJECT_STATUS.md`, `TODO.md`: Marked `2.1.1` `APPROVED`, `2.1.2` `VERIFIED`, and `2.1.3` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 2 → Phase 2.1 → Subphase 2.1.3 (2026-12-20)
+### Added
+- `crates/umh-networking/src/transport_manager.rs`: `RoamingEvent`, `RoamingTransitionReport`, and `TransportManager::handle_roaming_event` tracking tier promotion and degradation across network switches.
+- `crates/umh-api/src/routes/network.rs` & `crates/umh-api/tests/network_diagnostics_tests.rs`: Authenticated `GET /api/v1/network/diagnostics` and `POST /api/v1/network/probe` endpoints with live roaming promotion integration tests.
+- `packages/client_core/lib/src/network/mesh_transport_selector.dart` & `test/mesh_transport_selector_test.dart`: Cross-platform Dart 4-tier transport selector (`directLan` → `overlay` → `webrtcP2p` → `blindRelay`), endpoint classifier, and roaming telemetry matching Rust `TransportManager`.
+### Changed
+- `crates/umh-api/src/state.rs`, `routes/mod.rs`, `router.rs`: Wired `transport_manager` into `AppState` and mounted `/api/v1/network/*`.
+- `GAP_REGISTER.md`, `PROJECT_STATUS.md`, `TODO.md`: Closed `GAP-03`, marked `2.1.3` `VERIFIED` (**Stage 2 Complete**), and set `3.1.1` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 3 → Phase 3.1 → Subphase 3.1.1 (2026-12-20)
+### Added
+- `apps/cf-discovery/migrations/0001_mesh_coordination.sql`: Zero-knowledge D1 schema (`mesh_devices`, `mesh_metadata_cursors`, `mesh_quota_daily`).
+- `apps/cf-discovery/src/signaling_room.ts`: Opt-in `MeshSignalingRoom` Durable Object for bounded WebRTC SDP/ICE signaling and peer presence (zero media bytes).
+- `apps/cf-discovery/QUOTAS_AND_DEGRADATION.md`: Transparent Cloudflare free-tier/paid quota documentation, client backoff guidance, and cloud-independent graceful degradation guarantees.
+### Changed
+- `apps/cf-discovery/src/index.ts`, `wrangler.jsonc`, `test/worker.test.ts`: Added `GET /quota`, daily request budget guard (`429` + `Retry-After` + `offline_fallback`), signed D1 device/revocation/cursor endpoints, opt-in DO signaling/presence forwarding, and 3 new Vitest suites (`6/6` passing).
+- `GAP_REGISTER.md`, `PROJECT_STATUS.md`, `TODO.md`: Closed `GAP-04`, marked `3.1.1` `VERIFIED`, and set `3.1.2` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 3 → Phase 3.1 → Subphase 3.1.2 (2026-12-20)
+### Added
+- `crates/umh-storage/migrations/0011_distributed_mesh_metadata.sql`: Additive 6-entity distributed mesh metadata schema (`physical_devices`, `storage_nodes`, `storage_sources`, `logical_libraries`, `logical_files`, `physical_replicas`, `metadata_events`) with idempotent backfill from `storage_roots`.
+- `crates/umh-storage/src/mesh_metadata.rs` & `tests/mesh_metadata_tests.rs`: `MeshMetadataRepository` and integration test verifying logical-vs-hash identity decoupling, multi-replica offline/online availability, tombstones, and event log persistence.
+### Changed
+- `crates/umh-storage/src/lib.rs` & `tests/migration_tests.rs`: Exported mesh metadata repository types and updated migration target version assertion to `11`.
+- `PROJECT_STATUS.md`, `TODO.md`: Marked `3.1.1` `APPROVED`, `3.1.2` `VERIFIED`, and `3.1.3` `READY`.
+
+---
+
+## [Unreleased — Universal Device Mesh Evolution] Stage 3 → Phase 3.1 → Subphase 3.1.3 (2026-12-20)
+### Added
+- `crates/umh-storage/src/reconciliation.rs`: Hybrid Logical Clock (`HlcTimestamp`), Ed25519-signed `SignedMetadataEvent`, and `MetadataReconciler` providing deterministic offline delta reconciliation, `.umh-conflict-<node>-<ts>` conflict-copy preservation, and tombstone deletion propagation.
+- `crates/umh-storage/tests/reconciliation_tests.rs`: Integration tests verifying forged-signature rejection, partitioned two-node concurrent edit conflict preservation, and tombstone propagation.
+### Changed
+- `crates/umh-storage/Cargo.toml` & `src/lib.rs`: Linked `umh-crypto` and re-exported reconciliation symbols.
+- `GAP_REGISTER.md`, `PROJECT_STATUS.md`, `TODO.md`: Closed `GAP-05`, marked `3.1.3` `VERIFIED` (**Stage 3 Complete**), and set `4.1.1` `READY`.
+
+### Subphase 4.1.1 — Multi-Root `StorageBackend` Indexer & Removable-Drive Replica Synchronizer
+- **Added (`crates/umh-node/src/indexer.rs`, `crates/umh-node/src/lib.rs`, `crates/umh-node/Cargo.toml`):** Implemented `MultiRootIndexer` & `IndexRootReport` supporting unified indexing across `LocalFsBackend` (sandboxes/removable drives) and `OpenDalBackend` (S3/R2/WebDAV/SFTP/NAS) into `MeshMetadataRepository`, generating BLAKE3 hashes, immutable `logical_files` records, `physical_replicas`, Ed25519-signed metadata events, and `sync_source_availability` for removable-drive unplug/replug transitions.
+- **Verified (`crates/umh-node/tests/multi_root_indexer_tests.rs`):** `cargo fmt --all -- --check` (pass), `cargo clippy -p umh-node --all-targets -- -D warnings` (0 warnings), and `cargo test -p umh-node -- --test-threads=2` (`4/4` integration tests passed).
+
+### Subphase 4.1.2 — Real Android (`MediaStore`/SAF/`WorkManager`) & iOS (`PHAsset`/Keychain/`BGProcessingTask`) Camera-Roll Backup
+- **Android (`apps/mobile/android/app/src/main/`):** Added scoped media permissions in `AndroidManifest.xml`; upgraded `CameraBackupWorker.kt` from ping-only to incremental `MediaStore` scanning + authenticated chunked uploads; extended `MainActivity.kt` with `configureSyncCredentials`, `scanCameraRoll`, `readMediaAssetBytes`, `pickSafDirectory` (`ACTION_OPEN_DOCUMENT_TREE` with persistable permissions), and honest `getBackgroundCapabilities`.
+- **iOS (`apps/mobile/ios/Runner/`):** Added `NSPhotoLibraryUsageDescription` in `Info.plist`; upgraded `AppDelegate.swift` with PhotoKit (`PHAsset`/`PHAssetResourceManager`) scanning, Keychain token storage (`SecItem*`), `UIDocumentPickerViewController` folder authorization, and `BGProcessingTask` chunked upload honoring `expirationHandler`.
+- **Shared Core (`packages/client_core/`):** Added `NativeMediaScanner`, `MethodChannelNativeMediaScanner`, `NativeBackgroundCapabilities`, `nativeMediaScannerProvider`, and `PhotoBackupNotifier.scanAndBackupNativeCameraRoll` (lazy per-asset BLAKE3 deduplication + chunked upload).
+- **Verified:** `packages/client_core` `flutter analyze` (0 issues) & `flutter test` (`84/84` passed); `apps/mobile` `flutter analyze` (0 issues) & `flutter test` (`7/7` passed). (Native Kotlin/Swift compilation runs in CI on Linux/macOS runners.)
+- **Verification Addendum (`4.1.2`):** Removed unused `MessageDigest` import in `CameraBackupWorker.kt`, added `Subphase 4.1.2` unit tests in `packages/client_core/test/blake3_sync_backup_test.dart`, and verified `flutter analyze` (0 issues) + `flutter test` across `packages/client_core` (`84/84`), `apps/mobile` (`7/7`), `apps/desktop` (`8/8`), and `apps/tv` (`5/5`). Marked `4.1.2` `VERIFIED` and `4.1.3` `READY` in `PROJECT_STATUS.md`.
+
+### Subphase 4.1.3 — Real OS File Pickers, Desktop `Directory.watch` Live Sync & Honest OS Capability Matrix (Stage 4 Complete, `GAP-06` Closed)
+- **Added (`packages/client_core/lib/src/files/system_file_bridge.dart`, `providers.dart`, `MainActivity.kt`, `AppDelegate.swift`):** Implemented `OsFilePicker` / `SystemOsFilePicker` & `osFilePickerProvider` supporting Win32, macOS `osascript`, Linux `zenity`/`kdialog`, Android `ACTION_OPEN_DOCUMENT`, and iOS `UIDocumentPickerViewController`.
+- **Changed (`apps/mobile/lib/screens/files_screen.dart`, `apps/desktop/lib/screens/desktop_files_view.dart`):** Replaced synthetic text-payload upload dialogs with real OS file picking feeding actual file bytes into chunked uploads.
+- **Added (`packages/client_core/lib/src/sync/desktop_folder_sync.dart`):** Implemented debounced live `Directory.watch(recursive: true)` auto-sync (`startWatchingPair`, `stopWatchingPair`, `activeWatcherCount`) ignoring `.umh-versions`/temp files with clean disposal.
+- **Documented (`docs/PLATFORM_CAPABILITIES.md`, `GAP_REGISTER.md`):** Published honest per-OS storage & background execution capability matrix and closed `GAP-06`.
+- **Verified:** `packages/client_core` (`flutter analyze` 0, `86/86` tests including `os_picker_and_watcher_test.dart`), `apps/mobile` (`flutter analyze` 0, `7/7`), `apps/desktop` (`flutter analyze` 0, `8/8`).
+
+### Subphase 4.1.3 — Real OS File Pickers, Desktop `Directory.watch` Sync & Honest OS Capability Docs (**Stage 4 Complete**)
+- **OS File & Folder Pickers:** Wired `OsFilePicker`/`SystemOsFilePicker` (`osFilePickerProvider`) across Android (`MainActivity.kt`), iOS (`AppDelegate.swift`), `apps/mobile/lib/screens/files_screen.dart`, `apps/desktop/lib/screens/desktop_files_view.dart`, and `apps/desktop/lib/screens/desktop_settings_view.dart`.
+- **Desktop Watcher & Docs:** Added `Directory.watch` debounced background sync in `packages/client_core/lib/src/sync/desktop_folder_sync.dart`, tests in `packages/client_core/test/os_picker_and_watcher_test.dart`, and honest OS capability matrix in `docs/PLATFORM_CAPABILITIES.md`.
+- **Verified:** `flutter analyze` (`0` issues) & `flutter test` across `packages/client_core` (`86/86`), `apps/mobile` (`7/7`), `apps/desktop` (`8/8`), and `apps/tv` (`5/5`). Closed `GAP-06`, marked `4.1.3` `VERIFIED`, and set `5.1.1` `READY`.
+
+### Subphase 5.1.1 — Unified Transfer Engine (`crates/umh-files` & `packages/client_core`)
+- **Rust (`crates/umh-files/src/transfer_engine.rs`, `src/lib.rs`, `Cargo.toml`):** Implemented `UnifiedTransferEngine` with chunked `StorageBackend::read_range` transfers, pause/resume checkpointing, exponential backoff `RetryPolicy`, streaming BLAKE3 integrity verification (rejecting corruption), token-bucket `BandwidthLimiter`, priority dispatch, and transfer history.
+- **Dart (`packages/client_core/lib/src/sync/unified_transfer_engine.dart`, `providers.dart`, `client_core.dart`):** Implemented `UnifiedTransferEngine`, `BandwidthTokenBucket`, `TransferHistoryEntry`, and `unifiedTransferEngineProvider` unifying chunked uploads, HTTP Range resumable downloads, retries, BLAKE3 verification, bandwidth throttling, and history.
+- **Verified:** `crates/umh-files` (`cargo fmt --check`, `clippy -D warnings` 0, `3/3` tests in `transfer_engine_tests.rs`); `packages/client_core` (`flutter analyze` 0, `89/89` tests including `unified_transfer_engine_test.dart`).
+
+### Subphase 5.1.2 — Distributed Replica Ranking & Mid-Session Multi-Source Streaming Failover (Stage 5 Complete, `GAP-07` Closed)
+- **Rust (`crates/umh-streaming/src/replica_failover.rs`, `src/lib.rs`, `tests/replica_failover_tests.rs`):** Implemented deterministic replica ranking (`OfflineLocalCache` > `DirectLan` > `OverlayMesh` > `DirectP2p` > `BlindRelay` > `CloudObject`, filtering `Offline` replicas) and stateful `MultiSourceFailoverCoordinator` preserving seek position, audio track, subtitle track, and ABR tier across mid-session source drops.
+- **Dart (`packages/client_core/lib/src/playback/recovery/multi_source_failover.dart`, `client_core.dart`, `test/multi_source_failover_test.dart`):** Implemented matching client-side `MultiSourceFailoverManager` with `PlaybackSessionSnapshot` preservation and offline cache preference.
+- **Verified:** `crates/umh-streaming` (`cargo fmt --check`, `clippy -D warnings` 0, `53/53` tests passed); `packages/client_core` (`flutter analyze` 0, `90/90` tests passed); closed `GAP-07`.
+
+### Subphase 6.1.1 — Installable `apps/web` PWA & Unified Device Mesh Dashboard
+- **PWA (`apps/web/static/manifest.webmanifest`, `static/sw.js`, `src/app.html`, `src/lib/utils/pwa.ts`, `src/routes/+layout.svelte`):** Added installable standalone PWA manifest, safe app-shell Service Worker (explicitly excluding `/api/` and HTTP Range streams), automatic registration, and accessible offline connectivity banner.
+- **Device Mesh Dashboard (`apps/web/src/lib/api/network.ts`, `src/lib/components/mesh/DeviceMeshDashboard.svelte`, `Sidebar.svelte`, `+page.svelte`):** Added `#mesh` view displaying live transport tier/RTT/roaming diagnostics, 1-click Re-Probe Mesh, QR Device Pairing, Add Folder/Drive, Transfer Center, authorized storage sources/ACLs, and honest PWA capability boundaries.
+- **Verified (`apps/web`):** `npm run check` (0 errors, 0 warnings), `npm run test` (`141/141` passed including `pwa.test.ts`), `npm run build` (PASS).
+
+### Subphase 6.1.2 — Flutter Desktop, Mobile & TV (D-Pad Safe) Device Mesh UX Parity (Stage 6 Complete, `GAP-08` Closed)
+- **Added (`packages/client_core/lib/src/ui/device_mesh_panel.dart`, `client_core.dart`, `test/device_mesh_panel_test.dart`):** Created shared `UmhDeviceMeshPanel` supporting Desktop/Mobile interactive mode (Pair/Connect Hub + Add Folder/Drive) and 10-foot Android TV D-pad mode (`isTvMode: true`).
+- **Wired (`apps/desktop/lib/screens/desktop_storage_view.dart`, `apps/mobile/lib/screens/storage_screen.dart`, `apps/tv/lib/screens/tv_home_screen.dart`):** Mounted Device Mesh status & quick actions across Desktop, Mobile, and TV (`DPadFocusBuilder` Mesh Status modal).
+- **Verified:** `packages/client_core` (`92/92`), `apps/mobile` (`7/7`), `apps/desktop` (`8/8`), `apps/tv` (`5/5`) — all `flutter analyze` 0 issues; closed `GAP-08`.
+
+### Subphase 7.1.1 — Eliminated Production `.unwrap()` / `.expect()` Calls & Added Security Regression Tests
+- **Hardened (`crates/umh-ai`, `crates/umh-streaming`, `crates/umh-media`, `crates/umh-storage`, `crates/umh-api`):** Eliminated all `91` non-test `.unwrap()` / `.expect()` calls (`0` remaining) using `std::sync::PoisonError::into_inner` for `RwLock` poisoning recovery, safe `Option`/`Result` fallbacks in `engine.rs`, `nfo.rs`, `archive.rs`, `health.rs`, `admin.rs`, `photos_ops.rs`, `shares.rs`, and panic-free `OsString` flags in `hwaccel.rs`.
+- **Tests (`crates/umh-storage/tests/security_containment_regression_tests.rs`, `crates/umh-media/tests/malformed_input_regression_tests.rs`):** Added path traversal, null-byte, ReadOnly write-block, symlink escape, and adversarial NFO XML regression tests.
+- **Verified:** `cargo fmt --all -- --check`, `cargo clippy` (`-D warnings`, 0 warnings), all test suites across `umh-ai`, `umh-streaming`, `umh-media`, `umh-storage`, plus `umh-api` `zero_trust_security_drills` (`5/5`) and `acl_tests` (`1/1`).
+
+### Subphase 7.1.2 — Mesh Token Security (`aud`/`exp`/`jti`, Key Rotation, Offline Revocation), Wasmtime CVE Patch & `SECURITY.md` (Stage 7 Complete, `GAP-09` Closed)
+- **Added (`crates/umh-security/src/mesh_tokens.rs`, `src/lib.rs`, `Cargo.toml`, `tests/mesh_security_tests.rs`):** Implemented `MeshTokenVerifier`, `KeyRotationRing` (grace-period key rotation), `ReplayProtectionCache` (bounded `jti` replay defense), and `OfflineRevocationLedger` (signed revocation merge & forgery rejection).
+- **Supply Chain (`Cargo.lock`):** Upgraded `wasmtime` `51.0.1 -> 51.0.2` patching `RUSTSEC-2026-0691`, `RUSTSEC-2026-0692`, and `RUSTSEC-2026-0693`.
+- **Docs (`SECURITY.md`, `GAP_REGISTER.md`):** Refreshed root `SECURITY.md` for UMH v2.0 Universal Device Mesh and closed `GAP-09`.
+- **Verified:** `cargo fmt --check`, `clippy -p umh-security -D warnings` (0), `umh-security` tests (`2/2`), `cargo deny check` (`advisories ok, bans ok, licenses ok, sources ok`), and `cargo audit` (exit 0).
+
+### Subphase 8.1.1 — Reproducible Performance & Cloud Quota Benchmark Suite + `PERFORMANCE.md` (Stage 8 Complete, `GAP-10` Closed)
+- **Added (`crates/umh-files/tests/performance_benchmark_suite.rs`, `PERFORMANCE.md`):** Built and executed `--release` benchmark harness measuring BLAKE3 hashing (`5,179.0 MiB/s`), chunked verified transfer (`706.9 MiB/s`), SQLite WAL mesh indexing (`8,503 files/sec`) & lookup (`41.5 µs/query`), and 10-device Cloudflare Free-Tier quota headroom (`4,520 req/day`, `4%`).
+- **Verified:** `cargo fmt --check`, `cargo clippy -p umh-files --all-targets -- -D warnings` (0 warnings), `performance_benchmark_suite` (`3/3` passed in `--release`); closed `GAP-10`.
+
+### Subphase 9.1.1 — Per-Target Selectable GitHub Actions, Standalone Non-Nested Artifacts & Version Alignment (`GAP-11` Closed)
+- **CI/CD (`.github/workflows/build_all.yml`):** Added 11 individually selectable targets (`web-spa`, `cf-discovery`, `backend-{linux,windows,macos}` with `umh-node`, `android-mobile`, `android-tv`, `ios`, `desktop-{windows,linux,macos}`) publishing separate standalone artifacts with SHA256SUMS (removed nested mega-ZIP).
+- **Android (`apps/mobile/android/app/build.gradle.kts`, `apps/tv/android/app/build.gradle.kts`):** Removed template `TODO` placeholders and wired env-backed release keystore signing with debug fallback.
+- **Versioning & Docs (`apps/web`, `apps/cf-discovery`, `apps/{mobile,desktop,tv}`, `AGENTS.md`, `GAP_REGISTER.md`):** Aligned user-facing versions to `2.0.0`, reconciled `AGENTS.md` Tailwind CSS 3.4 metadata, and closed `GAP-11`.
+- **Verified:** `apps/web` (`141/141` + `vite build` PASS), `apps/cf-discovery` (`6/6` PASS).
+
+### Subphase 9.1.2 — Final Cross-Platform Verification & `V2_0_0_PRODUCTION_SIGN_OFF.md` (All Stages 0–9 Complete)
+- **Published (`TESTING.md`, `USER_GUIDE.md`, `ONBOARDING.md`, `V2_0_0_PRODUCTION_SIGN_OFF.md`, `PROJECT_STATUS.md`):** Delivered complete v2.0.0 testing strategy, user & onboarding guides, and evidence-backed production readiness sign-off covering all 9 stages and 11 closed gaps (`GAP-01`..`GAP-11`).
+- **Final Verification Gate:** Rust (`cargo fmt --check`, `umh-node`/`umh-files`/`umh-security`/`umh-networking` tests, `cargo deny check`, `cargo audit`), `apps/web` (`141/141` + `vite build`), `apps/cf-discovery` (`6/6`), and Flutter (`client_core` `92/92`, `mobile` `7/7`, `desktop` `8/8`, `tv` `5/5`) — all PASS.
+
+### Subphase 9.1.2 — Final Cross-Platform Verification & `v2.0.0` Production Sign-Off (`APPROVED`)
+- **Approved:** All 21/21 subphases across Stages 0–9 marked `APPROVED` in `PROJECT_STATUS.md`; all 11/11 gaps (`GAP-01`–`GAP-11`) closed in `GAP_REGISTER.md`; `V2_0_0_PRODUCTION_SIGN_OFF.md`, `TESTING.md`, `USER_GUIDE.md`, `ONBOARDING.md`, `PERFORMANCE.md`, and `SECURITY.md` finalized.

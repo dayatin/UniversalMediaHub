@@ -140,7 +140,10 @@ impl TieringEngine {
             hard_limit_reached,
         };
 
-        let mut map = self.quota_states.write().unwrap();
+        let mut map = self
+            .quota_states
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.insert(root_id.to_string(), state);
     }
 
@@ -149,7 +152,10 @@ impl TieringEngine {
     /// # Errors
     /// Returns `UMHError::StorageIo` with quota rejection if hard limit is exceeded.
     pub fn verify_write_quota(&self, root_id: &str, write_size_bytes: u64) -> Result<(), UMHError> {
-        let map = self.quota_states.read().unwrap();
+        let map = self
+            .quota_states
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = map.get(root_id) {
             if let Some(quota) = state.quota_bytes {
                 let projected_bytes = state.used_bytes + write_size_bytes;
@@ -173,7 +179,10 @@ impl TieringEngine {
 
     /// Records an authorized write, updating used bytes and recalculating warning states.
     pub fn record_write(&self, root_id: &str, written_bytes: u64) {
-        let mut map = self.quota_states.write().unwrap();
+        let mut map = self
+            .quota_states
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = map.get_mut(root_id) {
             state.used_bytes += written_bytes;
             if let Some(quota) = state.quota_bytes {
@@ -188,7 +197,10 @@ impl TieringEngine {
 
     /// Records file deletion or migration release, decrementing used bytes.
     pub fn record_release(&self, root_id: &str, released_bytes: u64) {
-        let mut map = self.quota_states.write().unwrap();
+        let mut map = self
+            .quota_states
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = map.get_mut(root_id) {
             state.used_bytes = state.used_bytes.saturating_sub(released_bytes);
             if let Some(quota) = state.quota_bytes {
@@ -204,7 +216,10 @@ impl TieringEngine {
     /// Gets current quota state for a root.
     #[must_use]
     pub fn get_quota_state(&self, root_id: &str) -> Option<RootQuotaState> {
-        let map = self.quota_states.read().unwrap();
+        let map = self
+            .quota_states
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(root_id).cloned()
     }
 

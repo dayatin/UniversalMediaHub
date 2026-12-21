@@ -1,6 +1,6 @@
 [package]
 name = "umh-files"
-description = "Universal Media Hub (UMH) — Universal VFS, chunked uploads, and .umh-versions retention"
+description = "Universal Media Hub (UMH) — Universal VFS, unified transfer engine, chunked uploads, and .umh-versions retention"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -10,4 +10,14 @@ repository.workspace = true
 [dependencies]
 umh-core = { workspace = true }
 umh-storage = { workspace = true }
-umh-indexing = { workspace = true }
+blake3 = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }
+
+[lints]
+workspace = true
