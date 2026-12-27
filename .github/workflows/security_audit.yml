@@ -118,7 +118,7 @@ jobs:
           done
 
       - name: Upload CycloneDX SBOM Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: umh-cyclonedx-sbom
           path: sbom/*.json
