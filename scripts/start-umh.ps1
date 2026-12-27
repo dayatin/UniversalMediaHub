@@ -2,17 +2,19 @@
 .SYNOPSIS
     Zero-command Windows bootstrap & launcher for Universal Media Hub (UMH).
 .DESCRIPTION
-    Double-click START-UMH.cmd to run automatically with zero manual commands:
-      1. Finds an existing umh-host.exe (or builds/runs via Docker/Podman if missing)
-      2. Ensures apps/web/build exists when building from source
+    Double-click START-UMH.cmd to bring up EVERYTHING automatically:
+      1. Sets UMH_DATA_DIR to <repo>\data\host so existing accounts & library always load
+      2. Finds target\release\umh-host.exe (or builds/runs via Docker/Podman if missing)
       3. Runs packaging/services/windows/setup-windows.ps1 (bind, auto-start, firewall, Tailscale HTTPS)
-      4. Starts umh-host in Hybrid mode (or opens UI immediately if already running)
+      4. Starts umh-host detached & waits until /health/readiness returns HTTP 200
+      5. Runs scripts/check-umh.ps1 to show live PASS/WARN/FAIL status & all ready URLs
 #>
 [CmdletBinding()]
 param(
     [int]$Port = 8080,
     [string]$CloudflarePagesUrl = "",
     [switch]$NoBrowser,
+    [switch]$NoCheck,
     [switch]$InstallService
 )
 
@@ -21,12 +23,56 @@ $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location -Path $repoRoot
 
-Write-Host "=== Universal Media Hub - Zero-Command Launcher ===" -ForegroundColor Cyan
+$dataDir = if ($env:UMH_DATA_DIR) { $env:UMH_DATA_DIR } else { Join-Path $repoRoot "data\host" }
+New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+$env:UMH_DATA_DIR = $dataDir
+$env:UMH_BIND_ADDR = "0.0.0.0:$Port"
+[Environment]::SetEnvironmentVariable("UMH_DATA_DIR", $dataDir, "User")
 
-# Check if umh-host is already running and healthy
+Write-Host "=== Universal Media Hub - One-Click Bring-Up ===" -ForegroundColor Cyan
+Write-Host "  Data Dir : $dataDir" -ForegroundColor DarkCyan
+
+function Wait-ForReadiness([int]$TargetPort, [int]$MaxSeconds = 20) {
+    $url = "http://127.0.0.1:$TargetPort/health/readiness"
+    for ($i = 0; $i -lt $MaxSeconds; $i++) {
+        try {
+            $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+            if ($resp.StatusCode -eq 200 -and $resp.Content -match '"ready":true') {
+                return $true
+            }
+        } catch {}
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+function Ensure-TailscaleServe([int]$TargetPort) {
+    $tsCmd = Get-Command "tailscale" -ErrorAction SilentlyContinue
+    if (-not $tsCmd) { return }
+    try {
+        $tsJson = & tailscale status --json 2>$null | ConvertFrom-Json
+        if ($tsJson.BackendState -eq "Running" -and $tsJson.CertDomains -and $tsJson.CertDomains.Count -gt 0) {
+            & tailscale serve --bg $TargetPort 2>$null | Out-Null
+            $dns = ($tsJson.Self.DNSName -replace '\.$', '')
+            if ($dns) {
+                $tsUrl = "https://$dns"
+                $env:UMH_PUBLIC_URL = $tsUrl
+                [Environment]::SetEnvironmentVariable("UMH_PUBLIC_URL", $tsUrl, "User")
+                Write-Host "  Tailscale HTTPS ready: $tsUrl" -ForegroundColor Green
+            }
+        }
+    } catch {}
+}
+
+# Check if umh-host is already running
 $existing = Get-Process -Name "umh-host" -ErrorAction SilentlyContinue
 if ($existing) {
-    Write-Host "umh-host is already running (PID $($existing[0].Id)). Opening Web UI..." -ForegroundColor Green
+    Write-Host "  umh-host is already running (PID $($existing[0].Id))." -ForegroundColor Green
+    Ensure-TailscaleServe -TargetPort $Port
+    [void](Wait-ForReadiness -TargetPort $Port -MaxSeconds 5)
+    if (-not $NoCheck -and (Test-Path (Join-Path $repoRoot "scripts\check-umh.ps1"))) {
+        & (Join-Path $repoRoot "scripts\check-umh.ps1") -Port $Port
+    }
     if (-not $NoBrowser) {
         Start-Process "http://127.0.0.1:$Port"
     }
@@ -107,6 +153,15 @@ if (-not $hostBin) {
     throw "Could not find umh-host.exe, cargo, docker, or podman. Download a standalone release from GitHub Releases and place umh-host.exe next to START-UMH.cmd."
 }
 
+# Clean orphaned transcode scratch segments before starting a fresh umh-host instance
+$scratchDir = if ($env:UMH_SCRATCH_ROOT) { $env:UMH_SCRATCH_ROOT } else { Join-Path $env:TEMP "umh_transcode_scratch" }
+if (Test-Path $scratchDir) {
+    try {
+        Remove-Item -Path (Join-Path $scratchDir "*") -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "  Cleaned orphaned transcode scratch cache: $scratchDir" -ForegroundColor DarkCyan
+    } catch {}
+}
+
 $setupScript = Join-Path $repoRoot "packaging\services\windows\setup-windows.ps1"
 $setupArgs = @{
     BinaryPath = $hostBin
@@ -125,3 +180,14 @@ if ($InstallService) {
 
 Write-Host "Using host binary: $hostBin" -ForegroundColor Green
 & $setupScript @setupArgs
+
+Write-Host "Waiting for Hub readiness on http://127.0.0.1:$Port/health/readiness ..." -ForegroundColor Cyan
+if (Wait-ForReadiness -TargetPort $Port -MaxSeconds 20) {
+    Write-Host "Hub is ONLINE and ready!" -ForegroundColor Green
+} else {
+    Write-Warning "Hub did not report ready=true within 20s. Running Doctor diagnostics below."
+}
+
+if (-not $NoCheck -and (Test-Path (Join-Path $repoRoot "scripts\check-umh.ps1"))) {
+    & (Join-Path $repoRoot "scripts\check-umh.ps1") -Port $Port
+}

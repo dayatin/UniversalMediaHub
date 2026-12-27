@@ -152,13 +152,15 @@ if ($InstallService) {
 } elseif (-not [string]::IsNullOrWhiteSpace($BinaryPath) -and (Test-Path $BinaryPath)) {
     if ($AutoStart) {
         $repoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+        $dataDir = if ($env:UMH_DATA_DIR) { $env:UMH_DATA_DIR } else { Join-Path $repoRoot "data\host" }
         $launchScriptDir = Join-Path $env:APPDATA "UniversalMediaHub"
         New-Item -ItemType Directory -Force -Path $launchScriptDir | Out-Null
         $launchScript = Join-Path $launchScriptDir "start-umh-host.ps1"
         @(
             "Set-Location -Path `"$repoRoot`""
+            "`$env:UMH_DATA_DIR = `"$dataDir`""
             "`$env:UMH_BIND_ADDR = `"$bindAddr`""
-            "Start-Process -FilePath `"$BinaryPath`" -ArgumentList @(`"-b`", `"$bindAddr`", `"--role`", `"Hybrid`") -WindowStyle Hidden"
+            "Start-Process -FilePath `"$BinaryPath`" -ArgumentList @(`"-b`", `"$bindAddr`", `"--role`", `"Hybrid`") -WorkingDirectory `"$repoRoot`" -WindowStyle Hidden"
         ) | Set-Content -Path $launchScript -Encoding UTF8
         $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
         $cmdLine = "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$launchScript`""
