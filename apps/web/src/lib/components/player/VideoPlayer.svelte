@@ -686,6 +686,28 @@
 		isSettingsOpen = false;
 		isPictureOpen = false;
 		isInfoOpen = false;
+		isQueueOpen = false;
+	}
+
+	let hasOpenPopover = $derived(
+		isSubtitlesOpen || isAudioOpen || isSettingsOpen || isPictureOpen || isInfoOpen || isQueueOpen
+	);
+
+	function handleRootPointerDown(e: PointerEvent) {
+		if (!hasOpenPopover) return;
+		const target = e.target as Element | null;
+		if (!target?.closest('[data-umh-popover]')) {
+			closeAllPopovers();
+			playerStore.resetControlsTimeout();
+		}
+	}
+
+	function handleVideoClick() {
+		if (hasOpenPopover) {
+			closeAllPopovers();
+			return;
+		}
+		togglePlay();
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -738,7 +760,11 @@
 			isShortcutsOpen = !isShortcutsOpen;
 		} else if (e.key === 'Escape') {
 			e.preventDefault();
-			handleClose();
+			if (hasOpenPopover) {
+				closeAllPopovers();
+			} else {
+				handleClose();
+			}
 		}
 	}
 </script>
@@ -756,6 +782,7 @@
 		class="umh-video-theater fixed inset-0 z-50 bg-black flex items-center justify-center select-none overflow-hidden font-sans group {playerStore.skin === 'theater' ? 'p-2 sm:p-5' : ''}"
 		role="region"
 		aria-label="Media Player"
+		onpointerdown={handleRootPointerDown}
 		onmousemove={() => playerStore.resetControlsTimeout()}
 	>
 		<!-- Zero-copy compositor GPU sharpening & TV R/B Color-Channel Swap SVG filters -->
@@ -795,7 +822,7 @@
 					playCollectionItem(nextQueueItem);
 				}
 			}}
-			onclick={togglePlay}
+			onclick={handleVideoClick}
 		>
 			{#if playerStore.selectedSubtitleTrackId >= 0 && playerStore.mediaId}
 				{#key playerStore.selectedSubtitleTrackId}
@@ -942,7 +969,8 @@
 					{#if collectionQueue.length > 1}
 						<button
 							type="button"
-							onclick={() => { isQueueOpen = !isQueueOpen; }}
+							data-umh-popover
+							onclick={() => { const next = !isQueueOpen; closeAllPopovers(); isQueueOpen = next; }}
 							class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors {isQueueOpen ? 'bg-blue-600 text-white border-blue-400' : 'bg-white/15 hover:bg-white/25 text-white border-white/15'}"
 							aria-label="Open collection playlist"
 						>
@@ -954,6 +982,7 @@
 					{/if}
 					<button
 						type="button"
+						data-umh-popover
 						onclick={() => { const next = !isInfoOpen; closeAllPopovers(); isInfoOpen = next; }}
 						class="w-9 h-9 rounded-full flex items-center justify-center border transition-colors {isInfoOpen ? 'bg-blue-600 text-white border-blue-400' : 'bg-white/10 hover:bg-white/20 text-white border-transparent'}"
 						aria-label="Stream & File Info"
@@ -1037,7 +1066,7 @@
 
 			<!-- Stream & Source File Info Overlay -->
 			{#if isInfoOpen}
-				<div class="pointer-events-auto self-end w-full sm:w-96 rounded-2xl bg-slate-950/95 border border-slate-700 p-4 shadow-2xl space-y-2 text-xs text-slate-200">
+				<div data-umh-popover class="pointer-events-auto self-end w-full sm:w-96 rounded-2xl bg-slate-950/95 border border-slate-700 p-4 shadow-2xl space-y-2 text-xs text-slate-200">
 					<div class="flex items-center justify-between border-b border-slate-800 pb-2">
 						<span class="font-bold text-white">Stream &amp; Source File Details</span>
 						<button type="button" class="text-slate-400 hover:text-white" onclick={() => { isInfoOpen = false; }}>Close</button>
@@ -1061,7 +1090,7 @@
 
 			<!-- Slide-over Collection / Up Next Drawer -->
 			{#if isQueueOpen}
-				<div class="pointer-events-auto self-end w-full sm:w-96 max-h-[60dvh] bg-slate-950/95 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+				<div data-umh-popover class="pointer-events-auto self-end w-full sm:w-96 max-h-[60dvh] bg-slate-950/95 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col">
 					<div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
 						<span class="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
 							{playerStore.activeQueueName || 'Collection & Up Next'} ({collectionQueue.length})
@@ -1205,7 +1234,7 @@
 						<button
 							type="button"
 							class="w-9 h-9 shrink-0 rounded-full flex items-center justify-center bg-white/10 hover:bg-white/25 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400"
-							onclick={togglePlay}
+							onclick={handleVideoClick}
 							aria-label={playerStore.status === 'playing' ? 'Pause' : 'Play'}
 						>
 							{#if playerStore.status === 'playing'}
@@ -1335,14 +1364,14 @@
 					<!-- Right Section: Quality, Subtitles, Audio, Enhance, Speed, Fullscreen -->
 					<div class="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
 						<!-- Subtitles / CC & Styling Menu -->
-						<div class="relative">
+						<div class="relative" data-umh-popover>
 							<button
 								type="button"
 								class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.selectedSubtitleTrackId >= 0 ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
 								onclick={() => {
-									isSubtitlesOpen = !isSubtitlesOpen;
-									isAudioOpen = false;
-									isSettingsOpen = false;
+									const next = !isSubtitlesOpen;
+									closeAllPopovers();
+									isSubtitlesOpen = next;
 								}}
 								aria-label="Subtitles"
 								title="Subtitle Tracks, Appearance & Timing Sync"
@@ -1474,7 +1503,7 @@
 						{#if playerStore.audioTracks.length > 0}
 							{@const activeAudio = playerStore.audioTracks.find((t) => t.id === playerStore.selectedAudioTrackId) ?? playerStore.audioTracks[0]}
 							{@const activeAudioIdx = playerStore.audioTracks.findIndex((t) => t.id === activeAudio?.id)}
-							<div class="relative">
+							<div class="relative" data-umh-popover>
 								<button
 									type="button"
 									class="px-2.5 py-1 rounded text-xs font-medium transition-colors {playerStore.audioTracks.length > 1 ? 'bg-blue-600/35 hover:bg-blue-600/55 border border-blue-400/40 text-white' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
@@ -1509,21 +1538,25 @@
 
 						<!-- Quality Dropdown -->
 						{#if playerStore.qualityLevels.length > 0}
-							<div class="relative">
+							<div class="relative" data-umh-popover>
 								<button
 									type="button"
 									class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
-									onclick={() => { isSettingsOpen = !isSettingsOpen; }}
+									onclick={() => {
+										const next = !isSettingsOpen;
+										closeAllPopovers();
+										isSettingsOpen = next;
+									}}
 								>
 									{playerStore.selectedQualityIndex === -1
 										? `Auto (${playerStore.activeQualityLabel})`
 										: playerStore.qualityLevels[playerStore.selectedQualityIndex]?.label || 'Quality'}
 								</button>
 								{#if isSettingsOpen}
-									<div class="absolute bottom-full right-0 mb-2 w-36 bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
+									<div class="absolute bottom-full right-0 mb-2 w-44 max-h-60 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1 z-30">
 										<button
 											type="button"
-											class="w-full text-left px-2 py-1 rounded text-xs {playerStore.selectedQualityIndex === -1 ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+											class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs {playerStore.selectedQualityIndex === -1 ? 'bg-blue-600 text-white font-semibold' : 'hover:bg-slate-800 text-slate-200'}"
 											onclick={() => changeQuality(-1)}
 										>
 											Auto (ABR)
@@ -1531,10 +1564,10 @@
 										{#each playerStore.qualityLevels as q}
 											<button
 												type="button"
-												class="w-full text-left px-2 py-1 rounded text-xs {playerStore.selectedQualityIndex === q.index ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+												class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap {playerStore.selectedQualityIndex === q.index ? 'bg-blue-600 text-white font-semibold' : 'hover:bg-slate-800 text-slate-200'}"
 												onclick={() => changeQuality(q.index)}
 											>
-												{q.label} ({Math.round(q.bitrate / 1000)}k)
+												{q.label}
 											</button>
 										{/each}
 									</div>
@@ -1543,7 +1576,7 @@
 						{/if}
 
 						<!-- Video Picture Presets & TV Color Fix Popover -->
-						<div class="relative">
+						<div class="relative" data-umh-popover>
 							<button
 								type="button"
 								class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.pictureSettings.preset !== 'original' || playerStore.pictureSettings.swapRedBlue ? 'bg-amber-600/85 text-white border border-amber-400/60' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
