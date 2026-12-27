@@ -20,7 +20,7 @@ jobs:
     name: Helm Lint, Schema Guardrails & Kubeconform
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Helm
         uses: azure/setup-helm@v4
@@ -90,7 +90,7 @@ jobs:
     name: Storage Migration Pre-Flight & Rollback Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
