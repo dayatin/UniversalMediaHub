@@ -97,7 +97,7 @@ jobs:
           npm ci
           npx tsc --noEmit
           npm test
-          tar -czf ../../umh-cf-discovery-worker.tar.gz src migrations wrangler.toml package.json QUOTAS_AND_DEGRADATION.md
+          tar -czf ../../umh-cf-discovery-worker.tar.gz src migrations wrangler.jsonc package.json QUOTAS_AND_DEGRADATION.md
           sha256sum ../../umh-cf-discovery-worker.tar.gz > ../../umh-cf-discovery-worker.tar.gz.sha256
       - name: Upload Standalone Cloudflare Discovery Artifact
         uses: actions/upload-artifact@v4
