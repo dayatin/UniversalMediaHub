@@ -2,6 +2,8 @@
 	interface Props {
 		title: string;
 		subtitle?: string;
+		metaLine?: string;
+		fileTooltip?: string;
 		posterPath?: string | null;
 		aspectClass?: string;
 		resolutionBadge?: string;
@@ -18,6 +20,8 @@
 	let {
 		title,
 		subtitle = '',
+		metaLine = '',
+		fileTooltip = '',
 		posterPath = null,
 		aspectClass = 'aspect-[2/3]',
 		resolutionBadge = '',
@@ -162,13 +166,18 @@
 	</div>
 
 	<!-- Metadata Footer -->
-	<div class="p-3 flex flex-col justify-between flex-1">
+	<div class="p-3 flex flex-col justify-between flex-1" title={fileTooltip || title}>
 		<h3 class="text-sm font-semibold text-ink line-clamp-1 group-hover:text-accent transition-colors">
 			{title}
 		</h3>
 		{#if subtitle}
 			<p class="text-xs text-ink-muted mt-1 line-clamp-1">
 				{subtitle}
+			</p>
+		{/if}
+		{#if metaLine}
+			<p class="text-[10px] font-mono text-ink-secondary/85 mt-1 line-clamp-1">
+				{metaLine}
 			</p>
 		{/if}
 	</div>

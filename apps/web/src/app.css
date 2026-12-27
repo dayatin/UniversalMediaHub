@@ -462,3 +462,17 @@ html[data-theme] textarea {
 	color: var(--text-primary);
 	border-color: var(--border-subtle);
 }
+
+/* Crisp Netflix / Prime-inspired remote & D-pad focus rings */
+:is(button, a, select, input, [role='button']):focus-visible {
+	outline: 2px solid rgb(var(--umh-accent)) !important;
+	outline-offset: 2px;
+	box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.16), 0 8px 24px rgba(0, 0, 0, 0.45);
+	transition: box-shadow 140ms ease, transform 140ms ease;
+}
+
+#umh-player-root :is(button, input):focus-visible {
+	outline: 2px solid #ffffff !important;
+	outline-offset: 2px;
+	box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.55);
+}

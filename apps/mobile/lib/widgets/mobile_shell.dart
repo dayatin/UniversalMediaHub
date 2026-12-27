@@ -189,36 +189,36 @@ class _MobileShellState extends ConsumerState<MobileShell> {
                 ),
               ],
             ),
-            bottomNavigationBar: BottomNavigationBar(
-            currentIndex: _currentIndex,
-            onTap: (index) {
-              setState(() {
-                _currentIndex = index;
-              });
-            },
-            items: const [
-              BottomNavigationBarItem(
-                icon: Icon(Icons.movie_outlined),
-                activeIcon: Icon(Icons.movie),
-                label: 'Media',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(Icons.folder_outlined),
-                activeIcon: Icon(Icons.folder),
-                label: 'Files',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(Icons.storage_outlined),
-                activeIcon: Icon(Icons.storage),
-                label: 'Storage',
-              ),
-              BottomNavigationBarItem(
-                icon: Icon(Icons.person_outline),
-                activeIcon: Icon(Icons.person),
-                label: 'Profile',
-              ),
-            ],
-          ),
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: _currentIndex,
+              onDestinationSelected: (index) {
+                setState(() {
+                  _currentIndex = index;
+                });
+              },
+              destinations: const [
+                NavigationDestination(
+                  icon: Icon(Icons.movie_outlined),
+                  selectedIcon: Icon(Icons.movie_rounded),
+                  label: 'Media',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.folder_outlined),
+                  selectedIcon: Icon(Icons.folder_rounded),
+                  label: 'Files',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.storage_outlined),
+                  selectedIcon: Icon(Icons.storage_rounded),
+                  label: 'Storage',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.person_outline),
+                  selectedIcon: Icon(Icons.person_rounded),
+                  label: 'Profile',
+                ),
+              ],
+            ),
         );
         },
       ),

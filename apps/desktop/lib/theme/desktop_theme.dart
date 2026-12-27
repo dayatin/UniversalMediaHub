@@ -1,9 +1,10 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 class DesktopTheme {
-  static const Color background = Color(0xFF0B0F19);
-  static const Color surface = Color(0xFF111827);
-  static const Color surfaceLight = Color(0xFF1F2937);
+  static const Color background = Color(0xFF070A10);
+  static const Color surface = Color(0xFF0E1420);
+  static const Color surfaceLight = Color(0xFF1B2434);
   static const Color accent = Color(0xFF00E5FF);
   static const Color accentPurple = Color(0xFF7C3AED);
   static const Color textPrimary = Color(0xFFF9FAFB);
@@ -21,7 +22,15 @@ class DesktopTheme {
     const lightText = Color(0xFF0F172A);
 
     return ThemeData(
+      useMaterial3: true,
       brightness: Brightness.light,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+        },
+      ),
       scaffoldBackgroundColor: lightBg,
       primaryColor: lightAccent,
       focusColor: lightAccent.withAlpha(45),
@@ -51,7 +60,15 @@ class DesktopTheme {
 
   static ThemeData get darkTheme {
     return ThemeData(
+      useMaterial3: true,
       brightness: Brightness.dark,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+        },
+      ),
       scaffoldBackgroundColor: background,
       primaryColor: accent,
       focusColor: accent.withAlpha(45),

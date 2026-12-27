@@ -19,6 +19,52 @@ import type {
 export type PlayerStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error';
 export type UpscaleMode = 'auto' | 'on' | 'off';
 export type PlayerSkin = 'cinema' | 'minimal' | 'theater';
+export type VideoAspectMode = 'contain' | 'cover' | 'fill';
+export type VideoPresetId = 'original' | 'cinema' | 'vivid' | 'natural' | 'warm' | 'night' | 'swap_rb' | 'custom';
+
+export interface VideoPictureSettings {
+	preset: VideoPresetId;
+	brightness: number; // 50..150 (100 = normal)
+	contrast: number;   // 50..150 (100 = normal)
+	saturation: number; // 0..200 (100 = normal)
+	swapRedBlue: boolean;
+}
+
+export interface VideoPresetOption {
+	id: VideoPresetId;
+	label: string;
+	description: string;
+	brightness: number;
+	contrast: number;
+	saturation: number;
+	swapRedBlue: boolean;
+}
+
+export const DEFAULT_PICTURE_SETTINGS: VideoPictureSettings = {
+	preset: 'original',
+	brightness: 100,
+	contrast: 100,
+	saturation: 100,
+	swapRedBlue: false
+};
+
+export const VIDEO_PICTURE_PRESETS: VideoPresetOption[] = [
+	{ id: 'original', label: 'Original', description: 'Unmodified source colors (zero filter overhead)', brightness: 100, contrast: 100, saturation: 100, swapRedBlue: false },
+	{ id: 'cinema', label: 'Cinema', description: 'Balanced movie contrast & rich depth', brightness: 98, contrast: 108, saturation: 106, swapRedBlue: false },
+	{ id: 'vivid', label: 'Vivid', description: 'Punchier colors & brighter highlights', brightness: 103, contrast: 112, saturation: 122, swapRedBlue: false },
+	{ id: 'natural', label: 'Natural', description: 'Soft, accurate skin tones for long viewing', brightness: 100, contrast: 103, saturation: 96, swapRedBlue: false },
+	{ id: 'warm', label: 'Warm', description: 'Reduces cool/blue cast gently', brightness: 101, contrast: 104, saturation: 108, swapRedBlue: false },
+	{ id: 'night', label: 'Night', description: 'Lifts dark scenes for dim rooms', brightness: 114, contrast: 96, saturation: 95, swapRedBlue: false },
+	{ id: 'swap_rb', label: 'Fix Blue/Red', description: 'Swaps Red & Blue channels for TV/WebView decoder bugs', brightness: 100, contrast: 100, saturation: 100, swapRedBlue: true }
+];
+
+export interface PlaybackHistoryEntry {
+	mediaId: string;
+	versionId?: string;
+	title: string;
+	subtitle: string;
+	positionSecs: number;
+}
 export type SubtitleFontSize = 'small' | 'medium' | 'large' | 'xlarge';
 export type SubtitleEdgeStyle = 'shadow' | 'outline' | 'none';
 
@@ -56,9 +102,52 @@ const STORAGE_KEY_PLAYER_RATE = 'umh_player_rate';
 const STORAGE_KEY_PREF_AUDIO = 'umh_player_pref_audio';
 const STORAGE_KEY_PREF_SUB = 'umh_player_pref_sub';
 const STORAGE_KEY_SERVER_UPSCALE = 'umh_player_server_upscale';
+const STORAGE_KEY_PICTURE_SETTINGS = 'umh_player_picture_settings';
+const STORAGE_KEY_ASPECT_MODE = 'umh_player_aspect_mode';
 
 function isLowResQualityLabel(label: string): boolean {
 	return /(?:^|\s)(240p|360p|480p)(?:\s|$)/i.test(label);
+}
+
+const AUDIO_LANG_NAMES: Record<string, string> = {
+	eng: 'English', en: 'English',
+	hin: 'Hindi', hi: 'Hindi',
+	tam: 'Tamil', ta: 'Tamil',
+	tel: 'Telugu', te: 'Telugu',
+	mal: 'Malayalam', ml: 'Malayalam',
+	kan: 'Kannada', kn: 'Kannada',
+	mar: 'Marathi', mr: 'Marathi',
+	ben: 'Bengali', bn: 'Bengali',
+	pan: 'Punjabi', pa: 'Punjabi',
+	guj: 'Gujarati', gu: 'Gujarati',
+	urd: 'Urdu', ur: 'Urdu',
+	jpn: 'Japanese', ja: 'Japanese',
+	kor: 'Korean', ko: 'Korean',
+	spa: 'Spanish', es: 'Spanish',
+	fra: 'French', fre: 'French', fr: 'French',
+	deu: 'German', ger: 'German', de: 'German',
+	ita: 'Italian', it: 'Italian',
+	rus: 'Russian', ru: 'Russian',
+	zho: 'Chinese', chi: 'Chinese', zh: 'Chinese',
+	ara: 'Arabic', ar: 'Arabic',
+	por: 'Portuguese', pt: 'Portuguese',
+	und: 'Unknown'
+};
+
+function formatAudioLanguageName(lang?: string | null): string {
+	if (!lang) return '';
+	const key = lang.trim().toLowerCase();
+	return AUDIO_LANG_NAMES[key] ?? lang.trim().toUpperCase();
+}
+
+function formatAudioCodecLabel(codec?: string | null): string {
+	if (!codec) return '';
+	const c = codec.trim().toLowerCase();
+	if (c === 'eac3' || c === 'ec-3') return 'DD+';
+	if (c === 'ac3') return 'DD';
+	if (c === 'truehd') return 'TrueHD';
+	if (c === 'dca' || c === 'dts') return 'DTS';
+	return codec.toUpperCase();
 }
 
 export class PlayerStore {
@@ -100,9 +189,36 @@ export class PlayerStore {
 	activeQueueName = $state<string>('');
 	activeQueueItems = $state<Array<{ mediaId: string; versionId?: string; title: string; subtitle: string; durationSecs: number }>>([]);
 	autoAdvanceQueue = $state<boolean>(true);
+	pictureSettings = $state<VideoPictureSettings>({ ...DEFAULT_PICTURE_SETTINGS });
+	aspectMode = $state<VideoAspectMode>('contain');
+	isLooping = $state<boolean>(false);
+	playbackHistory = $state<PlaybackHistoryEntry[]>([]);
 
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private controlsTimer: ReturnType<typeof setTimeout> | null = null;
+
+	videoFilterCss = $derived.by(() => {
+		const parts: string[] = [];
+		if (this.pictureSettings.swapRedBlue) {
+			parts.push('url(#umh-swap-rb)');
+		} else if (this.isUpscaleActive) {
+			parts.push('url(#umh-cas-upscale)');
+		}
+		if (this.pictureSettings.brightness !== 100) {
+			parts.push(`brightness(${(this.pictureSettings.brightness / 100).toFixed(2)})`);
+		}
+		if (this.pictureSettings.contrast !== 100) {
+			parts.push(`contrast(${(this.pictureSettings.contrast / 100).toFixed(2)})`);
+		} else if (this.isUpscaleActive && !this.pictureSettings.swapRedBlue) {
+			parts.push('contrast(1.04)');
+		}
+		if (this.pictureSettings.saturation !== 100) {
+			parts.push(`saturate(${(this.pictureSettings.saturation / 100).toFixed(2)})`);
+		} else if (this.isUpscaleActive && !this.pictureSettings.swapRedBlue) {
+			parts.push('saturate(1.04)');
+		}
+		return parts.length > 0 ? parts.join(' ') : 'none';
+	});
 
 	isUpscaleActive = $derived.by(() => {
 		if (this.upscaleMode === 'on') return true;
@@ -124,7 +240,7 @@ export class PlayerStore {
 		const conn = (navigator as unknown as {
 			connection?: { downlink?: number; rtt?: number; effectiveType?: string; saveData?: boolean };
 		}).connection;
-		if (!conn) return 2_500_000;
+		if (!conn) return 6_000_000;
 		if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') {
 			return 350_000;
 		}
@@ -134,7 +250,7 @@ export class PlayerStore {
 		if (conn.downlink && conn.downlink > 0) {
 			return Math.max(350_000, Math.round(conn.downlink * 700_000));
 		}
-		return 2_500_000;
+		return 6_000_000;
 	}
 
 	/**
@@ -146,24 +262,24 @@ export class PlayerStore {
 		maxMaxBufferLength: number;
 	} {
 		if (typeof navigator === 'undefined') {
-			return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+			return { backBufferLength: 30, maxBufferLength: 24, maxMaxBufferLength: 48 };
 		}
 		const conn = (navigator as unknown as {
 			connection?: { downlink?: number; rtt?: number; effectiveType?: string; saveData?: boolean };
 		}).connection;
 		if (!conn) {
-			return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+			return { backBufferLength: 30, maxBufferLength: 24, maxMaxBufferLength: 48 };
 		}
 		if (conn.saveData || conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') {
 			return { backBufferLength: 20, maxBufferLength: 14, maxMaxBufferLength: 30 };
 		}
 		if (conn.effectiveType === '3g' || (conn.rtt && conn.rtt > 300)) {
-			return { backBufferLength: 45, maxBufferLength: 24, maxMaxBufferLength: 50 };
+			return { backBufferLength: 30, maxBufferLength: 24, maxMaxBufferLength: 48 };
 		}
 		if ((conn.downlink && conn.downlink >= 8) || conn.effectiveType === '4g') {
-			return { backBufferLength: 90, maxBufferLength: 42, maxMaxBufferLength: 96 };
+			return { backBufferLength: 30, maxBufferLength: 42, maxMaxBufferLength: 56 };
 		}
-		return { backBufferLength: 60, maxBufferLength: 30, maxMaxBufferLength: 68 };
+		return { backBufferLength: 30, maxBufferLength: 24, maxMaxBufferLength: 48 };
 	}
 
 	/**
@@ -192,8 +308,19 @@ export class PlayerStore {
 		mediaId: string,
 		versionId?: string,
 		title = '',
-		subtitle = ''
+		subtitle = '',
+		options?: { recordHistory?: boolean; overrideStartSecs?: number }
 	): Promise<void> {
+		if (options?.recordHistory !== false && this.mediaId && this.mediaId !== mediaId) {
+			const prevEntry: PlaybackHistoryEntry = {
+				mediaId: this.mediaId,
+				versionId: this.versionId ?? undefined,
+				title: this.title,
+				subtitle: this.subtitle,
+				positionSecs: this.currentTime
+			};
+			this.playbackHistory = [...this.playbackHistory.slice(-14), prevEntry];
+		}
 		const previousSessionId = this.activeSession?.id;
 		this.stopHeartbeats();
 		this.status = 'loading';
@@ -219,20 +346,25 @@ export class PlayerStore {
 
 		try {
 			// Check existing watch history progress for resume bookmarking & saved tracks
-			try {
-				const progress = await mediaApi.getWatchProgress(mediaId);
-				if (progress && progress.position_secs > 0 && progress.state === 'InProgress') {
-					resumePosition = progress.position_secs;
-					this.currentTime = progress.position_secs;
+			if (options?.overrideStartSecs !== undefined && options.overrideStartSecs >= 0) {
+				resumePosition = options.overrideStartSecs;
+				this.currentTime = options.overrideStartSecs;
+			} else {
+				try {
+					const progress = await mediaApi.getWatchProgress(mediaId);
+					if (progress && progress.position_secs > 0 && progress.state === 'InProgress') {
+						resumePosition = progress.position_secs;
+						this.currentTime = progress.position_secs;
+					}
+					if (progress?.selected_audio_stream != null) {
+						savedAudioStream = progress.selected_audio_stream;
+					}
+					if (progress?.subtitle_enabled && progress?.selected_subtitle_stream != null) {
+						savedSubtitleStream = progress.selected_subtitle_stream;
+					}
+				} catch {
+					// No prior watch history; start from 0
 				}
-				if (progress?.selected_audio_stream != null) {
-					savedAudioStream = progress.selected_audio_stream;
-				}
-				if (progress?.subtitle_enabled && progress?.selected_subtitle_stream != null) {
-					savedSubtitleStream = progress.selected_subtitle_stream;
-				}
-			} catch {
-				// No prior watch history; start from 0
 			}
 
 			await warmBrowserMediaProbe().catch(() => {});
@@ -283,15 +415,20 @@ export class PlayerStore {
 	): void {
 		const rawAudio = session.audio_streams ?? [];
 		this.audioTracks = rawAudio.map((a, idx) => {
+			const langName = formatAudioLanguageName(a.language);
+			const langCode = a.language ? a.language.toUpperCase() : undefined;
+			const codecLabel = formatAudioCodecLabel(a.codec);
+			const primaryTitle = a.title?.trim() || langName || undefined;
 			const parts = [
-				a.title?.trim(),
-				a.language ? a.language.toUpperCase() : undefined,
-				a.codec,
-				a.channels
+				primaryTitle,
+				langCode && primaryTitle !== langCode ? langCode : undefined,
+				codecLabel || undefined,
+				a.channels || undefined
 			].filter(Boolean);
+			const baseLabel = parts.length > 0 ? parts.join(' • ') : `Track ${idx + 1}`;
 			return {
 				id: a.stream_index,
-				label: parts.length > 0 ? parts.join(' • ') : `Track ${idx + 1}`,
+				label: a.is_default ? `${baseLabel} (Default)` : baseLabel,
 				language: a.language,
 				codec: a.codec,
 				isDefault: a.is_default
@@ -692,6 +829,83 @@ export class PlayerStore {
 				// Ignore malformed saved subtitle preferences
 			}
 		}
+
+		const rawPic = window.localStorage.getItem(STORAGE_KEY_PICTURE_SETTINGS);
+		if (rawPic) {
+			try {
+				const parsed = JSON.parse(rawPic) as Partial<VideoPictureSettings>;
+				this.pictureSettings = {
+					...DEFAULT_PICTURE_SETTINGS,
+					...parsed
+				};
+			} catch {
+				// Ignore malformed saved picture settings
+			}
+		}
+
+		const savedAspect = window.localStorage.getItem(STORAGE_KEY_ASPECT_MODE) as VideoAspectMode | null;
+		if (savedAspect === 'contain' || savedAspect === 'cover' || savedAspect === 'fill') {
+			this.aspectMode = savedAspect;
+		}
+	}
+
+	/**
+	 * Applies a named video picture preset and persists it to localStorage.
+	 */
+	applyPicturePreset(presetId: VideoPresetId): void {
+		const found = VIDEO_PICTURE_PRESETS.find((p) => p.id === presetId);
+		if (!found) return;
+		this.pictureSettings = {
+			preset: found.id,
+			brightness: found.brightness,
+			contrast: found.contrast,
+			saturation: found.saturation,
+			swapRedBlue: found.swapRedBlue
+		};
+		this.persistPictureSettings();
+	}
+
+	updatePictureSettings(partial: Partial<VideoPictureSettings>): void {
+		this.pictureSettings = {
+			...this.pictureSettings,
+			...partial,
+			preset: partial.preset ?? 'custom'
+		};
+		this.persistPictureSettings();
+	}
+
+	resetPictureSettings(): void {
+		this.pictureSettings = { ...DEFAULT_PICTURE_SETTINGS };
+		this.persistPictureSettings();
+	}
+
+	private persistPictureSettings(): void {
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_PICTURE_SETTINGS, JSON.stringify(this.pictureSettings));
+		}
+	}
+
+	cycleAspectMode(): void {
+		const order: VideoAspectMode[] = ['contain', 'cover', 'fill'];
+		this.aspectMode = order[(order.indexOf(this.aspectMode) + 1) % order.length];
+		if (typeof window !== 'undefined' && window.localStorage) {
+			window.localStorage.setItem(STORAGE_KEY_ASPECT_MODE, this.aspectMode);
+		}
+	}
+
+	toggleLoop(): void {
+		this.isLooping = !this.isLooping;
+	}
+
+	async goBackToPreviousVideo(): Promise<boolean> {
+		if (this.playbackHistory.length === 0) return false;
+		const prev = this.playbackHistory[this.playbackHistory.length - 1];
+		this.playbackHistory = this.playbackHistory.slice(0, -1);
+		await this.loadAndPlay(prev.mediaId, prev.versionId, prev.title, prev.subtitle, {
+			recordHistory: false,
+			overrideStartSecs: prev.positionSecs
+		});
+		return true;
 	}
 
 	/**

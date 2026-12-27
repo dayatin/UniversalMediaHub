@@ -20,36 +20,32 @@
 	const navItems = [
 		{
 			id: 'media',
-			label: 'Media Library',
-			badge: '4K',
+			label: 'Home & Media',
 			icon: 'M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z'
 		},
 		{
 			id: 'mesh',
 			label: 'Device Mesh',
-			badge: 'P2P',
 			icon: 'M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4'
 		},
 		{
 			id: 'storage',
 			label: 'Storage Studio',
-			badge: 'VFS',
 			icon: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4'
 		},
 		{
 			id: 'files',
-			label: 'Remote Files',
+			label: 'Files',
 			icon: 'M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z'
 		},
 		{
 			id: 'platform',
 			label: 'Apps & Hub',
-			badge: 'Hub',
 			icon: 'M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z'
 		},
 		{
 			id: 'admin',
-			label: 'Admin Console',
+			label: 'Settings',
 			icon: 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z M15 12a3 3 0 11-6 0 3 3 0 016 0z'
 		}
 	];
@@ -57,33 +53,29 @@
 
 <!-- Desktop / Tablet Sidebar (Hidden on small mobile) -->
 <aside
-	class="hidden md:flex flex-col border-r border-edge bg-canvas transition-all duration-200 z-30 select-none shrink-0 {isCollapsed
+	class="hidden md:flex flex-col border-r border-edge/70 bg-canvas/95 transition-all duration-200 z-30 select-none shrink-0 {isCollapsed
 		? 'w-16'
-		: 'w-60'}"
+		: 'w-52'}"
 >
-	<!-- Navigation Links (Single-source rail; global search lives in Header Ctrl+K) -->
-	<nav class="flex-1 p-3 flex flex-col gap-1.5 overflow-y-auto">
+	<!-- Navigation Links (Clean Netflix/Prime-inspired TV rail without jargon badges) -->
+	<nav class="flex-1 p-2.5 flex flex-col gap-1 overflow-y-auto">
 		{#each navItems as item}
 			{@const isActive = activeTab === item.id}
 			<button
 				type="button"
 				onclick={() => onSelectTab(item.id)}
-				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs transition-all {isActive
-					? 'bg-accent/15 text-accent border border-accent/35 shadow-sm'
-					: 'text-ink-muted hover:text-ink hover:bg-surface-elevated'}"
+				class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-[13px] transition-all border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:bg-surface-elevated {isActive
+					? 'bg-accent text-accent-ink border-accent shadow-md'
+					: 'text-ink-secondary border-transparent hover:text-ink hover:bg-surface-elevated'}"
 				title={isCollapsed ? item.label : undefined}
 			>
-				<svg class="w-5 h-5 flex-shrink-0 {isActive ? 'text-accent' : 'text-ink-muted'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d={item.icon} />
+				<svg class="w-5 h-5 flex-shrink-0 {isActive ? 'text-accent-ink' : 'text-ink-muted'}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d={item.icon} />
 				</svg>
 
 				{#if !isCollapsed}
 					<span class="flex-1 text-left tracking-tight truncate">{item.label}</span>
-					{#if item.badge}
-						<Badge variant={isActive ? 'info' : 'neutral'} size="sm">
-							{item.badge}
-						</Badge>
-					{:else if item.id === 'admin' && !auth.isAdmin}
+					{#if item.id === 'admin' && !auth.isAdmin}
 						<Badge variant="warning" size="sm">Lock</Badge>
 					{/if}
 				{/if}
@@ -91,22 +83,18 @@
 		{/each}
 
 		<!-- Quick Access Actions -->
-		<div class="mt-3 pt-3 border-t border-edge flex flex-col gap-1">
-			{#if !isCollapsed}
-				<span class="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">Quick Access</span>
-			{/if}
+		<div class="mt-3 pt-3 border-t border-edge/70 flex flex-col gap-1">
 			<button
 				type="button"
 				onclick={() => pairingStore.openModal('qr')}
-				class="w-full flex items-center gap-3 p-2.5 rounded-xl font-medium text-xs text-ink-muted hover:text-ink hover:bg-surface-elevated transition-all"
+				class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-[13px] text-ink-secondary hover:text-ink hover:bg-surface-elevated border border-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-all"
 				title={isCollapsed ? 'Pair Device (QR / Code)' : undefined}
 			>
 				<svg class="w-5 h-5 flex-shrink-0 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z" />
 				</svg>
 				{#if !isCollapsed}
 					<span class="flex-1 text-left truncate">Pair Device</span>
-					<Badge variant="neutral" size="sm">QR</Badge>
 				{/if}
 			</button>
 		</div>

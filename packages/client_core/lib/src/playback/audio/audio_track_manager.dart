@@ -34,11 +34,82 @@ class AudioStreamTrack {
     }
   }
 
+  static const Map<String, String> _languageNames = {
+    'eng': 'English',
+    'en': 'English',
+    'hin': 'Hindi',
+    'hi': 'Hindi',
+    'tam': 'Tamil',
+    'ta': 'Tamil',
+    'tel': 'Telugu',
+    'te': 'Telugu',
+    'mal': 'Malayalam',
+    'ml': 'Malayalam',
+    'kan': 'Kannada',
+    'kn': 'Kannada',
+    'mar': 'Marathi',
+    'mr': 'Marathi',
+    'ben': 'Bengali',
+    'bn': 'Bengali',
+    'pan': 'Punjabi',
+    'pa': 'Punjabi',
+    'guj': 'Gujarati',
+    'gu': 'Gujarati',
+    'urd': 'Urdu',
+    'ur': 'Urdu',
+    'jpn': 'Japanese',
+    'ja': 'Japanese',
+    'kor': 'Korean',
+    'ko': 'Korean',
+    'spa': 'Spanish',
+    'es': 'Spanish',
+    'fra': 'French',
+    'fre': 'French',
+    'fr': 'French',
+    'deu': 'German',
+    'ger': 'German',
+    'de': 'German',
+    'ita': 'Italian',
+    'it': 'Italian',
+    'rus': 'Russian',
+    'ru': 'Russian',
+    'zho': 'Chinese',
+    'chi': 'Chinese',
+    'zh': 'Chinese',
+    'ara': 'Arabic',
+    'ar': 'Arabic',
+    'por': 'Portuguese',
+    'pt': 'Portuguese',
+    'und': 'Unknown',
+  };
+
+  String get languageDisplayName {
+    final key = language.trim().toLowerCase();
+    return _languageNames[key] ?? language.toUpperCase();
+  }
+
+  String get codecDisplayLabel {
+    final c = codec.trim().toLowerCase();
+    switch (c) {
+      case 'eac3':
+      case 'ec-3':
+        return 'DD+';
+      case 'ac3':
+        return 'DD';
+      case 'truehd':
+        return 'TrueHD';
+      case 'dts':
+      case 'dca':
+        return 'DTS';
+      default:
+        return codec.toUpperCase();
+    }
+  }
+
   String get displayName {
     if (title != null && title!.isNotEmpty) return title!;
-    final langUpper = language.toUpperCase();
-    final codecUpper = codec.toUpperCase();
-    return '$langUpper • $codecUpper ($channelLayout)';
+    final suffix = isDefault ? ' • Default' : '';
+    return '$languageDisplayName • $codecDisplayLabel ($channelLayout)$suffix';
   }
 
   factory AudioStreamTrack.fromJson(Map<String, dynamic> json) {

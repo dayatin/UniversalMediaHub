@@ -42,10 +42,12 @@ class CustomTitlebar extends StatelessWidget {
         break;
     }
 
+    final isMacOs = Theme.of(context).platform == TargetPlatform.macOS;
+
     return Container(
       height: 38,
       color: DesktopTheme.surface,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: EdgeInsets.only(left: isMacOs ? 74 : 12, right: 12),
       child: Row(
         children: [
           Expanded(

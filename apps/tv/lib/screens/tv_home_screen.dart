@@ -107,7 +107,9 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
 
     final spotlightMovie = mediaState.movies.isNotEmpty ? mediaState.movies.first : null;
 
-    final continueWatchingItems = mediaState.continueWatching.map((item) {
+    final continueWatchingItems = mediaState.continueWatching
+        .where((item) => !item.mediaId.startsWith('sess_'))
+        .map((item) {
       return TvSwimlaneItem(
         id: item.mediaId,
         title: item.title,
@@ -186,15 +188,16 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                         padding: EdgeInsets.fromLTRB(hPadding, 20, hPadding, 8),
                         child: Row(
                           children: [
-                            const Icon(Icons.live_tv, color: TvTheme.accent, size: 24),
+                            const Icon(Icons.live_tv_rounded, color: TvTheme.accent, size: 26),
                             const SizedBox(width: 10),
                             const Expanded(
                               child: Text(
-                                'Universal Media Hub TV',
+                                'Universal Media Hub',
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.2,
                                   color: TvTheme.textPrimary,
                                 ),
                               ),
@@ -222,7 +225,7 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                   ),
                                 );
                               },
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(10),
                               builder: (context, isFocused) => OutlinedButton.icon(
                                 onPressed: () {
                                   showDialog<void>(
@@ -254,10 +257,10 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                   ),
                                 ),
                                 icon: const Icon(Icons.hub_outlined, size: 16),
-                                label: const Text('Mesh Status'),
+                                label: const Text('Mesh'),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             DPadFocusBuilder(
                               onSelect: () {
                                 showServerConnectDialog(
@@ -265,7 +268,7 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                   accentColor: TvTheme.accent,
                                 );
                               },
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(10),
                               builder: (context, isFocused) => OutlinedButton.icon(
                                 onPressed: () {
                                   showServerConnectDialog(
@@ -289,16 +292,16 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                 label: Text(
                                   authState.isAuthenticated
                                       ? connState.displayHost
-                                      : 'Server & Sign In (${connState.displayHost})',
+                                      : 'Server & Sign In',
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
+                            const SizedBox(width: 8),
                             DPadFocusBuilder(
                               onSelect: () {
                                 ref.read(mediaNotifierProvider.notifier).loadAll();
                               },
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: BorderRadius.circular(10),
                               builder: (context, isFocused) => OutlinedButton.icon(
                                 onPressed: () {
                                   ref.read(mediaNotifierProvider.notifier).loadAll();
@@ -310,7 +313,7 @@ class _TvHomeScreenState extends ConsumerState<TvHomeScreen> {
                                     color: isFocused ? TvTheme.accent : TvTheme.surfaceLight,
                                   ),
                                 ),
-                                icon: const Icon(Icons.refresh, size: 16),
+                                icon: const Icon(Icons.refresh_rounded, size: 16),
                                 label: const Text('Refresh Library'),
                               ),
                             ),

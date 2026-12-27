@@ -260,6 +260,9 @@
 									<div class="flex flex-wrap items-center justify-between gap-2">
 										<div class="flex flex-wrap items-center gap-2 text-xs">
 											<Badge variant="info" size="sm">{mediaStore.normalizeResolutionLabel(v.resolution)}</Badge>
+											{#if v.width > 0 && v.height > 0}
+												<span class="font-mono text-ink-muted">{v.width}x{v.height}</span>
+											{/if}
 											<span class="font-mono font-semibold text-ink">{v.video_codec.toUpperCase()}</span>
 											{#if v.frame_rate > 0}
 												<span class="text-ink-muted">{v.frame_rate.toFixed(0)} fps</span>
@@ -269,6 +272,9 @@
 											{/if}
 											{#if v.bitrate_kbps > 0}
 												<span class="text-ink-muted">({(v.bitrate_kbps / 1000).toFixed(1)} Mbps)</span>
+											{/if}
+											{#if v.edition}
+												<Badge variant="neutral" size="sm">{v.edition}</Badge>
 											{/if}
 										</div>
 										<Button
@@ -286,6 +292,12 @@
 											Play Version
 										</Button>
 									</div>
+
+									{#if v.file_id || m.file_id}
+										<div class="text-[11px] font-mono text-ink-secondary break-all bg-surface/60 px-2.5 py-1.5 rounded-lg border border-edge/60">
+											<span class="text-ink-muted">File:</span> {mediaStore.getFileBasename(v.file_id || m.file_id)}
+										</div>
+									{/if}
 
 									{#if (v.audio_streams?.length ?? 0) > 0 || (v.subtitle_streams?.length ?? 0) > 0}
 										<div class="flex flex-wrap gap-1.5 pt-1 border-t border-edge/60 text-[11px]">

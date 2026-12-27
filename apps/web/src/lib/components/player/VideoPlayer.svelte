@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import Hls from 'hls.js';
-	import { playerStore } from '../../stores/player.svelte';
+	import { playerStore, VIDEO_PICTURE_PRESETS } from '../../stores/player.svelte';
 	import { streamingApi } from '../../api/streaming';
 	import { api } from '../../api/client';
 	import { toast } from '../../stores/toast.svelte';
@@ -27,6 +27,11 @@
 	let isAudioOpen = $state<boolean>(false);
 	let isQueueOpen = $state<boolean>(false);
 	let isShortcutsOpen = $state<boolean>(false);
+	let isPictureOpen = $state<boolean>(false);
+	let isInfoOpen = $state<boolean>(false);
+	let isControlsLocked = $state<boolean>(false);
+	let lastSwitchedFromTitle = $state<string>('');
+	let undoBannerTimer: ReturnType<typeof setTimeout> | null = null;
 	let suppressPauseSync = false;
 	let lastErrorRecoveryAt = 0;
 	let prefetchAbortController: AbortController | null = null;
@@ -107,6 +112,38 @@
 		const idx = collectionQueue.findIndex((i) => i.mediaId === playerStore.mediaId);
 		if (idx >= 0 && idx + 1 < collectionQueue.length) {
 			return collectionQueue[idx + 1];
+		}
+		return null;
+	});
+
+	let prevQueueItem = $derived.by<CollectionQueueItem | null>(() => {
+		if (!playerStore.mediaId || collectionQueue.length === 0) return null;
+		const idx = collectionQueue.findIndex((i) => i.mediaId === playerStore.mediaId);
+		if (idx > 0) {
+			return collectionQueue[idx - 1];
+		}
+		return null;
+	});
+
+	let currentMediaDetails = $derived.by(() => {
+		if (!playerStore.mediaId) return null;
+		const m = mediaStore.movies.find((x) => x.id === playerStore.mediaId);
+		if (m) {
+			const v = m.versions.find((ver) => ver.version_id === playerStore.versionId) ?? m.versions[0];
+			const fp = v?.file_id || m.file_id || '';
+			const fileName = fp.split(/[\\/]/).pop() || fp;
+			return { title: m.title, version: v, fileName, filePath: fp, year: m.release_year };
+		}
+		for (const s of mediaStore.series) {
+			for (const se of s.seasons ?? []) {
+				const ep = (se.episodes ?? []).find((e) => e.id === playerStore.mediaId);
+				if (ep) {
+					const v = ep.versions.find((ver) => ver.version_id === playerStore.versionId) ?? ep.versions[0];
+					const fp = v?.file_id || '';
+					const fileName = fp.split(/[\\/]/).pop() || fp;
+					return { title: `${s.title} S${se.season_number}E${ep.episode_number}`, version: v, fileName, filePath: fp, year: null };
+				}
+			}
 		}
 		return null;
 	});
@@ -625,7 +662,30 @@
 
 	function playCollectionItem(item: CollectionQueueItem) {
 		isQueueOpen = false;
+		if (playerStore.title && playerStore.mediaId !== item.mediaId) {
+			lastSwitchedFromTitle = playerStore.title;
+			if (undoBannerTimer) clearTimeout(undoBannerTimer);
+			undoBannerTimer = setTimeout(() => { lastSwitchedFromTitle = ''; }, 10000);
+		}
 		void playerStore.loadAndPlay(item.mediaId, item.versionId, item.title, item.subtitle);
+	}
+
+	function handleGoBackPrevious() {
+		if (undoBannerTimer) clearTimeout(undoBannerTimer);
+		lastSwitchedFromTitle = '';
+		if (playerStore.playbackHistory.length > 0) {
+			void playerStore.goBackToPreviousVideo();
+		} else if (prevQueueItem) {
+			void playerStore.loadAndPlay(prevQueueItem.mediaId, prevQueueItem.versionId, prevQueueItem.title, prevQueueItem.subtitle);
+		}
+	}
+
+	function closeAllPopovers() {
+		isSubtitlesOpen = false;
+		isAudioOpen = false;
+		isSettingsOpen = false;
+		isPictureOpen = false;
+		isInfoOpen = false;
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
@@ -698,7 +758,7 @@
 		aria-label="Media Player"
 		onmousemove={() => playerStore.resetControlsTimeout()}
 	>
-		<!-- Zero-copy compositor GPU sharpening SVG filter (Edge-Adaptive Detail Recovery for <=480p ABR) -->
+		<!-- Zero-copy compositor GPU sharpening & TV R/B Color-Channel Swap SVG filters -->
 		<svg class="sr-only w-0 h-0" aria-hidden="true">
 			<defs>
 				<filter id="umh-cas-upscale" color-interpolation-filters="sRGB">
@@ -708,14 +768,21 @@
 						preserveAlpha="true"
 					/>
 				</filter>
+				<filter id="umh-swap-rb" color-interpolation-filters="sRGB">
+					<feColorMatrix
+						type="matrix"
+						values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"
+					/>
+				</filter>
 			</defs>
 		</svg>
 
 		<!-- Native HTML5 Video Element -->
 		<video
 			bind:this={videoElement}
-			class="w-full h-full object-contain cursor-pointer {playerStore.skin === 'theater' ? 'rounded-xl ring-1 ring-white/15 shadow-2xl' : ''}"
-			style:filter={playerStore.isUpscaleActive ? 'url(#umh-cas-upscale) contrast(1.04) saturate(1.04)' : 'none'}
+			class="w-full h-full cursor-pointer {playerStore.aspectMode === 'cover' ? 'object-cover' : playerStore.aspectMode === 'fill' ? 'object-fill' : 'object-contain'} {playerStore.skin === 'theater' ? 'rounded-xl ring-1 ring-white/15 shadow-2xl' : ''}"
+			style:filter={playerStore.videoFilterCss}
+			loop={playerStore.isLooping}
 			playsinline
 			ontimeupdate={handleTimeUpdate}
 			onwaiting={() => { playerStore.status = 'buffering'; }}
@@ -859,6 +926,19 @@
 				</div>
 
 				<div class="flex items-center gap-2 shrink-0">
+					{#if playerStore.playbackHistory.length > 0}
+						<button
+							type="button"
+							onclick={handleGoBackPrevious}
+							class="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 text-xs font-semibold border border-amber-400/40 transition-colors"
+							title="Return to previous video"
+						>
+							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+							</svg>
+							<span>Prev Video</span>
+						</button>
+					{/if}
 					{#if collectionQueue.length > 1}
 						<button
 							type="button"
@@ -872,19 +952,28 @@
 							<span>{playerStore.activeQueueName || 'Collection'} ({collectionQueue.length})</span>
 						</button>
 					{/if}
-					{#if nextQueueItem}
-						<button
-							type="button"
-							onclick={() => playCollectionItem(nextQueueItem)}
-							class="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold border border-white/15 transition-colors"
-							title="Play Next: {nextQueueItem.title}"
-						>
-							<span>Next</span>
-							<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-							</svg>
-						</button>
-					{/if}
+					<button
+						type="button"
+						onclick={() => { const next = !isInfoOpen; closeAllPopovers(); isInfoOpen = next; }}
+						class="w-9 h-9 rounded-full flex items-center justify-center border transition-colors {isInfoOpen ? 'bg-blue-600 text-white border-blue-400' : 'bg-white/10 hover:bg-white/20 text-white border-transparent'}"
+						aria-label="Stream & File Info"
+						title="Source File & Stream Info"
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+						</svg>
+					</button>
+					<button
+						type="button"
+						onclick={() => { isControlsLocked = !isControlsLocked; }}
+						class="w-9 h-9 rounded-full flex items-center justify-center border transition-colors {isControlsLocked ? 'bg-amber-600 text-white border-amber-400' : 'bg-white/10 hover:bg-white/20 text-white border-transparent'}"
+						aria-label={isControlsLocked ? 'Unlock controls' : 'Lock controls'}
+						title={isControlsLocked ? 'Unlock Player Controls' : 'Lock Controls (prevent accidental clicks)'}
+					>
+						<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d={isControlsLocked ? 'M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z' : 'M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z'} />
+						</svg>
+					</button>
 					{#if playerStore.skin !== 'minimal'}
 						<div class="hidden md:block px-2 py-0.5 rounded text-[11px] font-bold bg-blue-500/20 text-blue-400 border border-blue-500/30">
 							{playerStore.activeSession?.category || 'HLS ABR'}
@@ -923,6 +1012,52 @@
 					</button>
 				</div>
 			</div>
+
+			<!-- Undo Accidental Next / Switched Video Banner -->
+			{#if lastSwitchedFromTitle && playerStore.playbackHistory.length > 0}
+				<div class="pointer-events-auto self-center flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/95 border border-amber-400/50 shadow-2xl text-xs text-white">
+					<span class="truncate max-w-[220px]">Switched from <strong>{lastSwitchedFromTitle}</strong></span>
+					<button
+						type="button"
+						onclick={handleGoBackPrevious}
+						class="px-2.5 py-1 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold transition-colors"
+					>
+						Go Back
+					</button>
+					<button
+						type="button"
+						onclick={() => { lastSwitchedFromTitle = ''; }}
+						class="text-slate-400 hover:text-white"
+						aria-label="Dismiss"
+					>
+						x
+					</button>
+				</div>
+			{/if}
+
+			<!-- Stream & Source File Info Overlay -->
+			{#if isInfoOpen}
+				<div class="pointer-events-auto self-end w-full sm:w-96 rounded-2xl bg-slate-950/95 border border-slate-700 p-4 shadow-2xl space-y-2 text-xs text-slate-200">
+					<div class="flex items-center justify-between border-b border-slate-800 pb-2">
+						<span class="font-bold text-white">Stream &amp; Source File Details</span>
+						<button type="button" class="text-slate-400 hover:text-white" onclick={() => { isInfoOpen = false; }}>Close</button>
+					</div>
+					<div class="space-y-1 font-mono text-[11px]">
+						<div><span class="text-slate-400">Mode:</span> {playerStore.activeSession?.category || 'HLS ABR'}</div>
+						<div><span class="text-slate-400">Playing:</span> {playerStore.activeQualityLabel} ({playerStore.networkEstimateKbps} kbps est.)</div>
+						<div><span class="text-slate-400">Buffer:</span> {playerStore.bufferAheadSecs}s ({playerStore.prefetchedSegments} prefetched)</div>
+						{#if currentMediaDetails?.version}
+							<div><span class="text-slate-400">Source:</span> {currentMediaDetails.version.width}x{currentMediaDetails.version.height} ({currentMediaDetails.version.resolution})</div>
+							<div><span class="text-slate-400">Codec/HDR:</span> {currentMediaDetails.version.video_codec.toUpperCase()} / {currentMediaDetails.version.hdr || 'SDR'}</div>
+							<div><span class="text-slate-400">Bitrate:</span> {(currentMediaDetails.version.bitrate_kbps / 1000).toFixed(2)} Mbps</div>
+							<div><span class="text-slate-400">Tracks:</span> {currentMediaDetails.version.audio_streams.length} audio, {currentMediaDetails.version.subtitle_streams.length} subtitle(s)</div>
+						{/if}
+						{#if currentMediaDetails?.fileName}
+							<div class="pt-1 border-t border-slate-800 break-all text-blue-300"><span class="text-slate-400">File:</span> {currentMediaDetails.fileName}</div>
+						{/if}
+					</div>
+				</div>
+			{/if}
 
 			<!-- Slide-over Collection / Up Next Drawer -->
 			{#if isQueueOpen}
@@ -986,6 +1121,7 @@
 			{/if}
 
 			<!-- Bottom Control Panel -->
+			{#if !isControlsLocked}
 			<div
 				class="pointer-events-auto p-4 -m-6 mt-0 space-y-3 {playerStore.skin === 'minimal'
 					? 'bg-gradient-to-t from-black/75 via-black/30 to-transparent'
@@ -1083,6 +1219,32 @@
 							{/if}
 						</button>
 
+						<!-- Prev Video -->
+						{#if prevQueueItem || playerStore.playbackHistory.length > 0}
+							<button
+								type="button"
+								class="p-1.5 text-slate-300 hover:text-white transition-colors"
+								onclick={handleGoBackPrevious}
+								aria-label="Previous video"
+								title={playerStore.playbackHistory.length > 0 ? 'Go Back to Previous Video' : `Previous: ${prevQueueItem?.title || ''}`}
+							>
+								<svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
+									<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
+								</svg>
+							</button>
+						{/if}
+
+						<!-- Skip -30s -->
+						<button
+							type="button"
+							class="hidden md:inline-flex px-1.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-slate-200 transition-colors"
+							onclick={() => seekRelative(-30)}
+							aria-label="Rewind 30 seconds"
+							title="Rewind 30 seconds"
+						>
+							-30s
+						</button>
+
 						<!-- Skip -10s -->
 						<button
 							type="button"
@@ -1106,6 +1268,32 @@
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.933 12.8a1 1 0 000-1.6L6.6 7.2A1 1 0 005 8v8a1 1 0 001.6.8l5.333-4zM19.933 12.8a1 1 0 000-1.6l-5.333-4A1 1 0 0013 8v8a1 1 0 001.6.8l5.333-4z" />
 							</svg>
 						</button>
+
+						<!-- Skip +30s -->
+						<button
+							type="button"
+							class="hidden md:inline-flex px-1.5 py-1 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-slate-200 transition-colors"
+							onclick={() => seekRelative(30)}
+							aria-label="Fast forward 30 seconds"
+							title="Fast forward 30 seconds"
+						>
+							+30s
+						</button>
+
+						<!-- Next Video -->
+						{#if nextQueueItem}
+							<button
+								type="button"
+								class="p-1.5 text-slate-300 hover:text-white transition-colors"
+								onclick={() => playCollectionItem(nextQueueItem)}
+								aria-label="Next video"
+								title="Next: {nextQueueItem.title}"
+							>
+								<svg class="w-4 h-4 fill-current" viewBox="0 0 24 24">
+									<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" />
+								</svg>
+							</button>
+						{/if}
 
 						<!-- Volume Slider -->
 						<div class="flex items-center space-x-1.5 group/volume">
@@ -1282,28 +1470,33 @@
 							{/if}
 						</div>
 
-						<!-- Audio Track Menu -->
+						<!-- Dynamic Audio Track Menu -->
 						{#if playerStore.audioTracks.length > 0}
+							{@const activeAudio = playerStore.audioTracks.find((t) => t.id === playerStore.selectedAudioTrackId) ?? playerStore.audioTracks[0]}
+							{@const activeAudioIdx = playerStore.audioTracks.findIndex((t) => t.id === activeAudio?.id)}
 							<div class="relative">
 								<button
 									type="button"
-									class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
+									class="px-2.5 py-1 rounded text-xs font-medium transition-colors {playerStore.audioTracks.length > 1 ? 'bg-blue-600/35 hover:bg-blue-600/55 border border-blue-400/40 text-white' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
 									onclick={() => {
-										isAudioOpen = !isAudioOpen;
-										isSubtitlesOpen = false;
-										isSettingsOpen = false;
+										const next = !isAudioOpen;
+										closeAllPopovers();
+										isAudioOpen = next;
 									}}
 									aria-label="Audio track"
-									title="Select Audio Stream"
+									title="Select Audio Stream ({playerStore.audioTracks.length} available)"
 								>
-									Audio: {playerStore.audioTracks.find((t) => t.id === playerStore.selectedAudioTrackId)?.language?.toUpperCase() || `#${playerStore.selectedAudioTrackId}`}
+									Audio: {activeAudio?.label?.split(' • ')[0] || activeAudio?.language?.toUpperCase() || `#${playerStore.selectedAudioTrackId}`}{playerStore.audioTracks.length > 1 ? ` (${activeAudioIdx + 1}/${playerStore.audioTracks.length})` : ''}
 								</button>
 								{#if isAudioOpen}
-									<div class="absolute bottom-full right-0 mb-2 w-52 max-h-56 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-1.5 shadow-2xl space-y-1">
+									<div class="absolute bottom-full right-0 mb-2 w-64 max-h-60 overflow-y-auto bg-slate-900 border border-slate-700 rounded-xl p-2 shadow-2xl space-y-1 z-30">
+										<p class="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+											Audio Streams ({playerStore.audioTracks.length})
+										</p>
 										{#each playerStore.audioTracks as aud}
 											<button
 												type="button"
-												class="w-full text-left px-2 py-1 rounded text-xs truncate {playerStore.selectedAudioTrackId === aud.id ? 'bg-blue-600 text-white' : 'hover:bg-slate-800 text-slate-200'}"
+												class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs truncate {playerStore.selectedAudioTrackId === aud.id ? 'bg-blue-600 text-white font-semibold' : 'hover:bg-slate-800 text-slate-200'}"
 												onclick={() => { void selectAudio(aud.id); }}
 											>
 												{aud.label}
@@ -1348,6 +1541,81 @@
 								{/if}
 							</div>
 						{/if}
+
+						<!-- Video Picture Presets & TV Color Fix Popover -->
+						<div class="relative">
+							<button
+								type="button"
+								class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.pictureSettings.preset !== 'original' || playerStore.pictureSettings.swapRedBlue ? 'bg-amber-600/85 text-white border border-amber-400/60' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+								onclick={() => {
+									const next = !isPictureOpen;
+									closeAllPopovers();
+									isPictureOpen = next;
+								}}
+								aria-label="Picture Presets & Color Fix"
+								title="Video Picture Presets, Brightness/Contrast/Saturation & TV R/B Color Fix"
+							>
+								Picture: {VIDEO_PICTURE_PRESETS.find((p) => p.id === playerStore.pictureSettings.preset)?.label || 'Custom'}
+							</button>
+							{#if isPictureOpen}
+								<div class="absolute bottom-full right-0 mb-2 w-72 bg-slate-900 border border-slate-700 rounded-xl p-3 shadow-2xl space-y-2.5 z-30">
+									<div class="flex items-center justify-between">
+										<p class="text-[11px] font-bold text-white uppercase tracking-wider">Video Presets</p>
+										<button type="button" class="text-[10px] text-blue-300 hover:underline" onclick={() => playerStore.resetPictureSettings()}>Reset</button>
+									</div>
+									<div class="grid grid-cols-2 gap-1.5">
+										{#each VIDEO_PICTURE_PRESETS as preset}
+											<button
+												type="button"
+												onclick={() => playerStore.applyPicturePreset(preset.id)}
+												class="px-2 py-1.5 rounded-lg text-[11px] font-semibold border text-left transition-colors {playerStore.pictureSettings.preset === preset.id ? 'bg-blue-600 text-white border-blue-400' : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'}"
+												title={preset.description}
+											>
+												{preset.label}
+											</button>
+										{/each}
+									</div>
+									<div class="border-t border-slate-700/70 pt-2 space-y-2">
+										<label class="block space-y-0.5">
+											<span class="flex justify-between text-[10px] text-slate-300"><span>Brightness</span><span class="font-mono">{playerStore.pictureSettings.brightness}%</span></span>
+											<input type="range" min="50" max="150" value={playerStore.pictureSettings.brightness} oninput={(e) => playerStore.updatePictureSettings({ brightness: Number((e.target as HTMLInputElement).value) })} class="w-full h-1 accent-blue-500" />
+										</label>
+										<label class="block space-y-0.5">
+											<span class="flex justify-between text-[10px] text-slate-300"><span>Contrast</span><span class="font-mono">{playerStore.pictureSettings.contrast}%</span></span>
+											<input type="range" min="50" max="150" value={playerStore.pictureSettings.contrast} oninput={(e) => playerStore.updatePictureSettings({ contrast: Number((e.target as HTMLInputElement).value) })} class="w-full h-1 accent-blue-500" />
+										</label>
+										<label class="block space-y-0.5">
+											<span class="flex justify-between text-[10px] text-slate-300"><span>Saturation</span><span class="font-mono">{playerStore.pictureSettings.saturation}%</span></span>
+											<input type="range" min="0" max="200" value={playerStore.pictureSettings.saturation} oninput={(e) => playerStore.updatePictureSettings({ saturation: Number((e.target as HTMLInputElement).value) })} class="w-full h-1 accent-blue-500" />
+										</label>
+										<label class="flex items-center justify-between pt-1 cursor-pointer">
+											<span class="text-[11px] text-amber-200 font-medium">TV Color Fix (Swap Red/Blue)</span>
+											<input type="checkbox" checked={playerStore.pictureSettings.swapRedBlue} onchange={(e) => playerStore.updatePictureSettings({ swapRedBlue: (e.target as HTMLInputElement).checked })} class="accent-amber-500 w-4 h-4" />
+										</label>
+									</div>
+								</div>
+							{/if}
+						</div>
+
+						<!-- Aspect Ratio (Fit / Fill / Stretch) -->
+						<button
+							type="button"
+							class="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-medium transition-colors"
+							onclick={() => playerStore.cycleAspectMode()}
+							title="Aspect Ratio / Zoom (Fit / Crop Fill / Stretch)"
+						>
+							{playerStore.aspectMode === 'cover' ? 'Zoom' : playerStore.aspectMode === 'fill' ? 'Stretch' : 'Fit'}
+						</button>
+
+						<!-- Loop Toggle -->
+						<button
+							type="button"
+							class="px-2 py-1 rounded text-xs font-medium transition-colors {playerStore.isLooping ? 'bg-blue-600/80 text-white border border-blue-400/50' : 'bg-white/10 hover:bg-white/20 text-slate-200'}"
+							onclick={() => playerStore.toggleLoop()}
+							title="Loop current video"
+						>
+							Loop
+						</button>
 
 						<!-- Player Skin Selector (Cinema / Minimal / Theater) -->
 						<button
@@ -1448,6 +1716,7 @@
 					</div>
 				</div>
 			</div>
+			{/if}
 		</div>
 
 		{#if isShortcutsOpen}

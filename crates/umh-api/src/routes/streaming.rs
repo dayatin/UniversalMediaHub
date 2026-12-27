@@ -328,8 +328,16 @@ fn push_video_encoder_args(
             args.extend([
                 "-pix_fmt".into(),
                 "nv12".into(),
+                "-profile:v".into(),
+                "high".into(),
+                "-level:v".into(),
+                "4.1".into(),
                 "-preset".into(),
                 "veryfast".into(),
+                "-look_ahead".into(),
+                "0".into(),
+                "-async_depth".into(),
+                "4".into(),
                 "-g".into(),
                 "48".into(),
                 "-keyint_min".into(),
@@ -340,6 +348,10 @@ fn push_video_encoder_args(
             args.extend([
                 "-pix_fmt".into(),
                 "yuv420p".into(),
+                "-profile:v".into(),
+                "high".into(),
+                "-level:v".into(),
+                "4.1".into(),
                 "-preset".into(),
                 "p4".into(),
                 "-g".into(),
@@ -350,6 +362,8 @@ fn push_video_encoder_args(
             args.extend([
                 "-pix_fmt".into(),
                 "yuv420p".into(),
+                "-profile:v".into(),
+                "high".into(),
                 "-g".into(),
                 "48".into(),
             ]);
@@ -364,6 +378,10 @@ fn push_video_encoder_args(
             args.extend([
                 "-pix_fmt".into(),
                 "yuv420p".into(),
+                "-profile:v".into(),
+                "high".into(),
+                "-level:v".into(),
+                "4.1".into(),
                 "-preset".into(),
                 "veryfast".into(),
                 "-g".into(),
@@ -375,6 +393,19 @@ fn push_video_encoder_args(
             ]);
         }
     }
+
+    // Explicit SDR BT.709 colorimetry tags so TV / WebView hardware decoders never
+    // misinterpret untagged 10-bit HEVC->H.264 streams (prevents cyan/blue cast & R/B swaps).
+    args.extend([
+        "-color_range".into(),
+        "tv".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+    ]);
 
     if let Some(kbps) = target_bitrate_kbps {
         args.extend([
@@ -542,26 +573,47 @@ fn build_abr_tiers(version: &MediaVersion, full_abr: bool) -> Vec<AbrVariantSpec
         }];
     }
 
-    // Standard source-capped 5-tier ABR ladder extending down to 360p & 240p for slow links
-    const LADDER_PROFILES: [(u32, u32, u32); 5] = [
-        (1080, 4000, 192),
-        (720, 2000, 128),
-        (480, 900, 96),
-        (360, 500, 64),
-        (240, 250, 48),
+    // Aspect-aware, source-capped 3-tier ABR ladder (prevents widescreen 1920x1016 / 1920x800
+    // 1080p movies from being silently downgraded to 720p, and avoids running 5 simultaneous
+    // live video encodes that starve CPU/GPU on TV & remote playback).
+    const LADDER_PROFILES: [(u32, u32, u32, u32); 3] = [
+        (1920, 1080, 4500, 192),
+        (1280, 720, 2200, 128),
+        (854, 480, 900, 96),
     ];
 
     let max_h = src_h.min(1080);
+    let max_w = src_w.min(1920);
     let mut tiers: Vec<AbrVariantSpec> = LADDER_PROFILES
         .iter()
-        .filter(|&&(h, _, _)| h <= max_h || (max_h < 900 && h <= 720 && max_h >= 600))
+        .filter(|&&(tw, th, _, _)| {
+            // Keep 1080p tier for cropped/scope 1080p (e.g. 1920x1016, 1920x800, 1600x900)
+            // and 4K downscales; keep lower tiers normally.
+            (max_w >= (tw * 9) / 10) || (max_h >= (th * 72) / 100)
+        })
         .enumerate()
-        .map(|(idx, &(h, v_kbps, a_kbps))| AbrVariantSpec {
-            tier_index: idx,
-            width: even_width(h),
-            height: h,
-            video_bitrate_kbps: v_kbps,
-            audio_bitrate_kbps: a_kbps,
+        .map(|(idx, &(tw, th, v_kbps, a_kbps))| {
+            let (out_w, out_h) = if idx == 0 && src_w <= tw && src_h <= th && src_w >= (tw * 9) / 10
+            {
+                // Preserve exact cropped source dimensions (even-aligned) for the top tier
+                ((src_w / 2 * 2).max(2), (src_h / 2 * 2).max(2))
+            } else {
+                let target_h = th.min(max_h);
+                let target_w = even_width(target_h);
+                if target_w > tw {
+                    let scaled_h = (((tw as f64) / aspect).round() as u32 / 2 * 2).max(2);
+                    ((tw / 2 * 2).max(2), scaled_h)
+                } else {
+                    (target_w, target_h)
+                }
+            };
+            AbrVariantSpec {
+                tier_index: idx,
+                width: out_w,
+                height: out_h,
+                video_bitrate_kbps: v_kbps,
+                audio_bitrate_kbps: a_kbps,
+            }
         })
         .collect();
 
@@ -681,6 +733,7 @@ fn build_hls_ffmpeg_args(
     can_copy_audio: bool,
     apply_upscale: bool,
     source_height: u32,
+    apply_hdr_tonemap: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".to_string(),
@@ -695,8 +748,20 @@ fn build_hls_ffmpeg_args(
     args.push("-i".to_string());
     args.push(file_path.to_string());
 
+    let out_pix_fmt = if matches!(hw_encoder, HwAccelType::IntelQsv | HwAccelType::AppleVideoToolbox)
+    {
+        "nv12"
+    } else {
+        "yuv420p"
+    };
+    let tonemap_chain = if apply_hdr_tonemap {
+        "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,"
+    } else {
+        ""
+    };
+
     if needs_video_transcode && tiers.len() > 1 {
-        let mut fc = format!("[0:v:0]split={}", tiers.len());
+        let mut fc = format!("[0:v:0]{tonemap_chain}split={}", tiers.len());
         for tier in tiers {
             fc.push_str(&format!("[v{}in]", tier.tier_index));
         }
@@ -707,15 +772,15 @@ fn build_hls_ffmpeg_args(
             }
             if apply_upscale && tier.height > source_height {
                 fc.push_str(&format!(
-                    "[v{}in]{}[v{}]",
+                    "[v{}in]{},format={out_pix_fmt}[v{}]",
                     tier.tier_index,
                     build_upscale_filter_expr(tier.height),
                     tier.tier_index
                 ));
             } else {
                 fc.push_str(&format!(
-                    "[v{}in]scale=-2:{}[v{}]",
-                    tier.tier_index, tier.height, tier.tier_index
+                    "[v{}in]scale={}:{}:flags=bilinear,format={out_pix_fmt}[v{}]",
+                    tier.tier_index, tier.width, tier.height, tier.tier_index
                 ));
             }
         }
@@ -771,11 +836,20 @@ fn build_hls_ffmpeg_args(
         args.push(optional_audio_map.to_string());
 
         if needs_video_transcode {
+            let mut vf_parts: Vec<String> = Vec::new();
+            if apply_hdr_tonemap {
+                vf_parts.push(
+                    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+                        .to_string(),
+                );
+            }
             if apply_upscale && source_height < 1080 {
                 let target_h = source_height.clamp(720, 1080);
-                args.push("-vf".to_string());
-                args.push(build_upscale_filter_expr(target_h));
+                vf_parts.push(build_upscale_filter_expr(target_h));
             }
+            vf_parts.push(format!("format={out_pix_fmt}"));
+            args.push("-vf".to_string());
+            args.push(vf_parts.join(","));
             push_video_encoder_args(&mut args, hw_encoder, None);
         } else {
             args.extend(["-c:v".to_string(), "copy".to_string()]);
@@ -1086,6 +1160,22 @@ pub async fn start_session(
     start_session_inner(&state, req, version, duration, profile_id, device_id).await
 }
 
+fn ffmpeg_supports_hdr_tonemap() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let ffmpeg_bin = std::env::var("UMH_FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".to_string());
+        std::process::Command::new(ffmpeg_bin)
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .ok()
+            .map(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                text.contains(" zscale ") && text.contains(" tonemap ")
+            })
+            .unwrap_or(false)
+    })
+}
+
 async fn start_session_inner(
     state: &AppState,
     req: StartSessionRequest,
@@ -1201,6 +1291,8 @@ async fn start_session_inner(
                 None => "0:a:0?".to_string(),
             };
 
+            let apply_hdr_tonemap =
+                needs_video_transcode && version.hdr.is_hdr() && ffmpeg_supports_hdr_tonemap();
             let primary_args = build_hls_ffmpeg_args(
                 &version.file_id,
                 &session_dir,
@@ -1214,6 +1306,7 @@ async fn start_session_inner(
                 can_copy_audio,
                 apply_upscale,
                 version.height,
+                apply_hdr_tonemap,
             );
             let fallback_args = if needs_video_transcode && hw_encoder != HwAccelType::CpuFallback {
                 build_hls_ffmpeg_args(
@@ -1229,6 +1322,7 @@ async fn start_session_inner(
                     can_copy_audio,
                     apply_upscale,
                     version.height,
+                    apply_hdr_tonemap,
                 )
             } else {
                 primary_args.clone()
@@ -1605,7 +1699,7 @@ pub(crate) async fn get_master_playlist_inner(
         for tier in tiers {
             let total_bw = (tier.video_bitrate_kbps + tier.audio_bitrate_kbps) * 1000;
             out.push_str(&format!(
-                "#EXT-X-STREAM-INF:BANDWIDTH={total_bw},RESOLUTION={}x{},CODECS=\"avc1.640028,mp4a.40.2\"\n/api/v1/streaming/hls/{session_id}/stream_{}/index.m3u8{token_qs}\n",
+                "#EXT-X-STREAM-INF:BANDWIDTH={total_bw},RESOLUTION={}x{},CODECS=\"avc1.640029,mp4a.40.2\"\n/api/v1/streaming/hls/{session_id}/stream_{}/index.m3u8{token_qs}\n",
                 tier.width, tier.height, tier.tier_index
             ));
         }

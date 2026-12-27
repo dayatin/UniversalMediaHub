@@ -27,7 +27,7 @@ class DesktopSidebar extends StatelessWidget {
           const SizedBox(height: 12),
           _SidebarItem(
             icon: Icons.movie_outlined,
-            selectedIcon: Icons.movie,
+            selectedIcon: Icons.movie_rounded,
             label: 'Media Library',
             isSelected: selectedIndex == 0,
             isExpanded: isExpanded,
@@ -35,7 +35,7 @@ class DesktopSidebar extends StatelessWidget {
           ),
           _SidebarItem(
             icon: Icons.folder_shared_outlined,
-            selectedIcon: Icons.folder_shared,
+            selectedIcon: Icons.folder_shared_rounded,
             label: 'Remote Files',
             isSelected: selectedIndex == 1,
             isExpanded: isExpanded,
@@ -43,15 +43,15 @@ class DesktopSidebar extends StatelessWidget {
           ),
           _SidebarItem(
             icon: Icons.storage_outlined,
-            selectedIcon: Icons.storage,
+            selectedIcon: Icons.storage_rounded,
             label: 'Storage Studio',
             isSelected: selectedIndex == 2,
             isExpanded: isExpanded,
             onTap: () => onDestinationSelected(2),
           ),
           _SidebarItem(
-            icon: Icons.admin_panel_settings_outlined,
-            selectedIcon: Icons.admin_panel_settings,
+            icon: Icons.hub_outlined,
+            selectedIcon: Icons.hub_rounded,
             label: 'Diagnostics',
             isSelected: selectedIndex == 3,
             isExpanded: isExpanded,
@@ -59,7 +59,7 @@ class DesktopSidebar extends StatelessWidget {
           ),
           _SidebarItem(
             icon: Icons.settings_outlined,
-            selectedIcon: Icons.settings,
+            selectedIcon: Icons.settings_rounded,
             label: 'Settings',
             isSelected: selectedIndex == 4,
             isExpanded: isExpanded,

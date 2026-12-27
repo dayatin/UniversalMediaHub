@@ -281,30 +281,40 @@ async fn handle_ws_socket(
                                     .get_session(&session_id)
                                     .ok()
                                     .flatten();
-                                let resolved_media_id = stream_sess
-                                    .as_ref()
-                                    .map(|s| s.media_id.clone())
-                                    .unwrap_or_else(|| session_id.clone());
-                                let now_ts = format!("{}", now_epoch_secs());
-                                let profile_id = claims
-                                    .profile_id
-                                    .as_deref()
-                                    .or_else(|| stream_sess.as_ref().map(|s| s.profile_id.as_str()))
-                                    .unwrap_or("default");
-                                let wp = state.watch_history.update_progress(
-                                    profile_id,
-                                    &resolved_media_id,
-                                    position_secs as u32,
-                                    duration_secs as u32,
-                                    Some(&claims.device_id),
-                                    None,
-                                    None,
-                                    false,
-                                    &now_ts,
-                                );
-                                state
-                                    .persist_watch_progress_for_account(&wp, Some(&claims.account_id))
-                                    .await;
+                                // Resolve streaming session metadata when session_id refers to an active session.
+                                // Never persist raw `sess_*` IDs into watch_history/profile_watch_history if a
+                                // session has already expired or restarted (prevents ghost cards in Continue Watching).
+                                let resolved_media_id = if let Some(ref s) = stream_sess {
+                                    s.media_id.clone()
+                                } else if session_id.starts_with("sess_") {
+                                    session_id.clone()
+                                } else {
+                                    session_id.clone()
+                                };
+                                let should_persist_progress =
+                                    stream_sess.is_some() || !session_id.starts_with("sess_");
+                                if should_persist_progress {
+                                    let now_ts = format!("{}", now_epoch_secs());
+                                    let profile_id = claims
+                                        .profile_id
+                                        .as_deref()
+                                        .or_else(|| stream_sess.as_ref().map(|s| s.profile_id.as_str()))
+                                        .unwrap_or("default");
+                                    let wp = state.watch_history.update_progress(
+                                        profile_id,
+                                        &resolved_media_id,
+                                        position_secs as u32,
+                                        duration_secs as u32,
+                                        Some(&claims.device_id),
+                                        None,
+                                        None,
+                                        false,
+                                        &now_ts,
+                                    );
+                                    state
+                                        .persist_watch_progress_for_account(&wp, Some(&claims.account_id))
+                                        .await;
+                                }
 
                                 // Broadcast playback heartbeat on the bus
                                 let event = WsEvent::playback_heartbeat(PlaybackHeartbeatPayload {

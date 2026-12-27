@@ -80,7 +80,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(MobileShell), findsOneWidget);
-    expect(find.byType(BottomNavigationBar), findsOneWidget);
+    expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.text('Media'), findsWidgets);
     expect(find.text('Files'), findsOneWidget);
     expect(find.text('Storage'), findsOneWidget);

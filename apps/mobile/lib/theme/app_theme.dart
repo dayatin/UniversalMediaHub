@@ -1,9 +1,10 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 class AppTheme {
-  static const Color background = Color(0xFF0B0F19);
-  static const Color surface = Color(0xFF111827);
-  static const Color surfaceLight = Color(0xFF1F2937);
+  static const Color background = Color(0xFF070A10);
+  static const Color surface = Color(0xFF0E1420);
+  static const Color surfaceLight = Color(0xFF1B2434);
   static const Color accent = Color(0xFF00E5FF);
   static const Color accentPurple = Color(0xFF7C3AED);
   static const Color textPrimary = Color(0xFFF9FAFB);
@@ -22,7 +23,14 @@ class AppTheme {
     const lightMuted = Color(0xFF475569);
 
     return ThemeData(
+      useMaterial3: true,
       brightness: Brightness.light,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       scaffoldBackgroundColor: lightBg,
       primaryColor: lightAccent,
       focusColor: lightAccent.withAlpha(45),
@@ -66,7 +74,28 @@ class AppTheme {
 
   static ThemeData get darkTheme {
     return ThemeData(
+      useMaterial3: true,
       brightness: Brightness.dark,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: surface,
+        indicatorColor: accent.withAlpha(42),
+        iconTheme: WidgetStateProperty.resolveWith((states) => IconThemeData(
+              color: states.contains(WidgetState.selected) ? accent : textSecondary,
+            )),
+        labelTextStyle: WidgetStateProperty.resolveWith((states) => TextStyle(
+              fontSize: 12,
+              fontWeight: states.contains(WidgetState.selected)
+                  ? FontWeight.w700
+                  : FontWeight.w500,
+              color: states.contains(WidgetState.selected) ? accent : textSecondary,
+            )),
+      ),
       scaffoldBackgroundColor: background,
       primaryColor: accent,
       focusColor: accent.withAlpha(45),

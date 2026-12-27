@@ -4,8 +4,8 @@
 .DESCRIPTION
     Uses a native Windows Folder Browser dialog so you never need to type paths or CLI flags.
     Supports:
-      1) StorageAgent — pairs to an existing Primary Hub using an XXXX-XXXX code
-      2) Standalone umh-node — runs independently with zero central server
+      1) StorageAgent - pairs to an existing Primary Hub using an XXXX-XXXX code
+      2) Standalone umh-node - runs independently with zero central server
 #>
 [CmdletBinding()]
 param()

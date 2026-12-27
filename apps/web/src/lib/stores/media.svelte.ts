@@ -192,13 +192,13 @@ export class MediaStore {
 		};
 
 		this.watchHistory = [nextRecord, ...this.watchHistory.filter((w) => w.media_id !== mediaId)];
-		if (nextRecord.state === 'InProgress') {
+		if (nextRecord.state === 'InProgress' && !mediaId.startsWith('sess_')) {
 			this.continueWatching = [
 				nextRecord,
-				...this.continueWatching.filter((w) => w.media_id !== mediaId)
+				...this.continueWatching.filter((w) => w.media_id !== mediaId && !w.media_id.startsWith('sess_'))
 			];
 		} else {
-			this.continueWatching = this.continueWatching.filter((w) => w.media_id !== mediaId);
+			this.continueWatching = this.continueWatching.filter((w) => w.media_id !== mediaId && !w.media_id.startsWith('sess_'));
 		}
 	}
 
@@ -721,6 +721,54 @@ export class MediaStore {
 	}
 
 	/**
+	 * Extracts concise technical & edition differentiator line (e.g. "HEVC · 3.0 Mbps · Extended Cut · DS4K")
+	 * so duplicate or similarly-named video files can be told apart immediately on cards & lists.
+	 */
+	getVersionMetaLine(versions: MediaVersion[], fallbackFilePath = ''): string {
+		const v = versions?.[0];
+		const parts: string[] = [];
+		const fp = v?.file_id || fallbackFilePath || '';
+		const fileName = fp.split(/[\\/]/).pop() || '';
+		if (v) {
+			if (v.width > 0 && v.height > 0) {
+				parts.push(`${v.width}x${v.height}`);
+			}
+			if (v.video_codec) {
+				parts.push(v.video_codec.toUpperCase());
+			}
+			if (v.bitrate_kbps > 0) {
+				parts.push(`${(v.bitrate_kbps / 1000).toFixed(1)} Mbps`);
+			}
+			const audCount = v.audio_streams?.length ?? 0;
+			if (audCount > 1) {
+				parts.push(`${audCount} Audio`);
+			} else if (audCount === 1 && v.audio_streams[0]?.language) {
+				parts.push(v.audio_streams[0].language.toUpperCase());
+			}
+		}
+		if (fileName) {
+			const tags: string[] = [];
+			if (/extended/i.test(fileName)) tags.push('Extended');
+			if (/director'?s?\s*cut/i.test(fileName)) tags.push('DirCut');
+			if (/unrated/i.test(fileName)) tags.push('Unrated');
+			if (/ds4k/i.test(fileName)) tags.push('DS4K');
+			if (/10[\s._-]*bit/i.test(fileName)) tags.push('10-bit');
+			if (/atmos/i.test(fileName)) tags.push('Atmos');
+			if (/remux/i.test(fileName)) tags.push('Remux');
+			if (tags.length > 0) parts.push(tags.slice(0, 3).join(' '));
+		}
+		return parts.join(' • ');
+	}
+
+	/**
+	 * Extracts the clean source filename basename for disambiguating duplicate videos.
+	 */
+	getFileBasename(filePath?: string | null): string {
+		if (!filePath) return '';
+		return filePath.split(/[\\/]/).pop() || filePath;
+	}
+
+	/**
 	 * Loads primary dashboard datasets (Continue Watching, Next Up, Movies, Series).
 	 */
 	async loadDashboard(): Promise<void> {
@@ -767,9 +815,13 @@ export class MediaStore {
 			this.photoTimeline = photoTimeline;
 			this.photoMapPins = photoMap?.pins ?? [];
 			this.photoAlbums = Array.isArray(photoAlbums) ? photoAlbums : [];
-			this.continueWatching = continueWatching;
+			this.continueWatching = (Array.isArray(continueWatching) ? continueWatching : []).filter(
+				(w) => w.media_id && !w.media_id.startsWith('sess_')
+			);
 			this.nextUp = nextUp;
-			this.watchHistory = history;
+			this.watchHistory = (Array.isArray(history) ? history : []).filter(
+				(w) => w.media_id && !w.media_id.startsWith('sess_')
+			);
 			this.favorites = Array.isArray(favorites) ? favorites : [];
 			this.availableTags = Array.isArray(tagSnap.tags) ? tagSnap.tags : [];
 			this.itemTagsMap = tagSnap.item_tags ?? {};
@@ -1299,9 +1351,13 @@ export class MediaStore {
 			mediaApi.getNextUp().catch(() => this.nextUp),
 			mediaApi.getWatchHistory().catch(() => this.watchHistory)
 		]);
-		this.continueWatching = continueWatching;
+		this.continueWatching = (Array.isArray(continueWatching) ? continueWatching : []).filter(
+			(w) => w.media_id && !w.media_id.startsWith('sess_')
+		);
 		this.nextUp = nextUp;
-		this.watchHistory = history;
+		this.watchHistory = (Array.isArray(history) ? history : []).filter(
+			(w) => w.media_id && !w.media_id.startsWith('sess_')
+		);
 		void this.loadRecommendations();
 	}
 

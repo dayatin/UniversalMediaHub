@@ -24,7 +24,7 @@
 	let {
 		activeTab: _activeTab = 'media',
 		nodeRole = 'Primary Hub',
-		version = getPackageVersionTag(),
+		version: _version = getPackageVersionTag(),
 		onOpenLogin,
 		onOpenBootstrap,
 		onSelectTab: _onSelectTab,
@@ -58,11 +58,8 @@
 					<span class="text-sm font-bold tracking-tight text-ink flex items-center gap-1.5 whitespace-nowrap">
 						<span class="sm:hidden">UMH</span>
 						<span class="hidden sm:inline">Universal Media Hub</span>
-						<span class="hidden md:inline-block shrink-0 text-[10px] font-normal text-accent bg-accent/10 px-1.5 py-0.5 rounded border border-accent/25 leading-none">
-							{version}
-						</span>
 					</span>
-					<span class="hidden lg:block text-[11px] text-ink-muted font-medium whitespace-nowrap">{nodeRole}</span>
+					<span class="hidden xl:block text-[11px] text-ink-muted font-medium whitespace-nowrap">{nodeRole}</span>
 				</div>
 			</a>
 		</div>
@@ -145,8 +142,8 @@
 				</span>
 			</button>
 
-			<!-- Reconciled Live Sync Status Pill (clickable to reconnect when paused) -->
-			<div class="hidden sm:flex shrink-0 whitespace-nowrap">
+			<!-- Reconciled Live Sync Status Pill (shown on xl+ to keep TV headers uncluttered) -->
+			<div class="hidden xl:flex shrink-0 whitespace-nowrap">
 				{#if wsStatus.state === 'authenticated'}
 					<Badge variant="success">
 						<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>

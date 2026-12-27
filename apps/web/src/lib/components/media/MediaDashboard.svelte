@@ -17,6 +17,7 @@
 	import { castStore } from '../../stores/casting.svelte';
 	import { storage as storageStore } from '../../stores/storage.svelte';
 	import { isPathOnReadOnlyRoot } from '../../utils/photoTimelineLayout';
+	import { toast } from '../../stores/toast.svelte';
 	import type { MediaPlaylist } from '../../types/media';
 	import Button from '../Button.svelte';
 	import Badge from '../Badge.svelte';
@@ -28,7 +29,22 @@
 	let { onPlayMedia }: Props = $props();
 
 	let lastAuthLoaded = false;
+	let isRefreshingLibrary = $state(false);
+	let showFilters = $state(false);
 	let newPlaylistTitle = $state('');
+
+	async function handleRefreshLibrary() {
+		if (isRefreshingLibrary) return;
+		isRefreshingLibrary = true;
+		try {
+			await Promise.all([mediaStore.loadDashboard(), storageStore.refresh()]);
+			toast.success('Library Refreshed', 'Checked enrolled storage roots for updated catalog items.');
+		} catch (e) {
+			toast.error('Refresh Failed', e instanceof Error ? e.message : 'Could not refresh library.');
+		} finally {
+			isRefreshingLibrary = false;
+		}
+	}
 	let newCollectionTitle = $state('');
 	let newAlbumName = $state('');
 	let newAlbumDesc = $state('');
@@ -193,9 +209,44 @@
 			</button>
 		</div>
 
-		<!-- Contextual Filter Pills, Multi-Facet Controls & Scanner Button -->
+		<!-- Compact TV-Friendly Controls Row (Filters collapsible to keep posters above the fold) -->
 		<div class="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full 2xl:w-auto 2xl:justify-end">
-			<!-- Unified Ctrl+K Search Pill Trigger (Replaces redundant inline search bar) -->
+			<button
+				type="button"
+				onclick={() => { showFilters = !showFilters; }}
+				aria-expanded={showFilters}
+				class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent {showFilters || mediaStore.hasActiveFilters
+					? 'bg-accent text-accent-ink border-accent'
+					: 'bg-surface-elevated border-edge text-ink-secondary hover:text-ink'}"
+			>
+				<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
+				</svg>
+				<span>Filters{mediaStore.hasActiveFilters ? ' (Active)' : ''}</span>
+			</button>
+
+			<!-- Instant Refresh Trigger -->
+			<Button variant="outline" size="sm" onclick={handleRefreshLibrary} disabled={isRefreshingLibrary}>
+				<svg class="w-3.5 h-3.5 mr-1.5 {isRefreshingLibrary ? 'animate-spin' : ''}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+				</svg>
+				{isRefreshingLibrary ? 'Refreshing...' : 'Refresh'}
+			</Button>
+
+			<!-- Scan Trigger -->
+			<Button variant="secondary" size="sm" onclick={() => mediaStore.openScannerModal()}>
+				<svg class="w-3.5 h-3.5 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+				</svg>
+				Scan
+			</Button>
+		</div>
+	</div>
+
+	<!-- Collapsible Advanced Filter Bar (Hidden by default for clean Netflix/Prime TV layout) -->
+	{#if showFilters || mediaStore.hasActiveFilters}
+		<div class="flex flex-wrap items-center gap-1.5 sm:gap-2 p-2.5 rounded-2xl bg-surface/80 border border-edge animate-fade-in">
+			<!-- Unified Ctrl+K Search Pill Trigger -->
 			<button
 				type="button"
 				onclick={() => {
@@ -353,16 +404,8 @@
 					</button>
 				</div>
 			{/if}
-
-			<!-- Scan Trigger -->
-			<Button variant="secondary" size="sm" onclick={() => mediaStore.openScannerModal()}>
-				<svg class="w-3.5 h-3.5 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-				</svg>
-				Scan
-			</Button>
 		</div>
-	</div>
+	{/if}
 
 	<!-- Full-Bleed Cinematic Hero Spotlight (Shown on Home & Movies when not filtering) -->
 	{#if (mediaStore.activeDomain === 'all' || mediaStore.activeDomain === 'movies') && !mediaStore.hasActiveFilters && mediaStore.spotlightHero}
@@ -710,6 +753,8 @@
 							<PosterCard
 								title={movie.title}
 								subtitle="{movie.release_year || ''}{movie.duration_secs ? ` • ${mediaStore.formatDuration(movie.duration_secs)}` : ''}"
+								metaLine={mediaStore.getVersionMetaLine(movie.versions, movie.file_id)}
+								fileTooltip={mediaStore.getFileBasename(movie.versions[0]?.file_id || movie.file_id)}
 								posterPath={mediaStore.resolvePosterUrl('movie', movie.id, movie.poster_path)}
 								aspectClass={movie.poster_path ? 'aspect-[2/3]' : 'aspect-video'}
 								resolutionBadge={mediaStore.getResolutionBadge(movie.versions)}
@@ -840,8 +885,13 @@
 										<div class="text-xs text-ink-muted flex flex-wrap items-center gap-1.5 mt-0.5">
 											{#if movie.release_year}<span>{movie.release_year}</span>{/if}
 											{#if movie.duration_secs}<span>• {mediaStore.formatDuration(movie.duration_secs)}</span>{/if}
-											{#if v}<span class="font-mono text-accent font-semibold">• {v.resolution} {v.video_codec}</span>{/if}
+											{#if v}<span class="font-mono text-accent font-semibold">• {mediaStore.getVersionMetaLine(movie.versions, movie.file_id)}</span>{/if}
 										</div>
+										{#if mediaStore.getFileBasename(v?.file_id || movie.file_id)}
+											<p class="text-[11px] font-mono text-ink-secondary/80 truncate mt-0.5" title={v?.file_id || movie.file_id}>
+												File: {mediaStore.getFileBasename(v?.file_id || movie.file_id)}
+											</p>
+										{/if}
 										{#if movie.overview}
 											<p class="text-xs text-ink-muted line-clamp-1 mt-1">{movie.overview}</p>
 										{/if}
@@ -864,6 +914,8 @@
 							<PosterCard
 								title={movie.title}
 								subtitle="{movie.release_year || ''}{movie.duration_secs ? ` • ${mediaStore.formatDuration(movie.duration_secs)}` : ''}"
+								metaLine={mediaStore.getVersionMetaLine(movie.versions, movie.file_id)}
+								fileTooltip={mediaStore.getFileBasename(movie.versions[0]?.file_id || movie.file_id)}
 								posterPath={mediaStore.resolvePosterUrl('movie', movie.id, movie.poster_path)}
 								aspectClass={movie.poster_path ? 'aspect-[2/3]' : 'aspect-video'}
 								resolutionBadge={mediaStore.getResolutionBadge(movie.versions)}
